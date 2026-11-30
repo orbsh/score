@@ -58,6 +58,26 @@ pub fn validate(g: &Graph) -> Result<(), String> {
                 }
                 continue;
             }
+            // `when` is the node's own condition, not a port: it is a Bool it
+            // reads before it fires, and the parser already refused a def.
+            if port == "when" {
+                let got = match arg {
+                    Arg::Lit(v) => type_of(v),
+                    Arg::Sub(_) => {
+                        return Err(format!("`{}.when` takes a value, not a def", n.name));
+                    }
+                    Arg::Ref(r) => {
+                        let rn = by_name
+                            .get(r.as_str())
+                            .ok_or_else(|| format!("unknown node `{r}`"))?;
+                        known_ty(g, &by_name, rn, 0)
+                    }
+                };
+                if !accepts(&Ty::Bool, &got) {
+                    return Err(format!("`{}.when` wants Bool, got {}", n.name, got.name()));
+                }
+                continue;
+            }
             // A container's extra parameters are named after the def's
             // parameters, not after the operator's ports; the parser has
             // already checked them against the def.

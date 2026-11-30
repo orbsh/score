@@ -229,6 +229,23 @@ fn next_action<'a>(
                 }
             }
         }
+        // `when:` is the node's own condition: the arm that is not taken is
+        // never entered, so a recursive call behind a false `when` does not
+        // unfold. A node that never holds is not an error — the other side of
+        // a merge is supposed to supply the value.
+        if node.args.contains_key("when") {
+            match inputs.get("when") {
+                Some(Value::Bool(true)) => {}
+                Some(Value::Bool(false)) | None => continue,
+                Some(other) => {
+                    return Err(format!(
+                        "`{}.when` wants Bool, got {}",
+                        node.name,
+                        type_of(other).name()
+                    ));
+                }
+            }
+        }
         if !ready || f.fired.get(&node.name) == Some(&marks) {
             continue;
         }
@@ -305,6 +322,43 @@ fn eval_node(
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
         return run_match(&borrowed, &borrowed_inputs);
+    }
+    if !subs.is_empty() && node.op == "if" {
+        // Only the chosen arm runs. The other one is still a graph in the
+        // program, but nothing here touches it — so a recursive call sitting
+        // in the arm that is not taken never unfolds.
+        let cond = match inputs.get("cond") {
+            Some(Value::Bool(b)) => *b,
+            Some(other) => {
+                return Err(format!(
+                    "`if.cond` wants Bool, got {}",
+                    type_of(other).name()
+                ));
+            }
+            None => return Err("`if` has no `cond`".to_string()),
+        };
+        let key = if cond { "then" } else { "else" };
+        let sub = subs
+            .get(key)
+            .ok_or_else(|| format!("`if` has no `{key}` arm"))?;
+        let borrowed: BTreeMap<&str, Value> = inputs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
+        for (param, port) in &sub.inputs {
+            let v = borrowed
+                .get(param.as_str())
+                .cloned()
+                .ok_or_else(|| format!("`if.{key}` is missing the argument `{param}`"))?;
+            seed.insert((param.clone(), port.clone()), v);
+        }
+        let run = run_from(&sub.graph, false, &seed, 0)?;
+        return run
+            .values
+            .get(&sub.output)
+            .cloned()
+            .ok_or_else(|| format!("`if.{key}` produced no `{}`", sub.output.0));
     }
     if !subs.is_empty() {
         let borrowed: BTreeMap<&str, &SubGraph> =

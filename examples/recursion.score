@@ -1,0 +1,26 @@
+# 递归：else 那条臂挂在 when 上，条件不成立时它根本不发火——所以递归会停
+# 一个参数一条边的节点是 OR 汇合点：哪条臂发火，它就用哪个值（[89]）
+def same(x: Int) -> (out: Int) {
+  zero = lit(value: 0)
+  out = add(a: x, b: zero)
+}
+
+def fact(n: Int) -> (out: Int) {
+  zero = lit(value: 0)
+  one = lit(value: 1)
+  done = le(a: n, b: one)
+  more = gt(a: n, b: one)
+  less = sub(a: n, b: one)
+  # n > 1 时才调用自己；否则这个节点整轮不发火
+  rest = fact(n: less, when: more)
+  # n <= 1 时才吐出基值 1；否则同样不发火
+  base = same(x: one, when: done)
+  merged = same()
+  base -[*]-> merged<x|>
+  rest -[*]-> merged<x|>
+  out = mul(a: merged, b: n)
+}
+
+five = lit(value: 5)
+r = fact(n: five)
+print(value: r)

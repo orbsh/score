@@ -643,7 +643,7 @@ fn parse_step(
             chained = Some((p.clone(), slot.clone()));
         }
         for given in args.keys() {
-            if !params.iter().any(|(n, _)| n == given) {
+            if given != "when" && !params.iter().any(|(n, _)| n == given) {
                 return Err(format!("`{op}` has no input `{given}`"));
             }
         }
@@ -721,12 +721,20 @@ fn parse_step(
         // entry ports are its parameters, not an entry in the operator table.
         let in_port = match ops::signature(&node_op) {
             Some(sig) => spec_in.or_else(|| ops::default_in(sig).map(str::to_string)),
+            // A call node built earlier in the text has its body in `g.defs`
+            // only after the def is parsed; `defs` always has the declaration.
             None => match g.defs.get(&node_op) {
                 Some(body) => spec_in.or_else(|| match body.params.as_slice() {
                     [(p, _)] => Some(p.clone()),
                     _ => None,
                 }),
-                None => return Err(format!("`{node_op}` is not an operator")),
+                None => match defs.defs.get(&node_op) {
+                    Some(decl) => spec_in.or_else(|| match decl.params.as_slice() {
+                        [(p, _)] => Some(p.clone()),
+                        _ => None,
+                    }),
+                    None => return Err(format!("`{node_op}` is not an operator")),
+                },
             },
         };
         return Ok((
@@ -850,6 +858,118 @@ fn parse_step(
         ));
     }
 
+    if op == "if" {
+        // Two arms, one runs: the side that is not taken is never evaluated.
+        // That is the whole point — a recursive call sitting in the `else`
+        // arm does not unfold until the condition says so, which is what lets
+        // a recursion stop (84's "an arm that is not opened").
+        let mut params: Option<(String, Vec<(String, Ty)>)> = None;
+        let mut arm_ty: Option<(String, Ty)> = None;
+        let mut subs: Vec<(&str, String, crate::ast::SubGraph)> = Vec::new();
+        for key in ["then", "else"] {
+            let target = match args.get(key) {
+                Some(Arg::Ref(r)) => r.clone(),
+                Some(Arg::Sub(_)) => return Err(format!("`if.{key}` takes a def name")),
+                _ => return Err(format!("`if` needs `{key}: <def>`")),
+            };
+            let decl = defs
+                .defs
+                .get(&target)
+                .ok_or_else(|| format!("`if.{key}`: `{target}` is not a def"))?;
+            let body = g
+                .defs
+                .get(&target)
+                .cloned()
+                .ok_or_else(|| format!("`if.{key}`: `{target}` is not a def"))?;
+            match &params {
+                None => params = Some((key.to_string(), decl.params.clone())),
+                Some((first, want)) => {
+                    let got: Vec<&str> = decl.params.iter().map(|(n, _)| n.as_str()).collect();
+                    let want: Vec<&str> = want.iter().map(|(n, _)| n.as_str()).collect();
+                    if got != want {
+                        return Err(format!(
+                            "`if` arms must take the same parameters: `{first}` takes ({}), `{key}` takes ({})",
+                            want.join(", "),
+                            got.join(", ")
+                        ));
+                    }
+                }
+            }
+            let ty = decl.outs[0].1.clone();
+            match &arm_ty {
+                None => arm_ty = Some((key.to_string(), ty)),
+                Some((first, t)) if *t != ty => {
+                    return Err(format!(
+                        "`if` arms must agree on a type: `{first}` gives {}, `{key}` gives {}",
+                        t.name(),
+                        ty.name()
+                    ));
+                }
+                _ => {}
+            }
+            let bodies = g.defs.clone();
+            let sigs = g.sigs.clone();
+            let sub = subgraph_from(
+                &body,
+                &bodies,
+                &sigs,
+                &format!("{name}.{key}"),
+                &op,
+                &target,
+            )?;
+            subs.push((key, target, sub));
+        }
+        let extras: Vec<String> = params
+            .map(|(_, ps)| ps.into_iter().map(|(n, _)| n).collect())
+            .unwrap_or_default();
+        let cond = match args.get("cond") {
+            Some(a @ (Arg::Ref(_) | Arg::Lit(_))) => a.clone(),
+            Some(Arg::Sub(_)) => return Err("`if.cond` takes a value, not a def".to_string()),
+            None => return Err("`if` needs `cond:`".to_string()),
+        };
+        for (key, _, sub) in subs {
+            args.insert(key.to_string(), Arg::Sub(Box::new(sub)));
+        }
+        args.insert("cond".to_string(), cond);
+        for k in args.keys() {
+            if k == "cond" || k == "then" || k == "else" || extras.contains(k) {
+                continue;
+            }
+            return Err(format!("`if` has no port `{k}`"));
+        }
+        for e in &extras {
+            match args.get(e) {
+                Some(Arg::Sub(_)) => {
+                    return Err(format!("`if.{e}` takes a value, not a def"));
+                }
+                Some(_) => {}
+                None => {
+                    return Err(format!(
+                        "`if` needs `{e}: <value>` for a parameter of its arms"
+                    ));
+                }
+            }
+        }
+        if let Some((_, ty)) = arm_ty {
+            g.node_tys.insert(name.clone(), ty);
+        }
+        g.nodes.push(Node {
+            name: name.clone(),
+            op: op.clone(),
+            args,
+            out_port: "out".to_string(),
+        });
+        return Ok((
+            Step {
+                name,
+                out_port: "out".to_string(),
+                in_port: None,
+                inlined: false,
+            },
+            i,
+        ));
+    }
+
     let container_arity = match op.as_str() {
         "map" | "filter" | "any" | "all" | "sort_by" | "group_by" => Some(1),
         "fold" => Some(2),
@@ -892,7 +1012,7 @@ fn parse_step(
     // site; anything else is a typo.
     if container_arity.is_some() {
         for k in args.keys() {
-            if k == "f" || sig.ins.iter().any(|(p, _)| p == k) {
+            if k == "f" || k == "when" || sig.ins.iter().any(|(p, _)| p == k) {
                 continue;
             }
             if container_extras.contains(k) {

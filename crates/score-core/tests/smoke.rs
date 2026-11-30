@@ -336,6 +336,30 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn a_recursion_stops_because_the_other_arm_never_fires() {
+    let g = build(include_str!("../../../examples/recursion.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Int(120))
+    );
+
+    // `when` is a condition, not a port: a node that never holds simply never
+    // fires, and nothing downstream is required to have a value.
+    let g = build(
+        "a = lit(value: 1)\nnever = lit(value: false)\nb = add(a: a, b: a, when: never)\nprint(value: a)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert!(run.skipped.contains(&"b".to_string()), "{:?}", run.skipped);
+
+    // It has to be a Bool: a `lit` has no static type to check against, so the
+    // run is where a wrong one is caught.
+    let g = build("a = lit(value: 1)\nb = add(a: a, b: a, when: a)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("`b.when` wants Bool"), "{e}");
+}
+
+#[test]
 fn group_by_keeps_the_order_keys_first_showed_up_in() {
     let g = build(include_str!("../../../examples/group_by.score"));
     let run = exec::run(&g, false).expect("run");

@@ -1,7 +1,7 @@
 //! Rendering a graph back to text: the other projection of the same bytes the
 //! parser produces, so what a run does can be read without running it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::ast::{Arg, Attrs, Edge, Expr, Fields, Graph, Guard, Node};
@@ -230,8 +230,8 @@ pub fn source(g: &Graph) -> String {
         out.push_str("}\n\n");
     }
 
-    for (name, body) in &g.defs {
-        source_def(&mut out, g, name, body);
+    for name in source_defs(g) {
+        source_def(&mut out, g, name, &g.defs[name]);
         out.push('\n');
     }
 
@@ -243,6 +243,52 @@ pub fn source(g: &Graph) -> String {
         let _ = writeln!(out, "{}", source_edge(e));
     }
     out
+}
+
+/// The order defs have to be written in: a body that names another def comes
+/// after it. Alphabetical order is not enough — `fact` may call `same`, and a
+/// reader that hits `same` first fails. Recursion is fine (a def's signature is
+/// registered before its body), so a cycle simply breaks where the walk
+/// returns to a name it already started on.
+fn source_defs(g: &Graph) -> Vec<&str> {
+    let mut names: Vec<&str> = g.defs.keys().map(|s| s.as_str()).collect();
+    names.sort_unstable();
+    let mut order: Vec<&str> = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in names {
+        source_def_walk(g, name, &mut order, &mut seen);
+    }
+    order
+}
+
+fn source_def_walk<'a>(
+    g: &'a Graph,
+    name: &'a str,
+    order: &mut Vec<&'a str>,
+    seen: &mut BTreeSet<&'a str>,
+) {
+    if !seen.insert(name) {
+        return;
+    }
+    if let Some(body) = g.defs.get(name) {
+        let mut deps: BTreeSet<&str> = BTreeSet::new();
+        for n in &body.graph.nodes {
+            if g.defs.contains_key(&n.op) {
+                deps.insert(n.op.as_str());
+            }
+            for a in n.args.values() {
+                if let Arg::Sub(sub) = a {
+                    deps.insert(sub.def.as_str());
+                }
+            }
+        }
+        for d in deps {
+            if d != name {
+                source_def_walk(g, d, order, seen);
+            }
+        }
+    }
+    order.push(name);
 }
 
 fn source_def(out: &mut String, g: &Graph, name: &str, body: &crate::ast::Body) {

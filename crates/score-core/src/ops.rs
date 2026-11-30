@@ -188,6 +188,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "if",
+                Sig {
+                    ins: vec![("cond", Ty::Bool), ("then", Ty::Any), ("else", Ty::Any)],
+                    outs: vec![("out", Ty::Any)],
+                },
+            ),
+            (
                 "fold",
                 Sig {
                     ins: vec![
@@ -380,7 +387,7 @@ pub fn is_variadic(op: &str) -> bool {
 pub fn is_container(op: &str) -> bool {
     matches!(
         op,
-        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by"
+        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by" | "if"
     )
 }
 
@@ -655,7 +662,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 )),
             }
         }
-        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by" => Err(format!(
+        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by" | "if" => Err(format!(
             "`{op}` runs a def per element and is driven by the runtime, not by `apply`"
         )),
         "param" => Err("a parameter is seeded by the runtime, it never fires".to_string()),
