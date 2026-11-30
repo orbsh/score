@@ -21,7 +21,7 @@ fn chain_passes_through_ports() {
     let g = build(include_str!("../../../examples/chain.score"));
     let run = exec::run(&g, false).expect("run");
     assert!(
-        run.order.iter().any(|n| n.starts_with("add#")),
+        run.order.iter().any(|n| n.starts_with("add_")),
         "order: {:?}",
         run.order
     );
@@ -31,7 +31,7 @@ fn chain_passes_through_ports() {
 fn branch_takes_exactly_one_arm() {
     let g = build(include_str!("../../../examples/branch.score"));
     let run = exec::run(&g, false).expect("run");
-    let prints = run.order.iter().filter(|n| n.starts_with("print#")).count();
+    let prints = run.order.iter().filter(|n| n.starts_with("print_")).count();
     assert_eq!(prints, 1, "order: {:?}", run.order);
     assert_eq!(run.skipped.len(), 1, "skipped: {:?}", run.skipped);
 }
@@ -255,13 +255,25 @@ fn a_graph_renders_back_to_text() {
         text.contains("enum Shape = Circle { r: Int } | Rect { w: Int, h: Int }"),
         "{text}"
     );
-    assert!(text.contains("c.Circle -> print#1.value"), "{text}");
+    assert!(text.contains("c.Circle -> print_1.value"), "{text}");
 
     let ring = build(include_str!("../../../examples/ring.score"));
     assert!(
         score_core::render::graph_text(&ring).contains("acc.out -> acc.a when out < 5"),
         "the back edge keeps its condition"
     );
+}
+
+#[test]
+fn a_def_body_shows_in_the_listing() {
+    let g = build(include_str!("../../../examples/def.score"));
+    let text = score_core::render::graph_text(&g);
+    assert!(
+        text.contains("def double(x: Int) -> (result: Any)"),
+        "{text}"
+    );
+    assert!(text.contains("body of double"), "{text}");
+    assert!(text.contains("result  add  .out  (a=@x, b=@x)"), "{text}");
 }
 
 #[test]
@@ -297,7 +309,7 @@ fn attributes_are_tags_on_declarations_and_nodes() {
         Some(&Some("seed".to_string()))
     );
     let run = exec::run(&g, false).expect("run");
-    assert!(run.entries.iter().any(|e| e.node == "double#1"));
+    assert!(run.entries.iter().any(|e| e.node == "double_1"));
 }
 
 #[test]
@@ -386,7 +398,7 @@ fn a_chain_can_enter_a_def() {
     let got = run
         .entries
         .iter()
-        .find(|e| e.node == "double#1")
+        .find(|e| e.node == "double_1")
         .map(|e| e.value.clone());
     assert_eq!(got, Some(Value::Int(42)));
 }
@@ -592,7 +604,7 @@ fn resume_finishes_where_the_journal_stopped() {
     }
     let again = exec::run_from(&g, false, &seed, 3).expect("resume");
     assert_eq!(again.entries.len(), 1);
-    assert_eq!(again.entries[0].node, "print#1");
+    assert_eq!(again.entries[0].node, "print_1");
     assert_eq!(again.entries[0].seq, 4);
     assert_eq!(
         again.values.get(&("total".to_string(), "out".to_string())),

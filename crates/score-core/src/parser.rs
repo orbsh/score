@@ -533,7 +533,7 @@ fn parse_step(
         Some(n) => n,
         None => {
             *auto += 1;
-            format!("{op}#{}", *auto)
+            format!("{op}_{}", *auto)
         }
     };
 

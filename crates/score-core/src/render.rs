@@ -64,25 +64,40 @@ pub fn graph_text(g: &Graph) -> String {
 
     let _ = writeln!(out, "nodes");
     for n in &g.nodes {
-        let _ = writeln!(
-            out,
-            "  {}  {}  .{}{}{}{}",
-            n.name,
-            n.op,
-            n.out_port,
-            match g.node_tys.get(&n.name) {
-                Some(t) => format!(": {}", t.name()),
-                None => String::new(),
-            },
-            args(n),
-            attrs(g.node_attrs.get(&n.name))
-        );
+        let _ = writeln!(out, "  {}", node_line(g, n));
     }
     let _ = writeln!(out, "edges");
     for e in &g.edges {
         let _ = writeln!(out, "  {}", edge(e));
     }
+
+    // A def's body is part of the program (it is in the fingerprint), so a
+    // listing that leaves it out is not a listing of the graph.
+    for (name, body) in &g.defs {
+        let _ = writeln!(out, "body of {name}");
+        for n in &body.graph.nodes {
+            let _ = writeln!(out, "  {}", node_line(g, n));
+        }
+        for e in &body.graph.edges {
+            let _ = writeln!(out, "  {}", edge(e));
+        }
+    }
     out
+}
+
+fn node_line(g: &Graph, n: &Node) -> String {
+    format!(
+        "{}  {}  .{}{}{}{}",
+        n.name,
+        n.op,
+        n.out_port,
+        match g.node_tys.get(&n.name) {
+            Some(t) => format!(": {}", t.name()),
+            None => String::new(),
+        },
+        args(n),
+        attrs(g.node_attrs.get(&n.name))
+    )
 }
 
 fn sums(g: &Graph) -> BTreeMap<String, Vec<(String, Fields)>> {
