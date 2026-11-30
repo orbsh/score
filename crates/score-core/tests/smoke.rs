@@ -265,6 +265,14 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn a_container_shows_which_def_it_runs() {
+    let g = build(include_str!("../../../examples/containers.score"));
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("f=@inc"), "{text}");
+    assert!(text.contains("f=@plus"), "{text}");
+}
+
+#[test]
 fn a_def_body_shows_in_the_listing() {
     let g = build(include_str!("../../../examples/def.score"));
     let text = score_core::render::graph_text(&g);

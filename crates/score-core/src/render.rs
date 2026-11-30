@@ -141,7 +141,7 @@ fn args(n: &Node) -> String {
         .map(|(k, a)| match a {
             Arg::Lit(v) => format!("{k}={v}"),
             Arg::Ref(r) => format!("{k}=@{r}"),
-            Arg::Sub(sub) => format!("{k}=<{} of {}>", sub.output.0, sub.graph.nodes.len()),
+            Arg::Sub(sub) => format!("{k}=@{}", sub.def),
         })
         .collect();
     format!("  ({})", items.join(", "))

@@ -16,6 +16,9 @@ pub enum Arg {
 /// seeds for each call, `output` is the node and port that carry the result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubGraph {
+    /// The def this body came from: a container or `match` arm keeps the body
+    /// inlined, but the name is what an exporter writes back (`f: inc`).
+    pub def: String,
     pub graph: Graph,
     /// The param nodes the runtime seeds, with the port they are read from.
     pub inputs: Vec<(String, String)>,

@@ -806,7 +806,7 @@ fn parse_step(
                 .get(&target)
                 .ok_or_else(|| format!("`match.{k}`: `{target}` is not a def"))?;
             let sigs = g.sigs.clone();
-            let sub = subgraph_from(body, &bodies, &sigs, &format!("{name}.{k}"), &op)?;
+            let sub = subgraph_from(body, &bodies, &sigs, &format!("{name}.{k}"), &op, &target)?;
             arms.insert(k.clone(), Arg::Sub(Box::new(sub)));
         }
         if let Some((_, ty)) = arm_ty {
@@ -847,7 +847,7 @@ fn parse_step(
                     }
                     let bodies = g.defs.clone();
                     let sigs = g.sigs.clone();
-                    subgraph_from(body, &bodies, &sigs, &name, &op)?
+                    subgraph_from(body, &bodies, &sigs, &name, &op, target)?
                 }
                 None => return Err(format!("`{op}` needs a def as `f`; `{target}` is not one")),
             },
@@ -953,6 +953,7 @@ fn subgraph_from(
     sigs: &BTreeMap<String, Signature>,
     prefix: &str,
     op: &str,
+    def: &str,
 ) -> Result<crate::ast::SubGraph, String> {
     if body.outs.len() != 1 {
         return Err(format!("`{op}` wants a def with exactly one output"));
@@ -1017,6 +1018,7 @@ fn subgraph_from(
         .out_port
         .clone();
     Ok(crate::ast::SubGraph {
+        def: def.to_string(),
         graph: g,
         inputs: body
             .params
