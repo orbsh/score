@@ -37,7 +37,7 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十六个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十七个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 
@@ -57,7 +57,7 @@ struct 是静态侧：声明的形状，字段带类型，名义的（`Person` �
 
 属性是编译期标签，写成 `@name` 或 `@name(value)`，放在元素前面——在它上面单独一行，或者行内前缀——今天只有 `@doc("…")` 与 `@tag(x)`。属性永不成为值、也永不改变一次运行，所以不进图的指纹；未知名字是解析错误而不是被静默忽略的词，后面没东西的属性也是错误。
 
-`map` 与 `fold` 拿一个 def 当体：def 的图被克隆一次当模板，运行时播种它的 param 节点，然后每个元素跑一遍（`fold` 把累加器串进同一份体）。`filter`、`any`、`all` 用同一份模板，读它吐出的 Bool。元素（以及 `fold` 的累加器）之外的参数由调用点按名字绑定——`filter(f: over, xs: xs, limit: t)`——body 把它们当普通参数读，没有背地里捕获的东西。
+`map` 与 `fold` 拿一个 def 当体：def 的图被克隆一次当模板，运行时播种它的 param 节点，然后每个元素跑一遍（`fold` 把累加器串进同一份体）。`filter`、`any`、`all` 用同一份模板，读它吐出的 Bool；`sort_by` 读的是键，按这些键排序，稳定性和 `sort` 一样（键全是 Int 或全是 Text——一份表不能被两种方式排序）。元素（以及 `fold` 的累加器）之外的参数由调用点按名字绑定——`filter(f: over, xs: xs, limit: t)`——body 把它们当普通参数读，没有背地里捕获的东西。
 
 def 要么带实参调用（`m = double(x: n)`），要么从链上进（`n -> double -> print`）：单参 def 默认吃链上的值，更宽的用 `<param|>` 指明入口端口。同一个形参既给实参又接链上的值是错误。
 

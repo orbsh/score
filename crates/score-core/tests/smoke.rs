@@ -336,6 +336,38 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn sort_by_orders_a_list_with_a_key_the_body_computes() {
+    let g = build(include_str!("../../../examples/sort_by.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("order".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(3),
+            Value::Int(2),
+            Value::Int(1),
+            Value::Int(0)
+        ]))
+    );
+
+    // Equal keys keep the order the list came in: the sort is stable.
+    let stable = build(
+        "def same(x: Int) -> (out: Int) {\n  out = lit(value: 0)\n}\nxs = range(n: 4)\nys = sort_by(f: same, xs: xs)\n",
+    );
+    let run = exec::run(&stable, false).expect("run");
+    assert_eq!(
+        run.values.get(&("ys".to_string(), "out".to_string())),
+        Some(&Value::List((0..4).map(Value::Int).collect::<Vec<_>>()))
+    );
+
+    // A key has to be orderable, and one list cannot be ordered two ways.
+    let bad = build(
+        "def flag(x: Int) -> (out: Bool) {\n  out = lit(value: true)\n}\nxs = range(n: 2)\nys = sort_by(f: flag, xs: xs)\n",
+    );
+    let e = exec::run(&bad, false).expect_err("must fail");
+    assert!(e.contains("wants an Int or a Text key"), "{e}");
+}
+
+#[test]
 fn collect_waits_for_n_then_fires_once() {
     let g = build(include_str!("../../../examples/batch.score"));
     let run = exec::run(&g, false).expect("run");

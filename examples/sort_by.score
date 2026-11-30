@@ -1,0 +1,20 @@
+# 按算出来的键排序：sort_by 对每个元素跑一次 def 拿键，键必须全是 Int 或全是 Text
+def person(n: Int) -> (out: Record) {
+  ten = lit(value: 10)
+  age = sub(a: ten, b: n)
+  out = record(number: n, age: age)
+}
+
+def by_age(p: Record) -> (out: Int) {
+  out = get(r: p, key: "age")
+}
+
+def number_of(p: Record) -> (out: Int) {
+  out = get(r: p, key: "number")
+}
+
+nums = range(n: 4)
+people = map(f: person, xs: nums)
+sorted = sort_by(f: by_age, xs: people)
+order = map(f: number_of, xs: sorted)
+print(value: order)

@@ -174,6 +174,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "sort_by",
+                Sig {
+                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
                 "fold",
                 Sig {
                     ins: vec![
@@ -364,7 +371,7 @@ pub fn is_variadic(op: &str) -> bool {
 /// the element (`fold`'s accumulator counts as one), and those are bound by
 /// name at the call site.
 pub fn is_container(op: &str) -> bool {
-    matches!(op, "map" | "fold" | "filter" | "any" | "all")
+    matches!(op, "map" | "fold" | "filter" | "any" | "all" | "sort_by")
 }
 
 pub fn signature(op: &str) -> Option<&'static Sig> {
@@ -638,7 +645,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 )),
             }
         }
-        "map" | "fold" | "filter" | "any" | "all" => Err(format!(
+        "map" | "fold" | "filter" | "any" | "all" | "sort_by" => Err(format!(
             "`{op}` runs a def per element and is driven by the runtime, not by `apply`"
         )),
         "param" => Err("a parameter is seeded by the runtime, it never fires".to_string()),

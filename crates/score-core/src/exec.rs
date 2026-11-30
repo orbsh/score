@@ -720,6 +720,50 @@ fn run_container(
             }
             Ok(acc)
         }
+        "sort_by" => {
+            // A stable sort on a key the body computes for each element: the
+            // list keeps its own order wherever two keys are equal.
+            let mut keyed: Vec<(Value, Value)> = Vec::with_capacity(xs.len());
+            for item in xs {
+                let mut seed = BTreeMap::new();
+                seed.insert(sub.inputs[0].clone(), item.clone());
+                for (slot, v) in &extras {
+                    seed.insert(slot.clone(), v.clone());
+                }
+                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let k =
+                    run.values.get(&sub.output).cloned().ok_or_else(|| {
+                        format!("`sort_by`: the body produced no `{}`", sub.output.0)
+                    })?;
+                keyed.push((k, item.clone()));
+            }
+            let mut ints = true;
+            let mut texts = true;
+            for (k, _) in &keyed {
+                match k {
+                    Value::Int(_) => texts = false,
+                    Value::Text(_) => ints = false,
+                    other => {
+                        return Err(format!(
+                            "`sort_by` wants an Int or a Text key, got {}",
+                            type_of(other).name()
+                        ));
+                    }
+                }
+            }
+            if !ints && !texts {
+                return Err(
+                    "`sort_by` keys mix Int and Text: a list cannot be ordered two ways"
+                        .to_string(),
+                );
+            }
+            keyed.sort_by(|a, b| match (&a.0, &b.0) {
+                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                (Value::Text(x), Value::Text(y)) => x.cmp(y),
+                _ => std::cmp::Ordering::Equal,
+            });
+            Ok(Value::List(keyed.into_iter().map(|(_, v)| v).collect()))
+        }
         "filter" | "any" | "all" => {
             let mut kept = Vec::new();
             let mut any_hit = false;
