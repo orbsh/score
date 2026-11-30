@@ -4,3 +4,7 @@ who = get(r: r, key: "name")
 age = get(r: r, key: "age")
 print(value: who)
 print(value: age)
+
+slim = del(r: r, key: "age")
+left = has(r: slim, key: "age")
+print(value: left)

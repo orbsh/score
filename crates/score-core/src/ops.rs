@@ -285,6 +285,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "del",
+                Sig {
+                    ins: vec![("r", Ty::Record), ("key", Ty::Text)],
+                    outs: vec![("out", Ty::Record)],
+                },
+            ),
+            (
                 "keys",
                 Sig {
                     ins: vec![("r", Ty::Record)],
@@ -638,6 +645,20 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             };
             let mut out = fields.clone();
             out.insert(key.to_string(), get("value")?);
+            Ok(Value::Record(out))
+        }
+        "del" => {
+            let r = get("r")?;
+            let kv = get("key")?;
+            let key = as_text(op, "key", &kv)?;
+            let Value::Record(fields) = &r else {
+                return Err(format!("`del` wants a record, got {}", type_of(&r).name()));
+            };
+            if !fields.contains_key(key) {
+                return Err(format!("`del`: the record has no field `{key}`"));
+            }
+            let mut out = fields.clone();
+            out.remove(key);
             Ok(Value::Record(out))
         }
         "keys" => {

@@ -265,6 +265,20 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn del_removes_one_key() {
+    let g = build(include_str!("../../../examples/record.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("left".to_string(), "out".to_string())),
+        Some(&Value::Bool(false))
+    );
+
+    let missing = build("r = record(a: 1)\ns = del(r: r, key: \"b\")\n");
+    let e = exec::run(&missing, false).expect_err("must fail");
+    assert!(e.contains("no field"), "{e}");
+}
+
+#[test]
 fn a_const_survives_the_export() {
     let g = build("const N = 3\na = lit(value: N)\nprint(value: a)\n");
     let text = score_core::render::source(&g);

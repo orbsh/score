@@ -60,7 +60,7 @@
 - 外层值不靠捕获：def 的参数除元素（`fold` 还有累加器）之外的，由容器调用点按名字给值（`filter(f: over, xs: xs, limit: t)`），body 里仍是普通参数节点——[84](ideas/84-folding-fidelity.md) 的「显式传参」就是这个形状。`map` 的输出仍是 `List<Any>`，因为不去推 body 的元素类型。
 - `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
 - 静态结构与动态对象是两件事：`struct` 是静态的（指名、字段带类型、写错字段名报错、`get` 带出字段类型），`record` 是动态的（形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`）。动态侧算子 `put` / `keys` / `has` 只吃 `Record`，把 `struct` 值喂进去是类型错误——字典不能悄悄吞掉结构。
-- 动态侧还缺：没有 null、没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），没有删键（`put` 是加/覆盖，返回新值），键序是 BTreeMap 的字典序。
+- 动态侧还缺：没有 null、没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。
 - 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；被 match 的值必须来自构造器（直接或经 def 内联），validate 由它得知该和类型有哪些臂。
 - 和类型还没有穷尽性以外的东西：没有 `[*]` 兜底臂；`match` 也不接受类型为 `Any` 的值。
 - `match` 的臂必须产出同一类型，该类型记在节点上（`Graph.node_tys`），出边按它检查，`score graph` 显示成 `.out: Text`。
