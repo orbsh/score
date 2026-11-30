@@ -1,0 +1,11 @@
+# 配对：zip 只在两条边都有「还没用过的值」时才发火；多出来的一边等下一次
+x1 = lit(value: 1)
+x2 = lit(value: 2)
+y1 = lit(value: 10)
+y2 = lit(value: 20)
+pair = zip()
+x1 -> pair<a|>
+x2 -> pair<a|>
+y1 -> pair<b|>
+y2 -> pair<b|>
+print(value: pair)

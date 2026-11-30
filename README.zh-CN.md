@@ -37,7 +37,7 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十四个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
 record 是数据的动态侧：一个检查器不知道形状的对象，就像 `serde_json` 的对象是动态的。它由实参构造（`r = record(name: "ada", age: 36)`），静态类型是不带字段的 `Record`——刻意如此，所以对它 `get` 永远得到 Any。它的键可以是算出来的值，而不只是源码里写下的名字：`put(r, key, value)` 返回设了那个键的新对象，`keys` 按顺序列出，`has` 问它在不在。`get` 也读带标签值里的字段，`tag` 返回变体名——`match` 之外不用检查的那条路。
 

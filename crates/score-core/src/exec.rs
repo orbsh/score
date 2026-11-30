@@ -155,6 +155,7 @@ fn next_action<'a>(
         let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
         let mut subs: BTreeMap<String, SubGraph> = BTreeMap::new();
         let mut marks: Vec<u64> = Vec::new();
+        let mut wired: Vec<String> = Vec::new();
         let mut ready = true;
         for port in &ports {
             match node.args.get(port) {
@@ -182,6 +183,7 @@ fn next_action<'a>(
                 }
                 None => {
                     let key = (node.name.clone(), port.clone());
+                    wired.push(port.clone());
                     match f.values.get(&key) {
                         Some(v) => {
                             marks.push(f.stamps.get(&key).copied().unwrap_or(0));
@@ -192,6 +194,20 @@ fn next_action<'a>(
                             break;
                         }
                     }
+                }
+            }
+        }
+        // `zip` is the one node whose readiness the kernel overrides: it fires
+        // only when every input that arrived is still unused, so two producers
+        // pair up instead of one of them being reused with a stale value.
+        if ready && node.op == "zip" {
+            for port in &wired {
+                let slot = (node.name.clone(), port.clone());
+                let used = f.consumed.get(&slot).copied().unwrap_or(0)
+                    == f.stamps.get(&slot).copied().unwrap_or(0);
+                if used {
+                    ready = false;
+                    break;
                 }
             }
         }

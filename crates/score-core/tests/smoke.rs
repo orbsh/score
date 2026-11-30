@@ -265,6 +265,34 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn zip_pairs_one_from_each_side_in_order() {
+    let g = build(include_str!("../../../examples/zip.score"));
+    let run = exec::run(&g, false).expect("run");
+    let pairs: Vec<Value> = run
+        .entries
+        .iter()
+        .filter(|e| e.node == "pair")
+        .map(|e| e.value.clone())
+        .collect();
+    assert_eq!(pairs.len(), 2, "{pairs:?}");
+    let rec = |a: i64, b: i64| {
+        let mut m = BTreeMap::new();
+        m.insert("a".to_string(), Value::Int(a));
+        m.insert("b".to_string(), Value::Int(b));
+        Value::Record(m)
+    };
+    assert_eq!(pairs[0], rec(1, 10));
+    assert_eq!(pairs[1], rec(2, 20));
+
+    // An unbalanced side queues: it is never reused as a stale value.
+    let uneven = build(
+        "x1 = lit(value: 1)\nx2 = lit(value: 2)\ny = lit(value: 10)\np = zip()\nx1 -> p<a|>\nx2 -> p<a|>\ny -> p<b|>\n",
+    );
+    let run = exec::run(&uneven, false).expect("run");
+    assert_eq!(run.entries.iter().filter(|e| e.node == "p").count(), 1);
+}
+
+#[test]
 fn del_removes_one_key() {
     let g = build(include_str!("../../../examples/record.score"));
     let run = exec::run(&g, false).expect("run");

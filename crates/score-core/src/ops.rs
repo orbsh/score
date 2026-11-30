@@ -213,6 +213,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "zip",
+                Sig {
+                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    outs: vec![("out", Ty::Record)],
+                },
+            ),
+            (
                 "select",
                 Sig {
                     ins: vec![("cond", Ty::Bool), ("then", Ty::Any), ("else", Ty::Any)],
@@ -530,6 +537,12 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 ));
             }
             Ok(items[index as usize].clone())
+        }
+        "zip" => {
+            let mut pair: BTreeMap<String, Value> = BTreeMap::new();
+            pair.insert("a".to_string(), get("a")?);
+            pair.insert("b".to_string(), get("b")?);
+            Ok(Value::Record(pair))
         }
         "select" => {
             let cond = get("cond")?;
