@@ -46,6 +46,7 @@
 - [96 语法 v0：连线为主体](96-syntax-v0.md)
 - [97 嵌入式规则：与 Lua 比](97-embedded-rules-vs-lua.md)
 - [98 eBPF 与流图：机制在核里，策略在图里](98-ebpf-and-flowgraphs.md)
+- [99 精确映射到汇编：能，但这不推出「更快」](99-compiling-to-assembly.md)
 - [85 图的线性化：顺序、跳转与可挂起帧](85-graph-linearization.md)
 - [73 不是通用语言，是协调语言](73-not-general-purpose.md)
 - [74 非对称收益：砍能力面，换每次操作](74-asymmetric-payoff.md)（判断「砍什么」的尺子）
