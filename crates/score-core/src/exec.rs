@@ -35,6 +35,11 @@ type Caller = Option<(String, Vec<(String, (String, String))>)>;
 
 /// One frame per running graph: the top-level program, or a def body being run
 /// for a call. State that used to live per run lives per frame now, because the
+/// How many arrivals one input slot may hold behind the value its node has not
+/// used yet. Past this the producer is outrunning its consumer — a rate
+/// assumption that does not hold — and the run stops rather than growing.
+const BACKLOG_LIMIT: usize = 1024;
+
 /// same body can be running several times at once (recursion).
 struct Frame<'a> {
     g: &'a Graph,
@@ -760,13 +765,38 @@ fn deliver(
         let used =
             consumed.get(&slot).copied().unwrap_or(0) == stamps.get(&slot).copied().unwrap_or(0);
         if values.contains_key(&slot) && !used {
-            backlog.entry(slot).or_default().push_back(v.clone());
+            let limit = backlog_limit(g, &slot);
+            let q = backlog.entry(slot.clone()).or_default();
+            if q.len() >= limit {
+                return Err(format!(
+                    "`{}.{}` already holds {} values its node has not used (limit {limit}): the producer runs ahead of its consumer",
+                    slot.0,
+                    slot.1,
+                    q.len()
+                ));
+            }
+            q.push_back(v.clone());
         } else {
             values.insert(slot.clone(), v.clone());
             *stamps.entry(slot).or_insert(0) += 1;
         }
     }
     Ok(())
+}
+
+/// A slot's bound. A `collect` that declares it wants more than the default is
+/// waiting on purpose, not falling behind, so its own `n` raises the ceiling.
+fn backlog_limit(g: &Graph, slot: &(String, String)) -> usize {
+    let Some(node) = g.node(&slot.0) else {
+        return BACKLOG_LIMIT;
+    };
+    if node.op != "collect" {
+        return BACKLOG_LIMIT;
+    }
+    match node.args.get("n") {
+        Some(Arg::Lit(Value::Int(n))) if *n > 0 => (*n as usize).max(BACKLOG_LIMIT),
+        _ => BACKLOG_LIMIT,
+    }
 }
 
 fn eval(e: &Expr, src: &str, values: &BTreeMap<(String, String), Value>) -> Result<Value, String> {

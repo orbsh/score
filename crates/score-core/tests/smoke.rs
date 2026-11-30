@@ -265,6 +265,21 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn a_slot_that_no_one_drains_stops_at_its_limit() {
+    // One side of a zip that never arrives: everything piles up on `a` and
+    // the run refuses to grow past the slot's bound.
+    let mut src = String::from(
+        "never = lit(value: 5)\nsink = print()\np = zip()\nnever -[out < 0]-> p<b|>\nnever -[*]-> sink<value|>\n",
+    );
+    for i in 0..1100 {
+        src.push_str(&format!("x{i} = lit(value: {i})\nx{i} -> p<a|>\n"));
+    }
+    let g = build(&src);
+    let e = exec::run(&g, false).expect_err("must stop");
+    assert!(e.contains("runs ahead of its consumer"), "{e}");
+}
+
+#[test]
 fn collect_waits_for_n_then_fires_once() {
     let g = build(include_str!("../../../examples/batch.score"));
     let run = exec::run(&g, false).expect("run");
