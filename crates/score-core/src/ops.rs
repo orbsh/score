@@ -185,6 +185,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "select",
+                Sig {
+                    ins: vec![("cond", Ty::Bool), ("then", Ty::Any), ("else", Ty::Any)],
+                    outs: vec![("out", Ty::Any)],
+                },
+            ),
+            (
                 "lt",
                 Sig {
                     ins: vec![("a", Ty::Any), ("b", Ty::Any)],
@@ -441,6 +448,17 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 ));
             }
             Ok(items[index as usize].clone())
+        }
+        "select" => {
+            let cond = get("cond")?;
+            match cond {
+                Value::Bool(true) => get("then"),
+                Value::Bool(false) => get("else"),
+                other => Err(format!(
+                    "`select.cond` wants a Bool, got {}",
+                    type_of(&other).name()
+                )),
+            }
         }
         "lt" | "le" | "ge" | "ne" => {
             let a = get("a")?;

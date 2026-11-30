@@ -1,0 +1,8 @@
+# 选值：两条臂都会算，select 只取一条——所以它选的是值，不是执行
+hp = lit(value: 25)
+limit = lit(value: 30)
+low = lt(a: hp, b: limit)
+heal = lit(value: "heal")
+fight = lit(value: "fight")
+msg = select(cond: low, then: heal, else: fight)
+print(value: msg)

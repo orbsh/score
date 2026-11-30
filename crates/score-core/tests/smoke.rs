@@ -414,6 +414,16 @@ fn filter_and_predicates_run_a_def() {
 }
 
 #[test]
+fn select_picks_one_of_two_values() {
+    let g = build(include_str!("../../../examples/select.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("msg".to_string(), "out".to_string())),
+        Some(&Value::Text("heal".to_string()))
+    );
+}
+
+#[test]
 fn arithmetic_and_comparison_nodes() {
     let g = build(include_str!("../../../examples/math.score"));
     let run = exec::run(&g, false).expect("run");
