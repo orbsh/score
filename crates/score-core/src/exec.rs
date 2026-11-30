@@ -323,43 +323,6 @@ fn eval_node(
             .collect();
         return run_match(&borrowed, &borrowed_inputs);
     }
-    if !subs.is_empty() && node.op == "if" {
-        // Only the chosen arm runs. The other one is still a graph in the
-        // program, but nothing here touches it — so a recursive call sitting
-        // in the arm that is not taken never unfolds.
-        let cond = match inputs.get("cond") {
-            Some(Value::Bool(b)) => *b,
-            Some(other) => {
-                return Err(format!(
-                    "`if.cond` wants Bool, got {}",
-                    type_of(other).name()
-                ));
-            }
-            None => return Err("`if` has no `cond`".to_string()),
-        };
-        let key = if cond { "then" } else { "else" };
-        let sub = subs
-            .get(key)
-            .ok_or_else(|| format!("`if` has no `{key}` arm"))?;
-        let borrowed: BTreeMap<&str, Value> = inputs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
-        for (param, port) in &sub.inputs {
-            let v = borrowed
-                .get(param.as_str())
-                .cloned()
-                .ok_or_else(|| format!("`if.{key}` is missing the argument `{param}`"))?;
-            seed.insert((param.clone(), port.clone()), v);
-        }
-        let run = run_from(&sub.graph, false, &seed, 0)?;
-        return run
-            .values
-            .get(&sub.output)
-            .cloned()
-            .ok_or_else(|| format!("`if.{key}` produced no `{}`", sub.output.0));
-    }
     if !subs.is_empty() {
         let borrowed: BTreeMap<&str, &SubGraph> =
             subs.iter().map(|(k, v)| (k.as_str(), v)).collect();
