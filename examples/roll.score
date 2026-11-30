@@ -1,0 +1,7 @@
+# 色子：三个 d20 取和。rand 是效果节点——掷出的值进日志，回放看到的是它，不是重掷
+a = rand(sides: 20)
+b = rand(sides: 20)
+c = rand(sides: 20)
+s1 = add(a: a, b: b)
+s = add(a: s1, b: c)
+print(value: s)

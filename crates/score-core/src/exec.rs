@@ -1,6 +1,6 @@
 //! Execution: a worklist over the graph. A node fires when every input has a value.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
 use crate::ops;
@@ -40,6 +40,12 @@ struct Frame<'a> {
     g: &'a Graph,
     values: BTreeMap<(String, String), Value>,
     stamps: BTreeMap<(String, String), u64>,
+    /// Arrivals that reached a slot whose value the node has not used yet.
+    /// A port takes any number of in-edges: each arrival is its own turn.
+    backlog: BTreeMap<(String, String), VecDeque<Value>>,
+    /// The stamp each input slot had when its node last fired. A slot whose
+    /// value is older than this has been consumed and may be overwritten.
+    consumed: BTreeMap<(String, String), u64>,
     fired: BTreeMap<String, Vec<u64>>,
     seeded: BTreeSet<String>,
     /// A call this frame fired and is waiting on: its node name and the marks
@@ -67,6 +73,8 @@ impl<'a> Frame<'a> {
             g,
             values,
             stamps,
+            backlog: BTreeMap::new(),
+            consumed: BTreeMap::new(),
             fired: BTreeMap::new(),
             seeded,
             pending: None,
@@ -85,6 +93,7 @@ enum Action<'a> {
         slot: (String, String),
         out: Value,
         marks: Vec<u64>,
+        ports: Vec<String>,
     },
     Call {
         name: String,
@@ -207,6 +216,7 @@ fn next_action<'a>(
                 slot,
                 out,
                 marks,
+                ports,
             },
         )));
     }
@@ -280,7 +290,15 @@ pub fn run_from(
     let mut seq = seq_base;
     for (slot, v) in seed {
         let f = stack.last_mut().unwrap();
-        deliver(f.g, slot, v, &mut f.values, &mut f.stamps)?;
+        deliver(
+            f.g,
+            slot,
+            v,
+            &mut f.values,
+            &mut f.stamps,
+            &mut f.backlog,
+            &f.consumed,
+        )?;
     }
 
     let mut fires = 0usize;
@@ -342,7 +360,15 @@ pub fn run_from(
                     });
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    deliver(parent.g, &slot, &v, &mut parent.values, &mut parent.stamps)?;
+                    deliver(
+                        parent.g,
+                        &slot,
+                        &v,
+                        &mut parent.values,
+                        &mut parent.stamps,
+                        &mut parent.backlog,
+                        &parent.consumed,
+                    )?;
                 }
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
@@ -360,6 +386,7 @@ pub fn run_from(
                 slot,
                 out,
                 marks,
+                ports,
             } => {
                 let f = &mut stack[idx];
                 if trace {
@@ -376,9 +403,19 @@ pub fn run_from(
                 f.values.insert(slot.clone(), out.clone());
                 *f.stamps.entry(slot.clone()).or_insert(0) += 1;
                 f.fired.insert(name.clone(), marks);
-                f.order.push(name);
+                mark_consumed(&name, &ports, &f.stamps, &mut f.consumed);
+                f.order.push(name.clone());
                 f.fired_in_pass = true;
-                deliver(f.g, &slot, &out, &mut f.values, &mut f.stamps)?;
+                deliver(
+                    f.g,
+                    &slot,
+                    &out,
+                    &mut f.values,
+                    &mut f.stamps,
+                    &mut f.backlog,
+                    &f.consumed,
+                )?;
+                promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
                 fires += 1;
                 if fires > 1_000_000 {
                     return Err("the run passed 1,000,000 firings and nothing settled".to_string());
@@ -402,6 +439,10 @@ pub fn run_from(
                 {
                     let f = &mut stack[idx];
                     f.pending = Some((name.clone(), marks));
+                    if let Some(ins) = ins_of(f.g, &op) {
+                        mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
+                    }
+                    promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
                 }
                 if stack.len() > 1000 {
                     return Err(format!(
@@ -549,13 +590,54 @@ fn run_container(
     }
 }
 
+/// Record that a node has used the values on these input slots: anything
+/// arriving afterwards is a new turn rather than an overwrite.
+fn mark_consumed(
+    node: &str,
+    ports: &[String],
+    stamps: &BTreeMap<(String, String), u64>,
+    consumed: &mut BTreeMap<(String, String), u64>,
+) {
+    for p in ports {
+        let slot = (node.to_string(), p.clone());
+        if let Some(s) = stamps.get(&slot) {
+            consumed.insert(slot, *s);
+        }
+    }
+}
+
+/// After a node fires, whatever arrived while it was waiting moves into the
+/// slot it just consumed — one arrival per turn, in the order it landed.
+fn promote(
+    node: &str,
+    values: &mut BTreeMap<(String, String), Value>,
+    stamps: &mut BTreeMap<(String, String), u64>,
+    backlog: &mut BTreeMap<(String, String), VecDeque<Value>>,
+) {
+    for ((n, p), q) in backlog.iter_mut() {
+        if n == node
+            && let Some(v) = q.pop_front()
+        {
+            let slot = (n.clone(), p.clone());
+            values.insert(slot.clone(), v);
+            *stamps.entry(slot).or_insert(0) += 1;
+        }
+    }
+}
+
 /// Hand a value to every edge leaving `src` that its guard lets through.
+///
+/// A port takes any number of in-edges. When a value lands on a slot whose
+/// value the node has not used yet, it waits in the backlog instead of
+/// overwriting it, so every arrival gets its own turn.
 fn deliver(
     g: &Graph,
     src: &(String, String),
     v: &Value,
     values: &mut BTreeMap<(String, String), Value>,
     stamps: &mut BTreeMap<(String, String), u64>,
+    backlog: &mut BTreeMap<(String, String), VecDeque<Value>>,
+    consumed: &BTreeMap<(String, String), u64>,
 ) -> Result<(), String> {
     let ids: Vec<usize> = g
         .edges
@@ -593,8 +675,15 @@ fn deliver(
 
     for i in chosen {
         let edge = &g.edges[i];
-        values.insert(edge.to.clone(), v.clone());
-        *stamps.entry(edge.to.clone()).or_insert(0) += 1;
+        let slot = edge.to.clone();
+        let used =
+            consumed.get(&slot).copied().unwrap_or(0) == stamps.get(&slot).copied().unwrap_or(0);
+        if values.contains_key(&slot) && !used {
+            backlog.entry(slot).or_default().push_back(v.clone());
+        } else {
+            values.insert(slot.clone(), v.clone());
+            *stamps.entry(slot).or_insert(0) += 1;
+        }
     }
     Ok(())
 }

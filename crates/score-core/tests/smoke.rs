@@ -414,6 +414,16 @@ fn filter_and_predicates_run_a_def() {
 }
 
 #[test]
+fn rand_is_bounded_by_its_sides() {
+    let g = build(include_str!("../../../examples/roll.score"));
+    let run = exec::run(&g, false).expect("run");
+    match run.values.get(&("s".to_string(), "out".to_string())) {
+        Some(Value::Int(n)) => assert!((3..=60).contains(n), "{n}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_ring_turns_while_its_condition_holds() {
     let g = build(include_str!("../../../examples/ring.score"));
     let run = exec::run(&g, false).expect("run");
@@ -422,6 +432,23 @@ fn a_ring_turns_while_its_condition_holds() {
         Some(&Value::Int(5))
     );
     assert_eq!(run.order.iter().filter(|n| *n == "acc").count(), 5);
+}
+
+#[test]
+fn a_port_takes_several_producers_and_fires_once_per_arrival() {
+    // Two producers, one input port: merge. Each arrival is its own turn.
+    let g = build("a = lit(value: \"x\")\nb = lit(value: \"y\")\nc = upper()\na -> c\nb -> c\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.order.iter().filter(|n| *n == "c").count(), 2);
+}
+
+#[test]
+fn mutually_exclusive_arms_into_one_port_fire_once() {
+    let g = build(
+        "n = lit(value: 5)\np = add(b: n)\nq = add(b: n)\nr = add(b: n)\nn -[out >= 5]-> p<a|>\nn -[*]-> q<a|>\np -> r<a|>\nq -> r<a|>\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.order.iter().filter(|n| *n == "r").count(), 1);
 }
 
 #[test]

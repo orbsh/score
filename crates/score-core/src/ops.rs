@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::value::{Ty, Value, type_of};
 
@@ -49,6 +51,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 "len",
                 Sig {
                     ins: vec![("text", Ty::Text)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "rand",
+                Sig {
+                    ins: vec![("sides", Ty::Int)],
                     outs: vec![("out", Ty::Int)],
                 },
             ),
@@ -292,6 +301,19 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let text = as_text(op, "text", &v)?;
             Ok(Value::Int(text.chars().count() as i64))
         }
+        "rand" => {
+            let v = get("sides")?;
+            let sides = match v {
+                Value::Int(n) if n > 0 => n as u64,
+                other => {
+                    return Err(format!(
+                        "`rand.sides` wants a positive Int, got {}",
+                        type_of(&other).name()
+                    ));
+                }
+            };
+            Ok(Value::Int((next_u64() % sides) as i64 + 1))
+        }
         "print" => {
             let v = get("value")?;
             println!("print: {v}");
@@ -475,4 +497,24 @@ fn as_list<'a>(op: &str, port: &str, v: &'a Value) -> Result<&'a Vec<Value>, Str
             type_of(other).name()
         )),
     }
+}
+
+/// A small xorshift seeded from the clock. `rand` is an effect: nothing in the
+/// graph depends on it being reproducible, and the journal records the value
+/// that came out, so a replay shows the roll instead of rolling again.
+fn next_u64() -> u64 {
+    static SEED: AtomicU64 = AtomicU64::new(0);
+    let mut s = SEED.load(Ordering::Relaxed);
+    if s == 0 {
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        s = t | 1;
+    }
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    SEED.store(s, Ordering::Relaxed);
+    s
 }

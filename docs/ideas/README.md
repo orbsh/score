@@ -36,7 +36,7 @@
 - [83 子图即函数：签名、内联、没有调用栈](83-subgraph-is-a-function.md)
 - [84 折叠忠实：子图内部不得连到外部](84-folding-fidelity.md)
 - [88 容器与 combine：实例化的两个参数](88-containers-and-joins.md)
-- [89 边：端口到端口，一条入边](89-edges.md)
+- [89 边：端口到端口，一个值一次投递](89-edges.md)
 - [90 类型：标量、数组、记录与和](90-types.md)
 - [91 常量与配置：常量节点，覆盖在 run 创建时](91-constants-and-config.md)
 - [92 流与批：入口声明类型，不引入流原语](92-streams-and-batches.md)
