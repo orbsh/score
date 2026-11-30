@@ -9,6 +9,8 @@ pub enum Tok {
     Branch,
     CondOpen,
     CondClose,
+    /// `[*]` in argument position: the default arm of a `match`.
+    StarArm,
     Lt,
     Gt,
     Le,
@@ -138,6 +140,16 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 } else {
                     out.push((line, Tok::Minus));
                     i += 1;
+                }
+            }
+            '[' => {
+                // `-[…]->` starts at the `-`; a bare `[*]` is the default arm
+                // of a `match`.
+                if src[i..].starts_with("[*]") {
+                    out.push((line, Tok::StarArm));
+                    i += 3;
+                } else {
+                    return Err(format!("line {line}: expected `[*]`"));
                 }
             }
             ']' => {

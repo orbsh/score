@@ -586,6 +586,8 @@ fn parse_step(
             }
             let port = match toks.get(i) {
                 Some(Tok::Ident(n)) => n.clone(),
+                // `[*]: f` — the default arm of a `match`.
+                Some(Tok::StarArm) => "*".to_string(),
                 other => return Err(format!("expected an argument name, got {other:?}")),
             };
             if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
@@ -816,7 +818,15 @@ fn parse_step(
                 .get(&target)
                 .ok_or_else(|| format!("`match.{k}`: `{target}` is not a def"))?;
             let sigs = g.sigs.clone();
-            let sub = subgraph_from(body, &bodies, &sigs, &format!("{name}.{k}"), &op, &target)?;
+            let label = if k == "*" { "default" } else { k.as_str() };
+            let sub = subgraph_from(
+                body,
+                &bodies,
+                &sigs,
+                &format!("{name}.{label}"),
+                &op,
+                &target,
+            )?;
             arms.insert(k.clone(), Arg::Sub(Box::new(sub)));
         }
         if let Some((_, ty)) = arm_ty {

@@ -265,6 +265,41 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn a_default_arm_covers_the_rest() {
+    let g = build(include_str!("../../../examples/default_arm.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("m1".to_string(), "out".to_string())),
+        Some(&Value::Text("ok".to_string()))
+    );
+    assert_eq!(
+        run.values.get(&("m2".to_string(), "out".to_string())),
+        Some(&Value::Text("other".to_string()))
+    );
+
+    // A default arm cannot take the payload: the variants do not share fields.
+    let eager = parser::parse(
+        "enum S {\n  A\n  B\n}\ndef one(x: Int) -> (out: Text) {\n  out = lit(value: \"x\")\n}\na = A()\nm = match(on: a, [*]: one)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&eager).expect_err("must fail");
+    assert!(e.contains("takes no parameters"), "{e}");
+}
+
+#[test]
+fn the_fingerprint_ignores_the_order_defs_were_written_in() {
+    // A body carries the defs that had been read before it; that is not part
+    // of what the body means, so it stays out of the hash.
+    let one = build(
+        "def a() -> (out: Int) {\n  out = lit(value: 1)\n}\ndef b() -> (out: Int) {\n  out = lit(value: 2)\n}\nx = a()\ny = b()\n",
+    );
+    let two = build(
+        "def b() -> (out: Int) {\n  out = lit(value: 2)\n}\ndef a() -> (out: Int) {\n  out = lit(value: 1)\n}\nx = a()\ny = b()\n",
+    );
+    assert_eq!(one.fingerprint(), two.fingerprint());
+}
+
+#[test]
 fn a_slot_that_no_one_drains_stops_at_its_limit() {
     // One side of a zip that never arrives: everything piles up on `a` and
     // the run refuses to grow past the slot's bound.

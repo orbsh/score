@@ -558,7 +558,8 @@ fn run_match(
     };
     let sub = subs
         .get(tag.as_str())
-        .ok_or_else(|| format!("`match` has no arm for `{tag}`"))?;
+        .or_else(|| subs.get("*"))
+        .ok_or_else(|| format!("`match` has no arm for `{tag}` and no default arm"))?;
     let mut seed = BTreeMap::new();
     for (param, port) in &sub.inputs {
         let v = fields

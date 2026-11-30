@@ -241,8 +241,24 @@ fn check_match(g: &Graph, n: &Node, by_name: &BTreeMap<&str, &Node>) -> Result<(
     })?;
     let sum = ctor.sum.clone();
     let mut have: BTreeSet<&str> = BTreeSet::new();
+    let mut fallback = false;
     for (k, a) in &n.args {
         if k == "on" {
+            continue;
+        }
+        // `[*]: f` is the default arm. Every variant carries different fields,
+        // so no single parameter list fits them all: the default takes none,
+        // and an arm that needs the payload is a real arm.
+        if k == "*" {
+            if let Arg::Sub(sub) = a
+                && !sub.inputs.is_empty()
+            {
+                return Err(format!(
+                    "`{}.default` takes no parameters: a variant's fields differ, so the default cannot see them",
+                    n.name
+                ));
+            }
+            fallback = true;
             continue;
         }
         let Some(arm) = g.ctors.get(k).filter(|c| c.sum == sum) else {
@@ -271,7 +287,7 @@ fn check_match(g: &Graph, n: &Node, by_name: &BTreeMap<&str, &Node>) -> Result<(
         .filter(|(tag, c)| c.sum == sum && !have.contains(tag.as_str()))
         .map(|(tag, _)| tag.as_str())
         .collect();
-    if !missing.is_empty() {
+    if !missing.is_empty() && !fallback {
         return Err(format!(
             "`{}` on `{sum}` leaves out {}",
             n.name,

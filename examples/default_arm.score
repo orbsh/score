@@ -1,0 +1,21 @@
+# 默认臂：[*] 兜住没写出来的变体；它的 def 不带参数——各变体的字段不同，默认臂看不到载荷
+enum Status {
+  Ok
+  Fail
+  Unknown
+}
+
+def passed() -> (out: Text) {
+  out = lit(value: "ok")
+}
+
+def other() -> (out: Text) {
+  out = lit(value: "other")
+}
+
+a = Ok()
+b = Fail()
+m1 = match(on: a, Ok: passed, [*]: other)
+m2 = match(on: b, Ok: passed, [*]: other)
+print(value: m1)
+print(value: m2)

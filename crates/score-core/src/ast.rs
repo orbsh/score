@@ -141,6 +141,17 @@ impl Graph {
     /// arguments, then edges with their guards. Two graphs that differ in any
     /// of it hash apart; two that differ only in layout hash the same.
     pub fn fingerprint(&self) -> u64 {
+        self.hash(true)
+    }
+
+    /// Everything this graph is, apart from the defs it was parsed alongside:
+    /// a body's copy of them is only the declarations that happened to be read
+    /// before it, which is not part of what the body means.
+    pub fn content_fingerprint(&self) -> u64 {
+        self.hash(false)
+    }
+
+    fn hash(&self, with_defs: bool) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for n in &self.nodes {
             field(&mut h, "n");
@@ -189,21 +200,23 @@ impl Graph {
                 field(&mut h, &t.name());
             }
         }
-        // A def body is part of the program, not a detail of how it was
-        // written: changing a body has to change the fingerprint, or a journal
-        // from the old program would be resumed against the new one.
-        for (name, body) in &self.defs {
-            field(&mut h, "f");
-            field(&mut h, name);
-            field(&mut h, &format!("{:x}", body.graph.fingerprint()));
-            for (node, port) in &body.params {
-                field(&mut h, node);
-                field(&mut h, port);
-            }
-            for (out, (node, port)) in &body.outs {
-                field(&mut h, out);
-                field(&mut h, node);
-                field(&mut h, port);
+        if with_defs {
+            // A def body is part of the program, not a detail of how it was
+            // written: changing a body has to change the fingerprint, or a
+            // journal from the old program would be resumed against the new one.
+            for (name, body) in &self.defs {
+                field(&mut h, "f");
+                field(&mut h, name);
+                field(&mut h, &format!("{:x}", body.graph.content_fingerprint()));
+                for (node, port) in &body.params {
+                    field(&mut h, node);
+                    field(&mut h, port);
+                }
+                for (out, (node, port)) in &body.outs {
+                    field(&mut h, out);
+                    field(&mut h, node);
+                    field(&mut h, port);
+                }
             }
         }
         h

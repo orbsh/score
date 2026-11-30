@@ -300,10 +300,19 @@ fn source_node(n: &Node) -> String {
     let items: Vec<String> = n
         .args
         .iter()
-        .map(|(k, a)| match a {
-            Arg::Lit(v) => format!("{k}: {}", literal(v)),
-            Arg::Ref(r) => format!("{k}: {r}"),
-            Arg::Sub(sub) => format!("{k}: {}", sub.def),
+        .map(|(k, a)| {
+            // The default arm of a `match` is written with brackets, like the
+            // fallback on an edge — a bare `*:` would not parse back.
+            let key = if k == "*" {
+                "[*]".to_string()
+            } else {
+                k.clone()
+            };
+            match a {
+                Arg::Lit(v) => format!("{key}: {}", literal(v)),
+                Arg::Ref(r) => format!("{key}: {r}"),
+                Arg::Sub(sub) => format!("{key}: {}", sub.def),
+            }
         })
         .collect();
     format!("{} = {}({})", n.name, n.op, items.join(", "))
