@@ -115,13 +115,17 @@ fn parse_lines(
 ) -> Result<Graph, String> {
     let mut g = Graph::default();
     if let Some(ps) = params {
-        for (name, _) in ps {
+        for (name, ty) in ps {
             g.nodes.push(Node {
                 name: name.clone(),
                 op: "param".to_string(),
                 args: BTreeMap::new(),
                 out_port: name.clone(),
             });
+            // A parameter's type is the def's declaration. Without it the body
+            // would read `Any`, and every check on a parameter — including
+            // inside the body — would pass.
+            g.node_tys.insert(name.clone(), ty.clone());
         }
     }
 
@@ -1173,6 +1177,21 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
 }
 
 fn parse_ty(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
+    let (first, mut next) = parse_ty_atom(toks, i)?;
+    let mut members = vec![first];
+    while matches!(toks.get(next), Some(Tok::Pipe)) {
+        let (t, after) = parse_ty_atom(toks, next + 1)?;
+        members.push(t);
+        next = after;
+    }
+    if members.len() == 1 {
+        Ok((members.pop().expect("one member"), next))
+    } else {
+        Ok((Ty::union(members), next))
+    }
+}
+
+fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
     let name = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
         other => return Err(format!("expected a type, got {other:?}")),

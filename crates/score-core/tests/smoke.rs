@@ -135,7 +135,7 @@ fn a_field_read_carries_the_field_type() {
     let g = build(src);
 
     let bad = format!(
-        "{}def id_text(t: Text) -> (out: Text) {{\n  out = concat(a: t, b: \"\")\n}}\nbad = id_text(t: a)\n",
+        "{}def id_text(t: Text) -> (out: Text) {{\n  out = cat(a: t, b: \"\")\n}}\nbad = id_text(t: a)\n",
         src
     );
     let e = parser::parse(&bad).expect_err("a Text port cannot take an Int field");
@@ -167,7 +167,7 @@ fn a_list_names_what_it_holds() {
 
 #[test]
 fn a_list_of_the_wrong_element_is_rejected() {
-    let src = "def words(xs: List<Text>) -> (out: Int) {\n  out = count(xs: xs)\n}\nxs = range(n: 3)\nw = words(xs: xs)\n";
+    let src = "def words(xs: List<Text>) -> (out: Int) {\n  out = len(x: xs)\n}\nxs = range(n: 3)\nw = words(xs: xs)\n";
     let e = parser::parse(src).expect_err("parse");
     assert!(e.contains("wants List<Text>"), "{e}");
     assert!(e.contains("got List<Int>"), "{e}");
@@ -335,6 +335,57 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
     let g = build(&src);
     let e = exec::run(&g, false).expect_err("must stop");
     assert!(e.contains("runs ahead of its consumer"), "{e}");
+}
+
+#[test]
+fn one_name_answers_for_two_shapes() {
+    // `len` is one question: how many characters, how many items.
+    let g = build(
+        "t = lit(value: \"abcd\")\nn = len(x: t)\nxs = range(n: 3)\nm = len(x: xs)\n\
+         print(value: n)\nprint(value: m)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let int = |run: &exec::Run, node: &str| {
+        run.values
+            .get(&(node.to_string(), "out".to_string()))
+            .cloned()
+    };
+    assert_eq!(int(&run, "n"), Some(Value::Int(4)));
+    assert_eq!(int(&run, "m"), Some(Value::Int(3)));
+
+    // `cat` joins two texts or two lists, and says so when they disagree.
+    let g = build("a = lit(value: \"ab\")\nb = lit(value: \"cd\")\nc = cat(a: a, b: b)\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(int(&run, "c"), Some(Value::Text("abcd".to_string())));
+
+    let g = build("a = lit(value: \"ab\")\nxs = range(n: 2)\nc = cat(a: a, b: xs)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("joins two texts or two lists"), "{e}");
+
+    // Two lists of the same element type stay that type: the union is only
+    // what the table can say, and the checker narrows it when both sides
+    // agree — so `cat` of two List<Int> is refused where a Text is wanted.
+    let g = parser::parse(
+        "xs = range(n: 2)\nys = range(n: 2)\nzs = cat(a: xs, b: ys)\nt = upper(text: zs)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("wants Text, got List<Int>"), "{e}");
+
+    // A union on a port takes either shape, and nothing narrows it back.
+    let g = build(
+        "def f(x: Text | List<Any>) -> (out: Int) {\n  out = len(x: x)\n}\n\
+         xs = range(n: 2)\nn = f(x: xs)\nprint(value: n)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(int(&run, "n"), Some(Value::Int(2)));
+
+    let g = parser::parse("def f(x: Text | List<Any>) -> (out: Int) {\n  out = range(n: x)\n}\n")
+        .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    // A union prints in canonical order, so the same set written either way
+    // is one type.
+    assert!(e.contains("wants Int, got List<Any> | Text"), "{e}");
 }
 
 #[test]

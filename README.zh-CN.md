@@ -37,13 +37,13 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十七个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `upper`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 
 record 是数据的动态侧：一个检查器不知道形状的对象，就像 `serde_json` 的对象是动态的。它由实参构造（`r = record(name: "ada", age: 36)`），静态类型是不带字段的 `Record`——刻意如此，所以对它 `get` 永远得到 Any。它的键可以是算出来的值，而不只是源码里写下的名字：`put(r, key, value)` 返回设了那个键的新对象，`keys` 按顺序列出，`has` 问它在不在。`get` 也读带标签值里的字段，`tag` 返回变体名——`match` 之外不用检查的那条路。
 
-列表会长：`push(xs, v)` 追加一个值，`cat(a, b)` 连两个列表，都返回新列表（`concat` 用于文本）。两者都不推断元素类型，所以都产出 `List<Any>`。
+列表会长：`push(xs, v)` 追加一个值，`cat(a, b)` 把两个同形的值首尾相接——两段文本或两个列表，检查器把结果**收窄**成两边共同的那个类型，所以两个 `List<Int>` 接出来还是 `List<Int>`；文本和列表混接按名字拒。`push` 与 `cat` 都不推断元素类型，从空表长出来的仍是 `List<Any>`。
 
 `to_text` 按 `print` 的方式渲染任意值，`to_int` 从文本里读回整数——先 trim，读不出就报错并点出那段文本。没有它们，值世界的两半之间什么都过不去。
 
@@ -51,7 +51,7 @@ struct 是静态侧：声明的形状，字段带类型，名义的（`Person` �
 
 类型用大括号声明，和语言其余部分一致：`enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }` 与 `struct Person { name: Text, age: Int }`。变体名同时是它的值离开的端口，所以 `c = Circle(r: 3)` 在 `c` 的 `Circle` 端口被读；struct 名就是它自己的构造器，产出记录。
 
-声明的类型可以写在端口上：`def describe(s: Shape) -> (out: Text)`。程序没有声明的名字会被拒绝，因为 parser 分不出拼写错误和类型。列表名它装的东西——`List<Int>`，没人说时是 `List<Any>`——元素要检查：`range` 产出 `List<Int>`，把它放到要 `List<Text>` 的地方会被拒。`Record` 仍然不带字段类型。字面量自带类型：`lit(value: 5)` 就是 `Int`，所以要 `Bool` 的端口或 `when:` 在读程序时就拒，而不是等到第一次发火。
+声明的类型可以写在端口上：`def describe(s: Shape) -> (out: Text)`。程序没有声明的名字会被拒绝，因为 parser 分不出拼写错误和类型。列表名它装的东西——`List<Int>`，没人说时是 `List<Any>`——元素要检查：`range` 产出 `List<Int>`，把它放到要 `List<Text>` 的地方会被拒。端口上还可以写「二者之一」：`x: Text | List<Any>` 是一个未命名和，标签就是值自己的 kind——它不是程序能声明的和（那是 `enum`，也是 `match` 唯一认的和），只是让一个算子替两种形状作答，而不必起第二个名字。这种和一路上不收窄；`cat` 收窄是因为它的两侧必须一致，而且收窄发生在检查器里。`Record` 仍然不带字段类型。字面量自带类型：`lit(value: 5)` 就是 `Int`，所以要 `Bool` 的端口或 `when:` 在读程序时就拒，而不是等到第一次发火。
 
 和类型由 `match` 消费，每个变体一个 def：`m = match(on: s, Circle: circle, Rect: rect)`。臂运行时载荷的字段按名字播种进它的形参，所以臂的形参必须就是变体的字段、顺序一致。每个变体都要点到——缺一个臂是校验错误，臂不是该和的变体也是——除非这个 match 有默认臂 `[*]: g`，它兜住没点到的那些。默认臂不带参数：各变体带的字段不同，它看不到载荷，需要载荷的臂就是真正的臂。被 match 的值必须来自构造器（直接或经过 def），validate 靠这一点知道臂要覆盖哪个和。各臂产出的类型也必须一致，那个类型成为节点的类型，所以从 `match` 出去的边照样被检查。
 

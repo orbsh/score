@@ -8,6 +8,19 @@ use crate::types::known_ty;
 use crate::value::{Ty, Value, accepts, type_of};
 
 pub fn validate(g: &Graph) -> Result<(), String> {
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    validate_at(g, &mut seen)
+}
+
+/// A def's body is a graph like any other and gets the same checks — ports,
+/// guards, what flows along an edge. It used to be checked only when the def
+/// was used as a container, so a body reached by an ordinary call could pass
+/// with a port that does not exist. `seen` keeps the snapshots each body
+/// carries from being validated over and over.
+fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
+    if !seen.insert(g.content_fingerprint()) {
+        return Ok(());
+    }
     let mut by_name: BTreeMap<&str, &Node> = BTreeMap::new();
     for n in &g.nodes {
         if by_name.insert(n.name.as_str(), n).is_some() {
@@ -214,6 +227,16 @@ pub fn validate(g: &Graph) -> Result<(), String> {
                 port.0, port.1
             ));
         }
+    }
+
+    // A body knows its own parameters and defs but not the program's declared
+    // types, so it is checked against them rather than in isolation.
+    for body in g.defs.values() {
+        let mut sub = body.graph.clone();
+        sub.sigs = g.sigs.clone();
+        sub.ctors = g.ctors.clone();
+        sub.structs = g.structs.clone();
+        validate_at(&sub, seen)?;
     }
 
     Ok(())

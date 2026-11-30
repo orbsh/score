@@ -30,9 +30,28 @@ pub enum Ty {
     Any,
     /// A type the program declared with `enum` or `struct`.
     Named(String),
+    /// An unnamed sum: a port that takes either of these. The tag is the
+    /// value's own kind, not a name the program writes, so this is not a way
+    /// to declare a sum — `enum` is. It exists so one operator can answer for
+    /// several shapes instead of every shape getting its own name (`len` of a
+    /// text and `count` of a list are one question).
+    Union(Vec<Ty>),
 }
 
 impl Ty {
+    /// A union in canonical order, so the same set written two ways is one
+    /// type; a single member is not a union at all.
+    pub fn union(members: Vec<Ty>) -> Ty {
+        let mut members = members;
+        members.sort_by_key(|t| t.name());
+        members.dedup();
+        if members.len() == 1 {
+            members.pop().expect("one member")
+        } else {
+            Ty::Union(members)
+        }
+    }
+
     pub fn name(&self) -> String {
         match self {
             Ty::Int => "Int".to_string(),
@@ -43,6 +62,7 @@ impl Ty {
             Ty::Record => "Record".to_string(),
             Ty::Any => "Any".to_string(),
             Ty::Named(n) => n.clone(),
+            Ty::Union(ts) => ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(" | "),
         }
     }
 }
@@ -60,8 +80,17 @@ pub fn type_of(v: &Value) -> Ty {
 }
 
 pub fn accepts(declared: &Ty, actual: &Ty) -> bool {
+    if declared == actual {
+        return true;
+    }
     match (declared, actual) {
         (Ty::Any, _) | (_, Ty::Any) => true,
+        // A union takes what any of its members takes; a union arriving where
+        // one type is wanted is refused unless that type takes every member.
+        // Nothing here narrows: only `cat` narrows, and it does so in the
+        // checker because both of its sides have to agree.
+        (Ty::Union(members), _) => members.iter().any(|m| accepts(m, actual)),
+        (_, Ty::Union(members)) => members.iter().all(|m| accepts(declared, m)),
         (Ty::List(d), Ty::List(a)) => accepts(d, a),
         _ => declared == actual,
     }

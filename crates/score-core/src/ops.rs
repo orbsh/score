@@ -62,13 +62,6 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
-                "concat",
-                Sig {
-                    ins: vec![("a", Ty::Text), ("b", Ty::Text)],
-                    outs: vec![("out", Ty::Text)],
-                },
-            ),
-            (
                 "upper",
                 Sig {
                     ins: vec![("text", Ty::Text)],
@@ -78,7 +71,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "len",
                 Sig {
-                    ins: vec![("text", Ty::Text)],
+                    ins: vec![("x", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))]))],
                     outs: vec![("out", Ty::Int)],
                 },
             ),
@@ -101,13 +94,6 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 Sig {
                     ins: vec![("n", Ty::Int)],
                     outs: vec![("out", Ty::List(Box::new(Ty::Int)))],
-                },
-            ),
-            (
-                "count",
-                Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::Int)],
                 },
             ),
             (
@@ -344,10 +330,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 "cat",
                 Sig {
                     ins: vec![
-                        ("a", Ty::List(Box::new(Ty::Any))),
-                        ("b", Ty::List(Box::new(Ty::Any))),
+                        ("a", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))])),
+                        ("b", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))])),
                     ],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    outs: vec![(
+                        "out",
+                        Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))]),
+                    )],
                 },
             ),
             (
@@ -461,21 +450,21 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 .map(Value::Int)
                 .ok_or_else(|| format!("`mod` overflows: {a} % {b}"))
         }
-        "concat" => {
-            let av = get("a")?;
-            let bv = get("b")?;
-            let a = as_text(op, "a", &av)?;
-            let b = as_text(op, "b", &bv)?;
-            Ok(Value::Text(format!("{a}{b}")))
-        }
         "upper" => {
             let v = get("text")?;
             Ok(Value::Text(as_text(op, "text", &v)?.to_uppercase()))
         }
         "len" => {
-            let v = get("text")?;
-            let text = as_text(op, "text", &v)?;
-            Ok(Value::Int(text.chars().count() as i64))
+            // One question, two shapes: how many characters, how many items.
+            let v = get("x")?;
+            match &v {
+                Value::Text(t) => Ok(Value::Int(t.chars().count() as i64)),
+                Value::List(items) => Ok(Value::Int(items.len() as i64)),
+                other => Err(format!(
+                    "`len` wants a Text or a List, got {}",
+                    type_of(other).name()
+                )),
+            }
         }
         "rand" => {
             let v = get("sides")?;
@@ -501,10 +490,6 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 return Err("`range` wants a count that is not negative".to_string());
             }
             Ok(Value::List((0..n).map(Value::Int).collect()))
-        }
-        "count" => {
-            let xs = get("xs")?;
-            Ok(Value::Int(as_list(op, "xs", &xs)?.len() as i64))
         }
         "sum" => {
             let xs = get("xs")?;
@@ -671,9 +656,13 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
         "cat" => {
             let a = get("a")?;
             let b = get("b")?;
+            // Joined end to end, whichever of the two shapes it is.
+            if let (Value::Text(x), Value::Text(y)) = (&a, &b) {
+                return Ok(Value::Text(format!("{x}{y}")));
+            }
             let (Value::List(x), Value::List(y)) = (&a, &b) else {
                 return Err(format!(
-                    "`cat` wants two lists, got {} and {}",
+                    "`cat` joins two texts or two lists, got {} and {}",
                     type_of(&a).name(),
                     type_of(&b).name()
                 ));

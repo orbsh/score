@@ -11,7 +11,7 @@ def by_kind(p: Record) -> (out: Int) {
 
 def group_size(g: Record) -> (out: Int) {
   items = get(r: g, key: "items")
-  out = count(xs: items)
+  out = len(x: items)
 }
 
 nums = range(n: 5)

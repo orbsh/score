@@ -11,6 +11,22 @@ use crate::ast::{Arg, Graph, Node};
 use crate::ops;
 use crate::value::{Ty, Value, type_of};
 
+fn arg_ty(
+    g: &Graph,
+    by_name: &BTreeMap<&str, &Node>,
+    n: &Node,
+    port: &str,
+    depth: usize,
+) -> Option<Ty> {
+    match n.args.get(port)? {
+        Arg::Lit(v) => Some(type_of(v)),
+        Arg::Sub(_) => None,
+        Arg::Ref(r) => by_name
+            .get(r.as_str())
+            .map(|rn| known_ty(g, by_name, rn, depth + 1)),
+    }
+}
+
 pub fn field_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usize) -> Option<Ty> {
     let src = match n.args.get("r") {
         Some(Arg::Ref(r)) => r,
@@ -52,6 +68,19 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         && let Some(Arg::Lit(v)) = n.args.get("value")
     {
         return type_of(v);
+    }
+    // `cat` gives back what both sides are — two texts make a text, two lists
+    // make a list — while the table can only say "either". Narrow it where
+    // both inputs are known.
+    if n.op == "cat"
+        && let (Some(a), Some(b)) = (
+            arg_ty(g, by_name, n, "a", depth),
+            arg_ty(g, by_name, n, "b", depth),
+        )
+        && a == b
+        && a != Ty::Any
+    {
+        return a;
     }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.
