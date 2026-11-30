@@ -265,6 +265,26 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn collect_waits_for_n_then_fires_once() {
+    let g = build(include_str!("../../../examples/batch.score"));
+    let run = exec::run(&g, false).expect("run");
+    let batches: Vec<Value> = run
+        .entries
+        .iter()
+        .filter(|e| e.node == "batch")
+        .map(|e| e.value.clone())
+        .collect();
+    assert_eq!(
+        batches,
+        vec![
+            Value::List(vec![Value::Int(1), Value::Int(2)]),
+            Value::List(vec![Value::Int(3), Value::Int(4)]),
+        ],
+        "the fifth value is one short of a batch and stays queued"
+    );
+}
+
+#[test]
 fn zip_pairs_one_from_each_side_in_order() {
     let g = build(include_str!("../../../examples/zip.score"));
     let run = exec::run(&g, false).expect("run");

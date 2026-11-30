@@ -94,6 +94,9 @@ enum Action<'a> {
         out: Value,
         marks: Vec<u64>,
         ports: Vec<String>,
+        /// For `collect`: the input slot and how many queued values the batch
+        /// took, so the ones it used leave the backlog.
+        drain: Option<((String, String), usize)>,
     },
     Call {
         name: String,
@@ -226,7 +229,33 @@ fn next_action<'a>(
                 },
             )));
         }
-        let out = eval_node(f.g, node, &inputs, &subs)?;
+        // `collect` gathers n arrivals before it fires once: the slot's unused
+        // value plus what is queued behind it, in the order they landed.
+        let mut drain: Option<((String, String), usize)> = None;
+        let out = if node.op == "collect" {
+            let n = match inputs.get("n") {
+                Some(Value::Int(n)) if *n > 0 => *n as usize,
+                _ => return Err("`collect` needs a positive `n`".to_string()),
+            };
+            let islot = (node.name.clone(), "x".to_string());
+            let unused = f.consumed.get(&islot).copied().unwrap_or(0)
+                != f.stamps.get(&islot).copied().unwrap_or(0);
+            let mut batch: Vec<Value> = Vec::new();
+            if unused && let Some(v) = f.values.get(&islot) {
+                batch.push(v.clone());
+            }
+            if let Some(q) = f.backlog.get(&islot) {
+                batch.extend(q.iter().cloned());
+            }
+            if batch.len() < n {
+                continue;
+            }
+            batch.truncate(n);
+            drain = Some((islot, n - usize::from(unused)));
+            Value::List(batch)
+        } else {
+            eval_node(f.g, node, &inputs, &subs)?
+        };
         let slot = match &out {
             Value::Variant { tag, .. } => (node.name.clone(), tag.clone()),
             _ => (node.name.clone(), node.out_port.clone()),
@@ -240,6 +269,7 @@ fn next_action<'a>(
                 out,
                 marks,
                 ports,
+                drain,
             },
         )));
     }
@@ -410,6 +440,7 @@ pub fn run_from(
                 out,
                 marks,
                 ports,
+                drain,
             } => {
                 let f = &mut stack[idx];
                 if trace {
@@ -427,6 +458,13 @@ pub fn run_from(
                 *f.stamps.entry(slot.clone()).or_insert(0) += 1;
                 f.fired.insert(name.clone(), marks);
                 mark_consumed(&name, &ports, &f.stamps, &mut f.consumed);
+                if let Some((islot, k)) = &drain
+                    && let Some(q) = f.backlog.get_mut(islot)
+                {
+                    for _ in 0..*k {
+                        q.pop_front();
+                    }
+                }
                 f.order.push(name.clone());
                 f.fired_in_pass = true;
                 deliver(

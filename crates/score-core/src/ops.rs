@@ -213,6 +213,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "collect",
+                Sig {
+                    ins: vec![("x", Ty::Any), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
                 "zip",
                 Sig {
                     ins: vec![("a", Ty::Any), ("b", Ty::Any)],
@@ -538,6 +545,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             }
             Ok(items[index as usize].clone())
         }
+        "collect" => Err("`collect` is driven by the runtime, not by `apply`".to_string()),
         "zip" => {
             let mut pair: BTreeMap<String, Value> = BTreeMap::new();
             pair.insert("a".to_string(), get("a")?);

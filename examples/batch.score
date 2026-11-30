@@ -1,0 +1,13 @@
+# 攒批：collect 等够 n 个才发一次火，多出来的留给下一批
+a1 = lit(value: 1)
+a2 = lit(value: 2)
+a3 = lit(value: 3)
+a4 = lit(value: 4)
+a5 = lit(value: 5)
+batch = collect(n: 2)
+a1 -> batch<x|>
+a2 -> batch<x|>
+a3 -> batch<x|>
+a4 -> batch<x|>
+a5 -> batch<x|>
+print(value: batch)
