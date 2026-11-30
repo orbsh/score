@@ -34,6 +34,34 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "sub",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "mul",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "div",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "mod",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
                 "concat",
                 Sig {
                     ins: vec![("a", Ty::Text), ("b", Ty::Text)],
@@ -151,6 +179,34 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             ),
             (
                 "gt",
+                Sig {
+                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "lt",
+                Sig {
+                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "le",
+                Sig {
+                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "ge",
+                Sig {
+                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "ne",
                 Sig {
                     ins: vec![("a", Ty::Any), ("b", Ty::Any)],
                     outs: vec![("out", Ty::Bool)],
@@ -285,6 +341,32 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let b = as_int(op, "b", &get("b")?)?;
             Ok(Value::Int(a + b))
         }
+        "sub" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            Ok(Value::Int(a - b))
+        }
+        "mul" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            Ok(Value::Int(a * b))
+        }
+        "div" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            if b == 0 {
+                return Err("division by zero".to_string());
+            }
+            Ok(Value::Int(a / b))
+        }
+        "mod" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            if b == 0 {
+                return Err("modulo by zero".to_string());
+            }
+            Ok(Value::Int(a % b))
+        }
         "concat" => {
             let av = get("a")?;
             let bv = get("b")?;
@@ -359,6 +441,28 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 ));
             }
             Ok(items[index as usize].clone())
+        }
+        "lt" | "le" | "ge" | "ne" => {
+            let a = get("a")?;
+            let b = get("b")?;
+            let ord = match (&a, &b) {
+                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                (Value::Text(x), Value::Text(y)) => x.cmp(y),
+                _ => {
+                    return Err(format!(
+                        "`{op}` compares Int or Text, got {} and {}",
+                        type_of(&a).name(),
+                        type_of(&b).name()
+                    ));
+                }
+            };
+            let out = match op {
+                "lt" => ord == std::cmp::Ordering::Less,
+                "le" => ord != std::cmp::Ordering::Greater,
+                "ge" => ord != std::cmp::Ordering::Less,
+                _ => ord != std::cmp::Ordering::Equal,
+            };
+            Ok(Value::Bool(out))
         }
         "gt" => {
             let a = get("a")?;

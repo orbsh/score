@@ -414,6 +414,27 @@ fn filter_and_predicates_run_a_def() {
 }
 
 #[test]
+fn arithmetic_and_comparison_nodes() {
+    let g = build(include_str!("../../../examples/math.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("quo".to_string(), "out".to_string())),
+        Some(&Value::Int(17))
+    );
+    assert_eq!(
+        run.values.get(&("small".to_string(), "out".to_string())),
+        Some(&Value::Bool(true))
+    );
+}
+
+#[test]
+fn division_by_zero_is_an_error() {
+    let g = build("a = lit(value: 1)\nb = lit(value: 0)\nq = div(a: a, b: b)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("division by zero"), "{e}");
+}
+
+#[test]
 fn rand_is_bounded_by_its_sides() {
     let g = build(include_str!("../../../examples/roll.score"));
     let run = exec::run(&g, false).expect("run");

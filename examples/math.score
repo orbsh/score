@@ -1,0 +1,10 @@
+# 算术与比较：七个整数进来，两个结果出去
+a = lit(value: 7)
+b = lit(value: 2)
+diff = sub(a: a, b: b)
+prod = mul(a: diff, b: a)
+quo = div(a: prod, b: b)
+rem = mod(a: a, b: b)
+small = lt(a: rem, b: b)
+print(value: quo)
+print(value: small)
