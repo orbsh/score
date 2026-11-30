@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{Arg, Graph, Node};
 use crate::ops;
-use crate::value::{Ty, Value};
+use crate::value::{Ty, Value, type_of};
 
 pub fn field_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usize) -> Option<Ty> {
     let src = match n.args.get("r") {
@@ -44,6 +44,14 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         && let Some((_, t)) = outs.iter().find(|(p, _)| *p == n.out_port)
     {
         return t.clone();
+    }
+    // A literal knows its own type, so `lit(value: 5)` is an Int rather than
+    // Any: a port that wants a Bool (or `when:`) is then refused while the
+    // program is read, not when the node is about to fire.
+    if n.op == "lit"
+        && let Some(Arg::Lit(v)) = n.args.get("value")
+    {
+        return type_of(v);
     }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.

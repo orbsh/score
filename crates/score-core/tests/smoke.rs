@@ -75,9 +75,11 @@ fn a_list_grows() {
 
 #[test]
 fn push_refuses_a_non_list() {
-    let g = build("t = lit(value: \"abc\")\nx = push(xs: t, v: t)\n");
-    let e = exec::run(&g, false).expect_err("run");
-    assert!(e.contains("wants a list"), "{e}");
+    // A literal carries its own type, so this is refused while the program is
+    // read rather than when `push` is about to run.
+    let g = parser::parse("t = lit(value: \"abc\")\nx = push(xs: t, v: t)\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("`x.xs` wants List<Any>, got Text"), "{e}");
 }
 
 #[test]
@@ -352,11 +354,11 @@ fn a_recursion_stops_because_the_other_arm_never_fires() {
     let run = exec::run(&g, false).expect("run");
     assert!(run.skipped.contains(&"b".to_string()), "{:?}", run.skipped);
 
-    // It has to be a Bool: a `lit` has no static type to check against, so the
-    // run is where a wrong one is caught.
-    let g = build("a = lit(value: 1)\nb = add(a: a, b: a, when: a)\n");
-    let e = exec::run(&g, false).expect_err("must fail");
-    assert!(e.contains("`b.when` wants Bool"), "{e}");
+    // It has to be a Bool, and a literal knows its own type, so this is
+    // refused while the program is read.
+    let g = parser::parse("a = lit(value: 1)\nb = add(a: a, b: a, when: a)\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("`b.when` wants Bool, got Int"), "{e}");
 }
 
 #[test]
