@@ -1,10 +1,22 @@
 # score
 
+English | [中文](README.zh-CN.md)
+
 A graph-first language: the language is a binary graph, and text is one source that generates it. **Status: design draft with a first vertical slice** — the parser, the validator and a single-threaded worklist runtime live under `crates/`; the order is in [docs/PLAN.md](docs/PLAN.md).
 
 Design: [docs/ideas/](docs/ideas/README.md) — one document per idea; retired ones live under docs/ideas/retired/ (written in Chinese). The pre-split long draft stays at [docs/design.md](docs/design.md) as history.
 
 Positioning: [docs/ideas/94-value-proposition.md](docs/ideas/94-value-proposition.md) — code generation is cheap now, so the cost that decides is the cost of a wrong step; a statically checked, resumable, parallel plan is the layer that bash and Python glue do badly.
+
+## Where it sits
+
+Three layers, and the cost of the split lands on the host: a host language implements the engine; the operation table the engine exports is the surface of the mechanism — enumerable, typed, bounded; the graph is the policy — which steps, under which conditions, in what order.
+
+Mechanism over policy, concretely: the engine does not embed a script that can do anything. It splits itself into an operation table and hands the part that changes to the graph. The classic form of the rule is "expose the mechanism, let the caller supply the policy", and the usual channel is a config file or a script. What changes here is the channel, and the reason is representation, not capability. A script can hold policy, but no part of a script is only policy: implementation and order share one representation, and the line between them is a convention. A graph has nowhere to write an implementation, so the line is drawn by the representation itself.
+
+Two vantage points. **A netlist** is the inside predicate — steps, edges, scheduling, journal, budgets: what it is. **Policy** is the outside predicate — behaviour changes without touching the core, and the result stays readable, pausable, replaceable: what it is to the host. One artifact under two subjects, so "is this policy?" has no intrinsic answer. It is a relation, not a category.
+
+Two consequences. Turning a system into an operation table is work on the host side, not in this language — that is the adoption cost, and why a thin tool library is the ceiling of a first release (`73`). And what policy can say is bounded by the mechanism surface: a missing operation cannot be written at all, so it never fails in `validate` — people reshape the policy around what exists, and the policy comes out crooked.
 
 ## Running the slice
 
@@ -57,6 +69,8 @@ Core proposition: the semantics is a graph — steps, control edges, subgraphs �
 
 The Lisp correspondence, stated precisely: Lisp gives a program a list representation, and the list is not the semantics — the AST is. Here the binary graph is both the semantics and the interchange format, which Lisp does not have (its AST lives in memory). The gain is not macros but structure: the same program can be rendered, folded level by level, resumed from its document, audited edge by edge, and stored as the graph it is.
 
+Both directions of that identity carry weight, and neither is a detail. Data is code: a subgraph exported from a graph store is a program as soon as it passes validation — policy is not rewritten as a script, it already exists as data, and exporting it is the core case rather than a side effect. Code is data: a change is a node added, an edge re-pointed or an argument replaced, checked against typed ports — not a patch applied to text. A text edit fails silently (the neighbouring line, the second match of the pattern, the indentation that carries meaning); a structural edit fails in validation, and reviewing a change means reviewing structure, not layout.
+
 Layers:
 
 ```
@@ -89,6 +103,7 @@ docs/
 └── design.md       拆分前的长文，保留备查
 
 README.md
+README.zh-CN.md
 ```
 
 Read [docs/README.md](docs/README.md) for the layout rule, or jump to [docs/ideas/README.md](docs/ideas/README.md) for the idea index.
