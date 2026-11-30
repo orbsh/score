@@ -29,9 +29,9 @@ cargo run -p score-cli -- graph examples/sum.score    # the graph as a listing
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 ```
 
-The journal is one JSON line per firing (`seq`, `node`, `op`, `port`, `value`), under a header carrying the graph's fingerprint. `--resume` seeds a run from such a file: the recorded values are laid back onto their input slots along the edges — no node runs again — and the graph continues from the first node with no entry. A journal from a different graph is refused outright, so an edited program cannot be resumed against stale values.
+The journal is one JSON line per firing (`seq`, `node`, `op`, `port`, `value`), under a header carrying the graph's fingerprint. `--resume` seeds a run from such a file: the recorded values go back into their slots, and only the arrivals that were still in flight are laid back along their edges — a value a consumer already took is not delivered twice, and no node is re-executed for it. What is left runs. A journal from a different graph is refused outright, so an edited program cannot be resumed against stale values. Only the root frame is journaled: a def call is one `call` line, whatever its body did.
 
-A ring carries its progress in its own value: what comes back on the back edge is the state, so the journal needs no separate line for it. Every node that fired is seeded, and a seeded node does not fire again, so a resumed run continues from the values it last held rather than turning afresh.
+A ring carries its progress in its own value: what comes back on the back edge is the state, so the journal needs no separate line for it. A journal cut in the middle leaves a node holding an arrival it never took — its producer fired after it did — and that node runs again, so the ring keeps turning from where it stopped instead of starting over or standing still. A complete journal leaves nothing in flight, and a resumed run does nothing.
 
 `graph` prints the parsed graph back as text: the declarations and def signatures, then every node with its ports and arguments, then every edge with its guard — what validation sees.
 

@@ -72,6 +72,7 @@ fn main() -> ExitCode {
         }
         "run" => {
             let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
+            let mut last_seq: BTreeMap<String, usize> = BTreeMap::new();
             let mut done: Vec<exec::Entry> = Vec::new();
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
@@ -118,13 +119,15 @@ fn main() -> ExitCode {
                         }
                     }
                     seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
+                    let seen = last_seq.entry(e.node.clone()).or_insert(0);
+                    *seen = (*seen).max(e.seq);
                     seq_base = seq_base.max(e.seq);
                 }
                 println!("resume: {} entries already done", entries.len());
                 done = entries;
             }
 
-            let run = match exec::run_from(&graph, trace, &seed, seq_base) {
+            let run = match exec::run_from_journal(&graph, trace, &seed, seq_base, &last_seq) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("run failed: {e}");

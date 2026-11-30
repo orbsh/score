@@ -452,24 +452,56 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
-fn a_resumed_run_does_not_turn_the_ring_again() {
+fn a_journal_cut_mid_ring_is_finished_by_the_resume() {
+    let g = build(include_str!("../../../examples/ring.score"));
+    let full = exec::run(&g, false).expect("run");
+    let text = score_core::journal::write(g.fingerprint(), &full.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let final_acc = full
+        .values
+        .get(&("acc".to_string(), "out".to_string()))
+        .cloned();
+
+    // Stop the journal in the middle of the ring, as a crash would.
+    let cut = 4;
+    let mut seed = BTreeMap::new();
+    let mut done: BTreeMap<String, usize> = BTreeMap::new();
+    for e in back.entries.iter().filter(|e| e.seq <= cut) {
+        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
+        let seen = done.entry(e.node.clone()).or_insert(0);
+        *seen = (*seen).max(e.seq);
+    }
+
+    let again = exec::run_from_journal(&g, false, &seed, cut, &done).expect("resume");
+
+    // `acc` has an arrival it never took — the journal stops between the
+    // producer and it — so the resume keeps turning the ring where it stopped.
+    assert!(again.entries.iter().any(|e| e.node == "acc"));
+    assert_eq!(
+        again.values.get(&("acc".to_string(), "out".to_string())),
+        final_acc.as_ref()
+    );
+}
+
+#[test]
+fn a_complete_journal_does_not_turn_the_ring_again() {
     let g = build(include_str!("../../../examples/ring.score"));
     let full = exec::run(&g, false).expect("run");
     let text = score_core::journal::write(g.fingerprint(), &full.entries);
     let back = score_core::journal::read(&text).expect("read");
 
-    // Stop the journal in the middle of the ring, as a crash would.
-    let cut = 4;
     let mut seed = BTreeMap::new();
-    for e in back.entries.iter().filter(|e| e.seq <= cut) {
+    let mut done: BTreeMap<String, usize> = BTreeMap::new();
+    for e in &back.entries {
         seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
+        let seen = done.entry(e.node.clone()).or_insert(0);
+        *seen = (*seen).max(e.seq);
     }
 
-    let again = exec::run_from(&g, false, &seed, cut).expect("resume");
-
-    // Every node that fired is seeded, and a seeded node never fires again, so
-    // a resumed run must not turn the ring from the top.
-    assert!(!again.entries.iter().any(|e| e.node == "acc"));
+    // Nothing was left half-delivered, so the state is the state: no node runs.
+    let again =
+        exec::run_from_journal(&g, false, &seed, back.entries.len(), &done).expect("resume");
+    assert!(again.entries.is_empty(), "{:?}", again.entries);
 }
 
 #[test]

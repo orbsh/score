@@ -53,6 +53,10 @@ struct Frame<'a> {
     consumed: BTreeMap<(String, String), u64>,
     fired: BTreeMap<String, Vec<u64>>,
     seeded: BTreeSet<String>,
+    /// Seeded nodes that still have an unconsumed arrival: some producer fired
+    /// after they did, so the journal stopped before they could take it. These
+    /// fire again; the rest of the seeded nodes are the state as it stands.
+    again: BTreeSet<String>,
     /// A call this frame fired and is waiting on: its node name and the marks
     /// it fired with. The call is neither done nor re-fireable until then.
     pending: Option<(String, Vec<u64>)>,
@@ -66,7 +70,12 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(g: &'a Graph, seed: &BTreeMap<(String, String), Value>, caller: Caller) -> Self {
+    fn new(
+        g: &'a Graph,
+        seed: &BTreeMap<(String, String), Value>,
+        caller: Caller,
+        again: BTreeSet<String>,
+    ) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
@@ -82,6 +91,7 @@ impl<'a> Frame<'a> {
             consumed: BTreeMap::new(),
             fired: BTreeMap::new(),
             seeded,
+            again,
             pending: None,
             cursor: 0,
             fired_in_pass: false,
@@ -135,7 +145,7 @@ fn next_action<'a>(
     from: usize,
 ) -> Result<Option<(usize, Action<'a>)>, String> {
     for (i, node) in f.g.nodes.iter().enumerate().skip(from) {
-        if f.seeded.contains(&node.name) {
+        if f.seeded.contains(&node.name) && !f.again.contains(&node.name) {
             continue;
         }
         if let Some((pending, _)) = &f.pending
@@ -331,6 +341,20 @@ pub fn run_from(
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
 ) -> Result<Run, String> {
+    run_from_journal(g, trace, seed, seq_base, &BTreeMap::new())
+}
+
+/// Resuming with the journal's record of who fired last. A seeded node whose
+/// producer fired *after* it did is holding an arrival it never took — the
+/// journal stopped between the two — so it runs again instead of being treated
+/// as finished state. Without that, a ring cut in the middle would never turn.
+pub fn run_from_journal(
+    g: &Graph,
+    trace: bool,
+    seed: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    done: &BTreeMap<String, usize>,
+) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
             format!("the journal has `{node}`, which is not a node of this graph")
@@ -343,20 +367,70 @@ pub fn run_from(
         }
     }
 
-    let mut stack: Vec<Frame> = vec![Frame::new(g, seed, None)];
+    // A node left holding an arrival it never took fires again; every other
+    // seeded node is the state as it stands. An arrival is waiting when the
+    // producer fired (so the value is in the seed), its guard let the value
+    // through, and the consumer has not fired since.
+    let mut again: BTreeSet<String> = BTreeSet::new();
+    let mut waiting: Vec<usize> = Vec::new();
+    for (i, e) in g.edges.iter().enumerate() {
+        let Some(&pseq) = done.get(&e.from.0) else {
+            continue;
+        };
+        let arrived = match &e.guard {
+            Guard::Always => true,
+            // A fallback fires only when the conditions on its siblings fail.
+            Guard::Fallback => false,
+            Guard::When(expr) => match seed.get(&e.from) {
+                Some(_) => truthy(&eval(expr, &e.from.0, seed)?)?,
+                None => false,
+            },
+        };
+        if !arrived {
+            continue;
+        }
+        let consumed = done.get(&e.to.0).is_some_and(|cseq| *cseq > pseq);
+        if !consumed {
+            again.insert(e.to.0.clone());
+            waiting.push(i);
+        }
+    }
+    let mut stack: Vec<Frame> = vec![Frame::new(g, seed, None, again.clone())];
     let mut entries: Vec<Entry> = Vec::new();
     let mut seq = seq_base;
-    for (slot, v) in seed {
+    if done.is_empty() {
+        // No journal: every seeded value is laid back on its edges, which is
+        // all a caller that only wants to say "start from these values" needs.
+        for (slot, v) in seed {
+            let f = stack.last_mut().unwrap();
+            deliver(
+                f.g,
+                slot,
+                v,
+                &mut f.values,
+                &mut f.stamps,
+                &mut f.backlog,
+                &f.consumed,
+            )?;
+        }
+    } else {
+        // With a journal, only the arrivals still in flight go back on their
+        // slots: re-delivering one a consumer had already taken would run it a
+        // second time, and a ring cut in the middle would start over.
         let f = stack.last_mut().unwrap();
-        deliver(
-            f.g,
-            slot,
-            v,
-            &mut f.values,
-            &mut f.stamps,
-            &mut f.backlog,
-            &f.consumed,
-        )?;
+        for i in &waiting {
+            let e = &g.edges[*i];
+            let Some(v) = seed.get(&e.from).cloned() else {
+                continue;
+            };
+            let slot = e.to.clone();
+            if f.values.contains_key(&slot) {
+                f.backlog.entry(slot).or_default().push_back(v);
+            } else {
+                f.values.insert(slot.clone(), v);
+                *f.stamps.entry(slot).or_insert(0) += 1;
+            }
+        }
     }
 
     let mut fires = 0usize;
@@ -378,6 +452,9 @@ pub fn run_from(
                     .caller
                     .clone()
                     .expect("a frame below the root has a caller");
+                // The child frame was popped above, so the parent is the root
+                // exactly when one frame is left.
+                let at_root = stack.len() == 1;
                 let parent = stack.last_mut().expect("the parent frame");
                 let pending = parent
                     .pending
@@ -408,14 +485,19 @@ pub fn run_from(
                         Value::Variant { tag, .. } => (call_node.clone(), tag.clone()),
                         _ => (call_node.clone(), out_name),
                     };
-                    seq += 1;
-                    entries.push(Entry {
-                        seq,
-                        node: call_node.clone(),
-                        op: "call".to_string(),
-                        port: slot.1.clone(),
-                        value: v.clone(),
-                    });
+                    // Only the root frame is journaled: a body's own firings
+                    // are the call's business, and a journal entry naming a
+                    // node that is not in the program could never be resumed.
+                    if at_root {
+                        seq += 1;
+                        entries.push(Entry {
+                            seq,
+                            node: call_node.clone(),
+                            op: "call".to_string(),
+                            port: slot.1.clone(),
+                            value: v.clone(),
+                        });
+                    }
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
                     deliver(
@@ -451,14 +533,16 @@ pub fn run_from(
                 if trace {
                     println!("{}{} ({}) -> {}", "  ".repeat(idx), name, op, out);
                 }
-                seq += 1;
-                entries.push(Entry {
-                    seq,
-                    node: name.clone(),
-                    op: op.clone(),
-                    port: slot.1.clone(),
-                    value: out.clone(),
-                });
+                if idx == 0 {
+                    seq += 1;
+                    entries.push(Entry {
+                        seq,
+                        node: name.clone(),
+                        op: op.clone(),
+                        port: slot.1.clone(),
+                        value: out.clone(),
+                    });
+                }
                 f.values.insert(slot.clone(), out.clone());
                 *f.stamps.entry(slot.clone()).or_insert(0) += 1;
                 f.fired.insert(name.clone(), marks);
@@ -516,7 +600,7 @@ pub fn run_from(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let child = Frame::new(&body.graph, &seed_child, Some(caller));
+                let child = Frame::new(&body.graph, &seed_child, Some(caller), BTreeSet::new());
                 stack.push(child);
             }
         }
@@ -829,11 +913,23 @@ fn truthy(v: &Value) -> Result<bool, String> {
 fn bin(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
     use BinOp::*;
     match (op, a, b) {
-        (Add, Value::Int(x), Value::Int(y)) => Ok(Value::Int(x + y)),
-        (Sub, Value::Int(x), Value::Int(y)) => Ok(Value::Int(x - y)),
-        (Mul, Value::Int(x), Value::Int(y)) => Ok(Value::Int(x * y)),
+        (Add, Value::Int(x), Value::Int(y)) => x
+            .checked_add(*y)
+            .map(Value::Int)
+            .ok_or_else(|| format!("`+` overflows: {x} + {y}")),
+        (Sub, Value::Int(x), Value::Int(y)) => x
+            .checked_sub(*y)
+            .map(Value::Int)
+            .ok_or_else(|| format!("`-` overflows: {x} - {y}")),
+        (Mul, Value::Int(x), Value::Int(y)) => x
+            .checked_mul(*y)
+            .map(Value::Int)
+            .ok_or_else(|| format!("`*` overflows: {x} * {y}")),
         (Div, Value::Int(_), Value::Int(0)) => Err("division by zero".to_string()),
-        (Div, Value::Int(x), Value::Int(y)) => Ok(Value::Int(x / y)),
+        (Div, Value::Int(x), Value::Int(y)) => x
+            .checked_div(*y)
+            .map(Value::Int)
+            .ok_or_else(|| format!("`/` overflows: {x} / {y}")),
         (Add, Value::Text(x), Value::Text(y)) => Ok(Value::Text(format!("{x}{y}"))),
         (Eq, x, y) => Ok(Value::Bool(x == y)),
         (Ne, x, y) => Ok(Value::Bool(x != y)),
