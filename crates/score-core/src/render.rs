@@ -5,10 +5,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::ast::{Arg, Attrs, Edge, Expr, Fields, Graph, Guard, Node};
+use crate::value::Value;
 
 pub fn graph_text(g: &Graph) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "graph {:016x}", g.fingerprint());
+    for (name, v) in &g.consts {
+        let _ = writeln!(out, "const {name} = {}", literal(v));
+    }
 
     for (name, (params, outs)) in &g.sigs {
         let params: Vec<String> = params
@@ -181,5 +185,172 @@ fn expr(x: &Expr) -> String {
             };
             format!("{} {sym} {}", expr(l), expr(r))
         }
+    }
+}
+
+/// Emit the graph as source that parses back to the same graph: the read-out
+/// a graph store needs (`data as code`, [87](../../docs/ideas/87-binary-graph-is-the-artifact.md)).
+///
+/// `const` is not here to emit: the parser substitutes it and never keeps it,
+/// so a program that had declarations exports without them — same graph,
+/// different text.
+pub fn source(g: &Graph) -> String {
+    let mut out = String::new();
+
+    for (name, v) in &g.consts {
+        let _ = writeln!(out, "const {name} = {}", literal(v));
+    }
+    if !g.consts.is_empty() {
+        out.push('\n');
+    }
+
+    for (sum, ctors) in sums(g) {
+        decl_attrs(&mut out, g.decl_attrs.get(&sum));
+        let _ = writeln!(out, "enum {sum} {{");
+        for (tag, fields) in ctors {
+            if fields.is_empty() {
+                let _ = writeln!(out, "  {tag}");
+            } else {
+                let f: Vec<String> = fields
+                    .iter()
+                    .map(|(n, t)| format!("{n}: {}", t.name()))
+                    .collect();
+                let _ = writeln!(out, "  {tag} {{ {} }}", f.join(", "));
+            }
+        }
+        out.push_str("}\n\n");
+    }
+
+    for (name, fields) in &g.structs {
+        decl_attrs(&mut out, g.decl_attrs.get(name));
+        let _ = writeln!(out, "struct {name} {{");
+        for (n, t) in fields {
+            let _ = writeln!(out, "  {n}: {}", t.name());
+        }
+        out.push_str("}\n\n");
+    }
+
+    for (name, body) in &g.defs {
+        source_def(&mut out, g, name, body);
+        out.push('\n');
+    }
+
+    for n in &g.nodes {
+        decl_attrs(&mut out, g.node_attrs.get(&n.name));
+        let _ = writeln!(out, "{}", source_node(n));
+    }
+    for e in &g.edges {
+        let _ = writeln!(out, "{}", source_edge(e));
+    }
+    out
+}
+
+fn source_def(out: &mut String, g: &Graph, name: &str, body: &crate::ast::Body) {
+    let params: Vec<String> = body
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, (node, _))| {
+            let ty = g
+                .sigs
+                .get(name)
+                .and_then(|(p, _)| p.get(i))
+                .map(|(_, t)| t.name().to_string())
+                .unwrap_or_else(|| "Any".to_string());
+            format!("{node}: {ty}")
+        })
+        .collect();
+    let outs: Vec<String> = body
+        .outs
+        .iter()
+        .enumerate()
+        .map(|(i, (out_name, _))| {
+            let ty = g
+                .sigs
+                .get(name)
+                .and_then(|(_, o)| o.get(i))
+                .map(|(_, t)| t.name().to_string())
+                .unwrap_or_else(|| "Any".to_string());
+            format!("{out_name}: {ty}")
+        })
+        .collect();
+    let _ = writeln!(
+        out,
+        "def {name}({}) -> ({}) {{",
+        params.join(", "),
+        outs.join(", ")
+    );
+    for n in &body.graph.nodes {
+        // Parameter nodes are made by the parser from the header.
+        if n.op == "param" {
+            continue;
+        }
+        let _ = writeln!(out, "  {}", source_node(n));
+    }
+    for e in &body.graph.edges {
+        let _ = writeln!(out, "  {}", source_edge(e));
+    }
+    out.push_str("}\n");
+}
+
+fn source_node(n: &Node) -> String {
+    if n.args.is_empty() {
+        return format!("{} = {}()", n.name, n.op);
+    }
+    let items: Vec<String> = n
+        .args
+        .iter()
+        .map(|(k, a)| match a {
+            Arg::Lit(v) => format!("{k}: {}", literal(v)),
+            Arg::Ref(r) => format!("{k}: {r}"),
+            Arg::Sub(sub) => format!("{k}: {}", sub.def),
+        })
+        .collect();
+    format!("{} = {}({})", n.name, n.op, items.join(", "))
+}
+
+fn source_edge(e: &Edge) -> String {
+    let head = match &e.guard {
+        Guard::Always => format!("{} -> ", e.from.0),
+        Guard::When(x) => format!("{} -[{}]-> ", e.from.0, expr(x)),
+        Guard::Fallback => format!("{} -[*]-> ", e.from.0),
+    };
+    format!("{head}{}<{}|>", e.to.0, e.to.1)
+}
+
+fn decl_attrs(out: &mut String, a: Option<&Attrs>) {
+    if let Some(a) = a {
+        for (name, value) in a {
+            match value {
+                Some(v) => {
+                    let _ = writeln!(out, "@{name}(\"{v}\")");
+                }
+                None => {
+                    let _ = writeln!(out, "@{name}");
+                }
+            }
+        }
+    }
+}
+
+/// A literal that parses back to the same value: text is quoted and escaped,
+/// which the display form does not bother with.
+fn literal(v: &Value) -> String {
+    match v {
+        Value::Text(s) => {
+            let mut out = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    other => out.push(other),
+                }
+            }
+            out.push('"');
+            out
+        }
+        other => format!("{other}"),
     }
 }

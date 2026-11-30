@@ -27,7 +27,7 @@ fn main() -> ExitCode {
     }
     if positional.len() < 2 {
         eprintln!(
-            "usage: score <validate|graph|run> <file> [--trace] [--journal <path>] [--resume <journal>]"
+            "usage: score <validate|graph|source|run> <file> [--trace] [--journal <path>] [--resume <journal>]"
         );
         return ExitCode::from(2);
     }
@@ -64,6 +64,10 @@ fn main() -> ExitCode {
         }
         "graph" => {
             print!("{}", render::graph_text(&graph));
+            ExitCode::SUCCESS
+        }
+        "source" => {
+            print!("{}", render::source(&graph));
             ExitCode::SUCCESS
         }
         "run" => {

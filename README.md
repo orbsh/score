@@ -25,6 +25,8 @@ cargo run -p score-cli -- validate examples/sum.score
 cargo run -p score-cli -- run examples/sum.score --trace
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
+cargo run -p score-cli -- graph examples/sum.score    # the graph as a listing
+cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 ```
 
 The journal is one JSON line per firing (`seq`, `node`, `op`, `port`, `value`), under a header carrying the graph's fingerprint. `--resume` seeds a run from such a file: the recorded values are laid back onto their input slots along the edges — no node runs again — and the graph continues from the first node with no entry. A journal from a different graph is refused outright, so an edited program cannot be resumed against stale values.

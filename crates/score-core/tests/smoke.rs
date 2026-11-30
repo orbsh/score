@@ -265,6 +265,40 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn a_const_survives_the_export() {
+    let g = build("const N = 3\na = lit(value: N)\nprint(value: a)\n");
+    let text = score_core::render::source(&g);
+    assert!(text.contains("const N = 3"), "{text}");
+    let again = parser::parse(&text).expect("re-parse");
+    assert_eq!(g.fingerprint(), again.fingerprint(), "{text}");
+}
+
+#[test]
+fn every_example_round_trips_through_source() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).expect("examples dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("score") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read");
+        let g = build(&src);
+        let text = score_core::render::source(&g);
+        let again =
+            parser::parse(&text).unwrap_or_else(|e| panic!("{}: {e}\n{text}", path.display()));
+        assert_eq!(
+            g.fingerprint(),
+            again.fingerprint(),
+            "{}: the source changed the graph\n{text}",
+            path.display()
+        );
+        seen += 1;
+    }
+    assert!(seen >= 18, "only {seen} examples in {}", dir.display());
+}
+
+#[test]
 fn a_container_shows_which_def_it_runs() {
     let g = build(include_str!("../../../examples/containers.score"));
     let text = score_core::render::graph_text(&g);

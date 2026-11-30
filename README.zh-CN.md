@@ -25,6 +25,8 @@ cargo run -p score-cli -- validate examples/sum.score
 cargo run -p score-cli -- run examples/sum.score --trace
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
+cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不保证能再解析
+cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是同一张图
 ```
 
 日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹。`--resume` 从这样一份文件恢复到一半的运行：把记下来的值沿边摊回各自的输入槽——**不重新执行任何节点**——图从第一个没有记录的节点继续。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。

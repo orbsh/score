@@ -40,6 +40,7 @@ pub fn parse(src: &str) -> Result<Graph, String> {
     let mut decls = Decls::default();
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
     let mut g = parse_lines(&lines, &mut decls, &mut consts, None)?;
+    g.consts = consts;
     debug_assert_eq!(g.ctors, decls.ctors);
     debug_assert_eq!(g.structs, decls.structs);
     g.decl_attrs = decls.attrs;
@@ -714,9 +715,18 @@ fn parse_step(
     {
         let out_port = node.out_port.clone();
         let node_op = node.op.clone();
-        let sig_of =
-            ops::signature(&node_op).ok_or_else(|| format!("`{node_op}` is not an operator"))?;
-        let in_port = spec_in.or_else(|| ops::default_in(sig_of).map(str::to_string));
+        // The target may be a call to a def as well as a builtin: a def's
+        // entry ports are its parameters, not an entry in the operator table.
+        let in_port = match ops::signature(&node_op) {
+            Some(sig) => spec_in.or_else(|| ops::default_in(sig).map(str::to_string)),
+            None => match g.defs.get(&node_op) {
+                Some(body) => spec_in.or_else(|| match body.params.as_slice() {
+                    [(p, _)] => Some(p.clone()),
+                    _ => None,
+                }),
+                None => return Err(format!("`{node_op}` is not an operator")),
+            },
+        };
         return Ok((
             Step {
                 name: op,
