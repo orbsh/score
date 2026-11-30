@@ -499,6 +499,28 @@ fn division_by_zero_is_an_error() {
 }
 
 #[test]
+fn take_and_drop_cut_both_ends() {
+    let g = build(include_str!("../../../examples/slice.score"));
+    let run = exec::run(&g, false).expect("run");
+    let head = run.values.get(&("head".to_string(), "out".to_string()));
+    assert_eq!(head, Some(&Value::List(vec![Value::Int(0), Value::Int(1)])));
+    let tail = run.values.get(&("tail".to_string(), "out".to_string()));
+    assert_eq!(tail, Some(&Value::List(vec![Value::Int(4), Value::Int(5)])));
+
+    // Past either end the list is simply shorter, not an error.
+    let g = build("xs = range(n: 3)\na = take(xs: xs, n: 9)\nb = drop(xs: xs, n: 9)\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("a".to_string(), "out".to_string())),
+        Some(&Value::List((0..3).map(Value::Int).collect::<Vec<_>>()))
+    );
+    assert_eq!(
+        run.values.get(&("b".to_string(), "out".to_string())),
+        Some(&Value::List(vec![]))
+    );
+}
+
+#[test]
 fn rand_is_bounded_by_its_sides() {
     let g = build(include_str!("../../../examples/roll.score"));
     let run = exec::run(&g, false).expect("run");

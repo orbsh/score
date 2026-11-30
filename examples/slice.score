@@ -1,0 +1,6 @@
+# 头与尾：take 拿前 n 个，drop 丢掉前 n 个；越界就截到两端
+xs = range(n: 6)
+head = take(xs: xs, n: 2)
+tail = drop(xs: xs, n: 4)
+print(value: head)
+print(value: tail)

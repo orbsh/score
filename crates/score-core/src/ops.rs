@@ -125,6 +125,20 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "take",
+                Sig {
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
+                "drop",
+                Sig {
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
                 "at",
                 Sig {
                     ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("index", Ty::Int)],
@@ -436,6 +450,22 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 .map(|v| v.to_string())
                 .collect();
             Ok(Value::Text(parts.join(sep)))
+        }
+        "take" => {
+            let xs = get("xs")?;
+            let n = as_int(op, "n", &get("n")?)?;
+            let items = as_list(op, "xs", &xs)?;
+            Ok(Value::List(
+                items.iter().take(n.max(0) as usize).cloned().collect(),
+            ))
+        }
+        "drop" => {
+            let xs = get("xs")?;
+            let n = as_int(op, "n", &get("n")?)?;
+            let items = as_list(op, "xs", &xs)?;
+            Ok(Value::List(
+                items.iter().skip(n.max(0) as usize).cloned().collect(),
+            ))
         }
         "at" => {
             let xs = get("xs")?;
