@@ -141,14 +141,6 @@ fn edge(e: &Edge) -> String {
         }
         Guard::Fallback => out.push_str(" [*]"),
     }
-    if e.ring {
-        match e.budget {
-            Some(n) => {
-                let _ = write!(out, " budget {n}");
-            }
-            None => out.push_str(" budget unbounded"),
-        }
-    }
     out
 }
 

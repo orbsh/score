@@ -17,7 +17,7 @@
 - **合并**：显式 combine 节点（[88](88-containers-and-joins.md)）；zip 配对、merge 每 token 一次、collect 够 n 个。
 - **分支**：互斥由源决定（一次发一个标签），`*` 兜底必须存在；谓词是表面糖，在声明门降级成 selector 节点。
 - **变体分支**：输出类型是带标签的和时，节点可以给每个变体一个端口，一次只有一个发火——与 selector 同为源侧互斥，标签从运行期字符串换成编译期变体名。边仍然只接端口，不给边加第二种派发语义。
-- **环**：回边不声明，由 SCC 找出；反馈端口带 seed；环要有 budget——`u64`（pass 上限）或显式 `unbounded`；终止走 selector 的出口，不回边。无界环让整个计划被 validate 标为非终止：定价失效，运行时要求取消信号——它属于 service run 那一类（[92](92-streams-and-batches.md)），不是「把上限调大」。墙钟预算（`30s`）是另一个轴，管 SLA，不替步数管成本。
+- **环**：回边不声明，由 SCC 找出；反馈端口带 seed；环靠回边上的条件终止——条件不成立那一轮就不投递。固定次数不是环的事，那是数据界定的容器（[88](88-containers-and-joins.md)）。条件永不失败的环不是配错：它是长跑，定价失效、运行时要求取消信号，属于 service run 那一类（[92](92-streams-and-batches.md)）。
 - **失败**：节点有 `failed` 输出端口，失败路径就是普通边——不引入「状态条件」这种第二套谓词。
 - **多输出**：输出节点是汇；每个输出节点一个输入端口，图的返回是它们实际发火的集合（[83](83-subgraph-is-a-function.md)）。
 - **子图**：边不跨边界，只接端口；内联时重写，容器不复制图（[88](88-containers-and-joins.md)）。
@@ -29,10 +29,10 @@
 - **一条入边会多出节点**：「两个上游都可能供值」必须画一个 combine；小图因此变宽。
 - **条件需要一个求值器**：谓词落在 selector 上，叶子因此存在（[82](82-graph-is-the-semantics.md)）。
 - **穷尽性要查**：变体端口要么被接、要么显式忽略，否则 validate 拒绝——漏一个变体是编译期错误，不是运行时空转。
-- **环的判定是编译期的**：SCC、seed、budget 都是 validate 的活，配错是拒绝而不是运行期挂死。
+- **环的判定是编译期的**：SCC、seed、回边上的条件都是 validate 的活，配错是拒绝而不是运行期挂死。
 - **无界是一类不同的运行对象**：它让「run 会结束」这条不再成立；定价、配额、告警、托管计费都要跟着换口径。
-- **预算是两个轴**：步数管成本，墙钟管 SLA；只给一种，另一种就会被人用错（拿步数当超时，或拿超时当预算）。
+- **条件环不保证终止**：validate 查得出「回边带条件」，查不出「条件会不会失败」。跑不完由 service run 的取消与计费兜底（[92](92-streams-and-batches.md)），不进静态检查。
 
 **冲突**：[88](88-containers-and-joins.md)（combine 与 seed 在这里是边规则）、[83](83-subgraph-is-a-function.md)（端口即签名）、[85](85-graph-linearization.md)（线性化要按边选次序）、[87](87-binary-graph-is-the-artifact.md)（边是二进制格式的一部分）、[90](90-types.md)（和类型与变体名是变体分支的来源）。
 
-**若改掉会动到**：schematic 的 Edge 模型（to / when / budget → 端口与值）、validate、运行文档编码、渲染。
+**若改掉会动到**：schematic 的 Edge 模型（to / when → 端口与值）、validate、运行文档编码、渲染。

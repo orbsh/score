@@ -88,6 +88,7 @@ pub fn validate(g: &Graph) -> Result<(), String> {
     }
 
     let mut seen_in: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen_back: BTreeSet<(String, String)> = BTreeSet::new();
     for e in &g.edges {
         let sn = by_name
             .get(e.from.0.as_str())
@@ -135,13 +136,17 @@ pub fn validate(g: &Graph) -> Result<(), String> {
                 tty.name()
             ));
         }
-        if !e.ring && reaches(g, &e.to.0, &e.from.0) {
-            return Err(format!(
-                "edge `{}.{}` -> `{}.{}` closes a ring; give it a budget: `-[budget: n]->`",
-                e.from.0, e.from.1, e.to.0, e.to.1
-            ));
-        }
-        if !e.ring && !seen_in.insert(e.to.clone()) {
+        if reaches(g, &e.to.0, &e.from.0) {
+            if !matches!(e.guard, Guard::When(_)) {
+                return Err(format!(
+                    "edge `{}.{}` -> `{}.{}` closes a ring; a back edge ends on its condition: `-[out < 3]->`",
+                    e.from.0, e.from.1, e.to.0, e.to.1
+                ));
+            }
+            if !seen_back.insert(e.to.clone()) {
+                return Err(format!("two back edges into `{}.{}`", e.to.0, e.to.1));
+            }
+        } else if !seen_in.insert(e.to.clone()) {
             return Err(format!("two edges into `{}.{}`", e.to.0, e.to.1));
         }
         if let Guard::When(expr) = &e.guard

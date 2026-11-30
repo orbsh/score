@@ -391,8 +391,6 @@ fn apply_arrow(
                 auto,
                 FirstEdge {
                     guard: Guard::Always,
-                    ring: false,
-                    budget: None,
                 },
             )?);
         }
@@ -407,8 +405,6 @@ fn apply_arrow(
                 auto,
                 FirstEdge {
                     guard: Guard::Always,
-                    ring: false,
-                    budget: None,
                 },
             )?);
         }
@@ -418,38 +414,16 @@ fn apply_arrow(
                 .position(|t| *t == Tok::CondClose)
                 .ok_or("a bracket is not closed with `]->`")?;
             let start = head.clone().ok_or("this edge has no head")?;
-            match parse_bracket(&toks[1..close], consts)? {
-                Bracket::Cond(guard) => {
-                    *current = Some(run_steps(
-                        g,
-                        &toks[close + 1..],
-                        start,
-                        consts,
-                        defs,
-                        auto,
-                        FirstEdge {
-                            guard,
-                            ring: false,
-                            budget: None,
-                        },
-                    )?);
-                }
-                Bracket::Budget(budget) => {
-                    *current = Some(run_steps(
-                        g,
-                        &toks[close + 1..],
-                        start,
-                        consts,
-                        defs,
-                        auto,
-                        FirstEdge {
-                            guard: Guard::Always,
-                            ring: true,
-                            budget,
-                        },
-                    )?);
-                }
-            }
+            let guard = parse_bracket(&toks[1..close], consts)?;
+            *current = Some(run_steps(
+                g,
+                &toks[close + 1..],
+                start,
+                consts,
+                defs,
+                auto,
+                FirstEdge { guard },
+            )?);
         }
         other => return Err(format!("expected an arrow, got {other:?}")),
     }
@@ -463,33 +437,25 @@ struct Step {
     inlined: bool,
 }
 
-enum Bracket {
-    Cond(Guard),
-    Budget(Option<u32>),
-}
-
-/// The brackets after `-` hold either a condition or a loop budget:
-/// `-[out > 5]->` and `-[*]->` are arms, `-[budget: 1000]->` is a back edge.
-fn parse_bracket(toks: &[Tok], consts: &BTreeMap<String, Value>) -> Result<Bracket, String> {
-    if let [Tok::Ident(key), Tok::Colon, rest @ ..] = toks
+/// The brackets after `-` hold a condition: `-[out > 5]->` is an arm and
+/// `-[*]->` is the fallback. A back edge is an arm like any other — what makes
+/// it a ring is that it closes a cycle, which validate checks.
+fn parse_bracket(toks: &[Tok], consts: &BTreeMap<String, Value>) -> Result<Guard, String> {
+    if let [Tok::Ident(key), Tok::Colon, ..] = toks
         && key == "budget"
     {
-        return match rest {
-            [Tok::Int(n)] if *n >= 0 => Ok(Bracket::Budget(Some(*n as u32))),
-            [Tok::Ident(word)] if word == "unbounded" => Ok(Bracket::Budget(None)),
-            _ => Err("`budget` wants a count or `unbounded`".to_string()),
-        };
+        return Err(
+            "`budget` is gone: a ring ends on its condition — write `-[out < 3]->`".to_string(),
+        );
     }
     if toks == [Tok::Star] {
-        return Ok(Bracket::Cond(Guard::Fallback));
+        return Ok(Guard::Fallback);
     }
-    Ok(Bracket::Cond(Guard::When(parse_expr(toks, consts)?)))
+    Ok(Guard::When(parse_expr(toks, consts)?))
 }
 
 struct FirstEdge {
     guard: Guard,
-    ring: bool,
-    budget: Option<u32>,
 }
 
 fn run_steps(
@@ -525,8 +491,6 @@ fn run_steps(
                 from: src.clone(),
                 to: (step.name.clone(), in_port),
                 guard,
-                ring: first_step && first.ring,
-                budget: if first_step { first.budget } else { None },
             });
         }
         src = (step.name.clone(), step.out_port.clone());
@@ -726,8 +690,6 @@ fn parse_step(
                 from: slot,
                 to: (name.clone(), port),
                 guard: Guard::Always,
-                ring: false,
-                budget: None,
             });
         }
         g.nodes.push(Node {
@@ -1046,8 +1008,6 @@ fn subgraph_from(
             from: (rename[&e.from.0].clone(), e.from.1.clone()),
             to: (rename[&e.to.0].clone(), e.to.1.clone()),
             guard: e.guard.clone(),
-            ring: e.ring,
-            budget: e.budget,
         });
     }
 

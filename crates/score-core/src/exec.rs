@@ -23,20 +23,10 @@ pub struct Entry {
     pub op: String,
     pub port: String,
     pub value: Value,
-    pub kind: Kind,
-}
-
-/// A journal line is either a firing or the budget left on a back edge. The
-/// second kind exists because a ring's progress is not derivable from the
-/// firings: resuming without it would hand the ring its budget twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Fire,
-    Budget,
 }
 
 pub fn run(g: &Graph, trace: bool) -> Result<Run, String> {
-    run_from(g, trace, &BTreeMap::new(), &BTreeMap::new(), 0)
+    run_from(g, trace, &BTreeMap::new(), 0)
 }
 
 /// Where a frame hands its results: the call node in the parent frame, and each
@@ -50,7 +40,6 @@ struct Frame<'a> {
     g: &'a Graph,
     values: BTreeMap<(String, String), Value>,
     stamps: BTreeMap<(String, String), u64>,
-    budgets: Vec<Option<u32>>,
     fired: BTreeMap<String, Vec<u64>>,
     seeded: BTreeSet<String>,
     /// A call this frame fired and is waiting on: its node name and the marks
@@ -66,36 +55,18 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(
-        g: &'a Graph,
-        seed: &BTreeMap<(String, String), Value>,
-        budgets_seed: &BTreeMap<(String, String), u32>,
-        caller: Caller,
-    ) -> Self {
-        let mut values: BTreeMap<(String, String), Value> = seed.clone();
+    fn new(g: &'a Graph, seed: &BTreeMap<(String, String), Value>, caller: Caller) -> Self {
+        let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
         for (node, port) in seed.keys() {
             stamps.insert((node.clone(), port.clone()), 1);
             seeded.insert(node.clone());
         }
-        let budgets = g
-            .edges
-            .iter()
-            .map(|e| {
-                if e.ring {
-                    budgets_seed.get(&e.to).copied().or(e.budget)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        values.retain(|_, _| true);
         Frame {
             g,
             values,
             stamps,
-            budgets,
             fired: BTreeMap::new(),
             seeded,
             pending: None,
@@ -290,7 +261,6 @@ pub fn run_from(
     g: &Graph,
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,
-    budgets_seed: &BTreeMap<(String, String), u32>,
     seq_base: usize,
 ) -> Result<Run, String> {
     for (node, port) in seed.keys() {
@@ -305,25 +275,12 @@ pub fn run_from(
         }
     }
 
-    let mut stack: Vec<Frame> = vec![Frame::new(g, seed, budgets_seed, None)];
+    let mut stack: Vec<Frame> = vec![Frame::new(g, seed, None)];
     let mut entries: Vec<Entry> = Vec::new();
     let mut seq = seq_base;
     for (slot, v) in seed {
-        let spent = {
-            let f = stack.last_mut().unwrap();
-            deliver(f.g, slot, v, &mut f.values, &mut f.stamps, &mut f.budgets)?
-        };
-        for ((node, port), left) in spent {
-            seq += 1;
-            entries.push(Entry {
-                seq,
-                node,
-                op: "@budget".to_string(),
-                port,
-                value: Value::Int(left as i64),
-                kind: Kind::Budget,
-            });
-        }
+        let f = stack.last_mut().unwrap();
+        deliver(f.g, slot, v, &mut f.values, &mut f.stamps)?;
     }
 
     let mut fires = 0usize;
@@ -382,29 +339,10 @@ pub fn run_from(
                         op: "call".to_string(),
                         port: slot.1.clone(),
                         value: v.clone(),
-                        kind: Kind::Fire,
                     });
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    let spent = deliver(
-                        parent.g,
-                        &slot,
-                        &v,
-                        &mut parent.values,
-                        &mut parent.stamps,
-                        &mut parent.budgets,
-                    )?;
-                    for ((node, port), left) in spent {
-                        seq += 1;
-                        entries.push(Entry {
-                            seq,
-                            node,
-                            op: "@budget".to_string(),
-                            port,
-                            value: Value::Int(left as i64),
-                            kind: Kind::Budget,
-                        });
-                    }
+                    deliver(parent.g, &slot, &v, &mut parent.values, &mut parent.stamps)?;
                 }
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
@@ -434,37 +372,16 @@ pub fn run_from(
                     op: op.clone(),
                     port: slot.1.clone(),
                     value: out.clone(),
-                    kind: Kind::Fire,
                 });
                 f.values.insert(slot.clone(), out.clone());
                 *f.stamps.entry(slot.clone()).or_insert(0) += 1;
                 f.fired.insert(name.clone(), marks);
                 f.order.push(name);
                 f.fired_in_pass = true;
-                let spent = deliver(
-                    f.g,
-                    &slot,
-                    &out,
-                    &mut f.values,
-                    &mut f.stamps,
-                    &mut f.budgets,
-                )?;
-                for ((node, port), left) in spent {
-                    seq += 1;
-                    entries.push(Entry {
-                        seq,
-                        node,
-                        op: "@budget".to_string(),
-                        port,
-                        value: Value::Int(left as i64),
-                        kind: Kind::Budget,
-                    });
-                }
+                deliver(f.g, &slot, &out, &mut f.values, &mut f.stamps)?;
                 fires += 1;
                 if fires > 1_000_000 {
-                    return Err(
-                        "the run passed 1,000,000 firings; a ring is not terminating".to_string(),
-                    );
+                    return Err("the run passed 1,000,000 firings and nothing settled".to_string());
                 }
             }
             Action::Call {
@@ -492,7 +409,7 @@ pub fn run_from(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let child = Frame::new(&body.graph, &seed_child, &BTreeMap::new(), Some(caller));
+                let child = Frame::new(&body.graph, &seed_child, Some(caller));
                 stack.push(child);
             }
         }
@@ -543,7 +460,7 @@ fn run_match(
             .ok_or_else(|| format!("`match.{tag}` wants the field `{param}`"))?;
         seed.insert((param.clone(), port.clone()), v);
     }
-    let run = run_from(&sub.graph, false, &seed, &BTreeMap::new(), 0)?;
+    let run = run_from(&sub.graph, false, &seed, 0)?;
     run.values
         .get(&sub.output)
         .cloned()
@@ -568,7 +485,7 @@ fn run_container(
             for item in xs {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
-                let run = run_from(&sub.graph, false, &seed, &BTreeMap::new(), 0)?;
+                let run = run_from(&sub.graph, false, &seed, 0)?;
                 out.push(
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
@@ -586,7 +503,7 @@ fn run_container(
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), acc.clone());
                 seed.insert(sub.inputs[1].clone(), item.clone());
-                let run = run_from(&sub.graph, false, &seed, &BTreeMap::new(), 0)?;
+                let run = run_from(&sub.graph, false, &seed, 0)?;
                 acc =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`fold`: the body produced no `{}`", sub.output.0)
@@ -601,7 +518,7 @@ fn run_container(
             for item in xs {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
-                let run = run_from(&sub.graph, false, &seed, &BTreeMap::new(), 0)?;
+                let run = run_from(&sub.graph, false, &seed, 0)?;
                 let v =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
@@ -632,17 +549,14 @@ fn run_container(
     }
 }
 
-/// A back edge just carried a value, and this much budget is left on it.
-type Spent = Vec<((String, String), u32)>;
-
+/// Hand a value to every edge leaving `src` that its guard lets through.
 fn deliver(
     g: &Graph,
     src: &(String, String),
     v: &Value,
     values: &mut BTreeMap<(String, String), Value>,
     stamps: &mut BTreeMap<(String, String), u64>,
-    budgets: &mut [Option<u32>],
-) -> Result<Spent, String> {
+) -> Result<(), String> {
     let ids: Vec<usize> = g
         .edges
         .iter()
@@ -651,7 +565,7 @@ fn deliver(
         .map(|(i, _)| i)
         .collect();
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let exclusive = ids
         .iter()
@@ -677,22 +591,12 @@ fn deliver(
         chosen = ids;
     }
 
-    let mut spent: Spent = Vec::new();
     for i in chosen {
         let edge = &g.edges[i];
-        if edge.ring
-            && let Some(room) = &mut budgets[i]
-        {
-            if *room == 0 {
-                continue;
-            }
-            *room -= 1;
-            spent.push((edge.to.clone(), *room));
-        }
         values.insert(edge.to.clone(), v.clone());
         *stamps.entry(edge.to.clone()).or_insert(0) += 1;
     }
-    Ok(spent)
+    Ok(())
 }
 
 fn eval(e: &Expr, src: &str, values: &BTreeMap<(String, String), Value>) -> Result<Value, String> {

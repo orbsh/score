@@ -79,11 +79,9 @@ pub struct Node {
 pub struct Edge {
     pub from: (String, String),
     pub to: (String, String),
+    /// Decides whether the edge carries a value this turn. An edge that closes
+    /// a cycle is a back edge: its condition is what ends the ring.
     pub guard: Guard,
-    /// A back edge: it may carry a value more than once, which is what makes a
-    /// ring turn. `budget` caps the deliveries; `None` means unbounded.
-    pub ring: bool,
-    pub budget: Option<u32>,
 }
 
 /// A constructor declared by `data`: the variant name is the identity, the
@@ -165,8 +163,6 @@ impl Graph {
             field(&mut h, &e.to.0);
             field(&mut h, &e.to.1);
             field(&mut h, &format!("{:?}", e.guard));
-            field(&mut h, if e.ring { "ring" } else { "edge" });
-            field(&mut h, &format!("{:?}", e.budget));
         }
         for (name, ctor) in &self.ctors {
             field(&mut h, "d");

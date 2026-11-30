@@ -137,7 +137,6 @@ parsed<|rows> -[*]-> bulk
 def normalize(text: Text) -> (rows: List<Row>) {
   @doc "Trim, parse, validate"
   @tags [etl]
-  @budget 100
 
   t = trim(text)
   rows = parse(t)          # 与输出端口同名 = 绑定该端口
@@ -145,7 +144,7 @@ def normalize(text: Text) -> (rows: List<Row>) {
 ```
 
 - 签名就是端口；输入参数在体内可直接引用，输出端口用同名绑定。
-- `@` 开头是元信息：渲染、文档、默认预算。除 `@budget` 外都不参与语义。
+- `@` 开头是元信息：渲染、文档。都不参与语义。
 - 调用子图与调用节点同形：`n = normalize(text: src)`。子图因此是「程序内定义的一种节点」，调用语法只有一种。
 
 ## 容器
@@ -157,7 +156,7 @@ t = fold(sum, init: 0) over p
 
 - 前缀形式：先看跑几次，再看体内。元素绑定到子图的第一个输入端口，其余参数具名给出。
 - `map(...)` 与 `fold(...)` 是关键字产生式，不是节点引用，不参与端口语法。
-- 预算可以写在实例上：`map(normalize, budget: 1000) over xs`。
+- 跑几次由数据决定：`map` 的次数就是元素的个数，没有「先声明一个上限」这一层（[88](88-containers-and-joins.md)）。
 
 ## 常量
 
@@ -167,9 +166,11 @@ const timeout = 30
 
 可被 run 创建时的覆盖替换（[91](91-constants-and-config.md)）。
 
-## 环（未定）
+## 环
 
-v0.1 不定义环的语法。环需要两个只有它才有的东西——反馈端口的 seed、环上的 budget——这两个目前都没有位置：`-[]->` 已经被条件占用，不能再兼作属性标签。等环的语法定下来时一并给它们位置，不先借一个宽泛的边缘标签口。
+回边就是一条带条件的臂：`acc -[n < 3]-> acc<a|>`，出口是同一个端口的另一条臂（`acc -[*]-> done`）。条件不成立那一轮就不投递，环停。没有「预算」这个属性：固定次数由容器负责，条件永不失败的环是 service run（[92](92-streams-and-batches.md)）。反馈端口的初值仍走 seed——同一端口上的一条普通边。
+
+`-[]->` 只装条件，不兼作属性标签；环因此不需要自己的语法，validate 只需要认出「这条边闭合了一个环，所以它必须带条件」。
 
 ## 两个完整例子
 
@@ -217,7 +218,7 @@ d<|unit> -[unit.hp_percent < 30]-> sound(name: "low_hp")
 - 五种写法要记：`->`、`-->`、`-[...]->`、`<in|out>`、裸 `s`。
 - `-->` 回到头，长文件里分叉点与源头离得远，要靠命名或格式化器拉近。
 - 守卫边让「目标可能不跑」成为合法状态，validate 多一条路径检查，否则死等会伪装成 waiting。
-- 环没有语法，环上的 seed 与 budget 也没有位置。
+- 环没有专门的语法，它就是一条带条件的回边；没有单独的 seed 节点——初值就是同一端口上的一条普通边。
 
 **冲突**：[89](89-edges.md)（边与分支的规则）、[88](88-containers-and-joins.md)（容器与 fold）、[83](83-subgraph-is-a-function.md)（子图签名）、[82](82-graph-is-the-semantics.md)（谓词作用域）、[91](91-constants-and-config.md)（常量与覆盖）。
 

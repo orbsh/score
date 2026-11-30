@@ -19,7 +19,7 @@
 - **rundown**：播出单，分段、有时长、中间有直播插入；语义准，但是新闻行话，且已有播出软件在用。
 - **cue / loom / cadence / relay / tempo / jacquard**：分别撞 CUE 语言、Java 的 Project Loom、Cadence/Temporal、Relay、Grafana Tempo；jacquard 是人名，违反「不取人名」这条。
 
-选 score：它一句话就能解释产品——一份谱，几个声部，按拍子演出。词汇也随之白送：staff、voice、cue、rest、fermata、tempo、rehearsal、performance。而这些不是比喻，就是运行模型：run = 演出，resume = 从第 N 小节继续，request = 延长记号，budget = 速度。
+选 score：它一句话就能解释产品——一份谱，几个声部，按拍子演出。词汇也随之白送：staff、voice、cue、rest、fermata、tempo、rehearsal、performance。而这些不是比喻，就是运行模型：run = 演出，resume = 从第 N 小节继续，request = 延长记号，条件回边 = 反复记号。
 
 旧名 splice 保留在这一处作为改名记录；其余文档一律用 score。
 
