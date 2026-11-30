@@ -1,0 +1,15 @@
+# 容器把外层的值当参数传进去：f 的参数多出来的那几个，由调用点按名字绑定
+def over(x: Int, limit: Int) -> (out: Bool) {
+  out = gt(a: x, b: limit)
+}
+
+def shifted(x: Int, by: Int) -> (result: Int) {
+  result = add(a: x, b: by)
+}
+
+xs = range(n: 5)
+limit = lit(value: 2)
+big = filter(f: over, xs: xs, limit: limit)
+moved = map(f: shifted, xs: xs, by: limit)
+print(value: big)
+print(value: moved)

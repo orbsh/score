@@ -143,8 +143,15 @@ fn next_action<'a>(
         {
             return Err(format!("unknown operator `{}`", node.op));
         }
-        let ports: Vec<String> =
+        let mut ports: Vec<String> =
             ins_of(f.g, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
+        // A container's arguments past its own ports are parameters of its
+        // def: they are awaited like any other input.
+        for k in node.args.keys() {
+            if !ports.contains(k) {
+                ports.push(k.clone());
+            }
+        }
         let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
         let mut subs: BTreeMap<String, SubGraph> = BTreeMap::new();
         let mut marks: Vec<u64> = Vec::new();
@@ -520,12 +527,26 @@ fn run_container(
         Some(Value::List(items)) => items,
         _ => return Err(format!("`{op}` needs a list in `xs`")),
     };
+    // Everything the call site bound past `xs` / `acc` is a parameter of the
+    // body: the body sees it as an ordinary parameter node.
+    let mut extras: Vec<((String, String), Value)> = Vec::new();
+    for n in &sub.graph.nodes {
+        if n.op != "param" || n.name == "xs" || n.name == "acc" {
+            continue;
+        }
+        if let Some(v) = inputs.get(n.name.as_str()) {
+            extras.push(((n.name.clone(), n.out_port.clone()), v.clone()));
+        }
+    }
     match op {
         "map" => {
             let mut out = Vec::with_capacity(xs.len());
             for item in xs {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
+                for (slot, v) in &extras {
+                    seed.insert(slot.clone(), v.clone());
+                }
                 let run = run_from(&sub.graph, false, &seed, 0)?;
                 out.push(
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
@@ -544,6 +565,9 @@ fn run_container(
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), acc.clone());
                 seed.insert(sub.inputs[1].clone(), item.clone());
+                for (slot, v) in &extras {
+                    seed.insert(slot.clone(), v.clone());
+                }
                 let run = run_from(&sub.graph, false, &seed, 0)?;
                 acc =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
@@ -559,6 +583,9 @@ fn run_container(
             for item in xs {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
+                for (slot, v) in &extras {
+                    seed.insert(slot.clone(), v.clone());
+                }
                 let run = run_from(&sub.graph, false, &seed, 0)?;
                 let v =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {

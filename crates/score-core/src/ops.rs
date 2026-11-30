@@ -125,6 +125,20 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "sort",
+                Sig {
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
+                "reverse",
+                Sig {
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                },
+            ),
+            (
                 "take",
                 Sig {
                     ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("n", Ty::Int)],
@@ -325,6 +339,13 @@ pub fn is_variadic(op: &str) -> bool {
     op == "record"
 }
 
+/// Operators that run a def per element: their `f` may declare parameters past
+/// the element (`fold`'s accumulator counts as one), and those are bound by
+/// name at the call site.
+pub fn is_container(op: &str) -> bool {
+    matches!(op, "map" | "fold" | "filter" | "any" | "all")
+}
+
 pub fn signature(op: &str) -> Option<&'static Sig> {
     table().get(op)
 }
@@ -450,6 +471,30 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 .map(|v| v.to_string())
                 .collect();
             Ok(Value::Text(parts.join(sep)))
+        }
+        "sort" => {
+            let xs = get("xs")?;
+            let items = as_list(op, "xs", &xs)?;
+            let mut out = items.clone();
+            if out.iter().all(|v| matches!(v, Value::Int(_))) {
+                out.sort_by_key(|v| match v {
+                    Value::Int(n) => *n,
+                    _ => 0,
+                });
+            } else if out.iter().all(|v| matches!(v, Value::Text(_))) {
+                out.sort_by_key(|v| match v {
+                    Value::Text(s) => s.clone(),
+                    _ => String::new(),
+                });
+            } else {
+                return Err("`sort` orders a list of Int or of Text, not a mix".to_string());
+            }
+            Ok(Value::List(out))
+        }
+        "reverse" => {
+            let xs = get("xs")?;
+            let items = as_list(op, "xs", &xs)?;
+            Ok(Value::List(items.iter().rev().cloned().collect()))
         }
         "take" => {
             let xs = get("xs")?;

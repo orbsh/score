@@ -499,6 +499,40 @@ fn division_by_zero_is_an_error() {
 }
 
 #[test]
+fn a_container_binds_the_bodys_extra_parameters() {
+    let g = build(include_str!("../../../examples/capture.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("big".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Int(3), Value::Int(4)]))
+    );
+    assert_eq!(
+        run.values.get(&("moved".to_string(), "out".to_string())),
+        Some(&Value::List((2..7).map(Value::Int).collect::<Vec<_>>()))
+    );
+}
+
+#[test]
+fn sort_and_reverse_order_a_list() {
+    let g = build(include_str!("../../../examples/order.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("back".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(4),
+            Value::Int(3),
+            Value::Int(2),
+            Value::Int(1),
+            Value::Int(0)
+        ]))
+    );
+    assert_eq!(
+        run.values.get(&("sorted".to_string(), "out".to_string())),
+        Some(&Value::List((0..5).map(Value::Int).collect::<Vec<_>>()))
+    );
+}
+
+#[test]
 fn take_and_drop_cut_both_ends() {
     let g = build(include_str!("../../../examples/slice.score"));
     let run = exec::run(&g, false).expect("run");

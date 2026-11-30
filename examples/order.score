@@ -1,0 +1,6 @@
+# 顺序：reverse 倒过来，sort 排回去（Int 与 Text 各自有序，混着就报错）
+xs = range(n: 5)
+back = reverse(xs: xs)
+sorted = sort(xs: back)
+print(value: back)
+print(value: sorted)

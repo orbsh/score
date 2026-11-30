@@ -845,16 +845,27 @@ fn parse_step(
         "fold" => Some(2),
         _ => None,
     };
+    let mut container_extras: Vec<String> = Vec::new();
     if let Some(want) = container_arity {
         let sub = match args.get("f") {
             Some(Arg::Ref(target)) => match g.defs.clone().get(target) {
                 Some(body) => {
-                    if body.params.len() != want {
+                    if body.params.len() < want {
                         return Err(format!(
-                            "`{op}` wants a def of {want} parameter(s), `{target}` has {}",
+                            "`{op}` wants a def of at least {want} parameter(s), `{target}` has {}",
                             body.params.len()
                         ));
                     }
+                    // Parameters past the element (and the accumulator, for
+                    // `fold`) are bound at the call site, by name: the body
+                    // sees them as ordinary parameters, so nothing is captured
+                    // behind the graph's back (84).
+                    container_extras = body
+                        .params
+                        .iter()
+                        .skip(want)
+                        .map(|(n, _)| n.clone())
+                        .collect();
                     let bodies = g.defs.clone();
                     let sigs = g.sigs.clone();
                     subgraph_from(body, &bodies, &sigs, &name, &op, target)?
@@ -867,6 +878,29 @@ fn parse_step(
     }
 
     let sig = ops::signature(&op).ok_or_else(|| format!("unknown operator or def `{op}`"))?;
+    // A container's extra parameters are ordinary named arguments at the call
+    // site; anything else is a typo.
+    if container_arity.is_some() {
+        for k in args.keys() {
+            if k == "f" || sig.ins.iter().any(|(p, _)| p == k) {
+                continue;
+            }
+            if container_extras.contains(k) {
+                if matches!(args[k], Arg::Sub(_)) {
+                    return Err(format!("`{op}.{k}` takes a value, not a def"));
+                }
+                continue;
+            }
+            return Err(format!("`{op}` has no port `{k}`"));
+        }
+        for e in &container_extras {
+            if !args.contains_key(e) {
+                return Err(format!(
+                    "`{op}` needs `{e}: <value>` for a parameter of `f`"
+                ));
+            }
+        }
+    }
     let in_port = spec_in.or_else(|| ops::default_in(sig).map(str::to_string));
     let out_port = spec_out
         .or_else(|| ops::default_out(sig).map(str::to_string))

@@ -58,10 +58,15 @@ pub fn validate(g: &Graph) -> Result<(), String> {
                 }
                 continue;
             }
-            let (_, want) = ins
-                .iter()
-                .find(|(p, _)| *p == port.as_str())
-                .ok_or_else(|| format!("`{}` has no input port `{}`", n.op, port))?;
+            // A container's extra parameters are named after the def's
+            // parameters, not after the operator's ports; the parser has
+            // already checked them against the def.
+            let Some((_, want)) = ins.iter().find(|(p, _)| *p == port.as_str()) else {
+                if ops::is_container(&n.op) {
+                    continue;
+                }
+                return Err(format!("`{}` has no input port `{}`", n.op, port));
+            };
             if let Arg::Sub(sub) = arg {
                 validate(&sub.graph)?;
                 continue;
