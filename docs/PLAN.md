@@ -59,6 +59,7 @@
 - 多参数 def 从链上进入时要显式写入口端口 `<p|>`。
 - 两个节点改了就绪规则：`zip`（两边都有没用过的值才发火，配成对）与 `collect`（攒够 `n` 个才发一次，发出按到达顺序的 list，多出来的留给下一批）。`collect` 没有额外的缓冲字段——它数的是「本槽那个还没被用掉的值 + 该槽 backlog 里的队列」，发火时把用掉的从队列里删掉。排队有上限：一个槽 1024 个等待值（`collect` 按自己的 `n` 抬到更高），超了就报 `the producer runs ahead of its consumer` 并停止。last-wins 不做——静默丢值会把速率不匹配藏起来。
 - 外层值不靠捕获：def 的参数除元素（`fold` 还有累加器）之外的，由容器调用点按名字给值（`filter(f: over, xs: xs, limit: t)`），body 里仍是普通参数节点——[84](ideas/84-folding-fidelity.md) 的「显式传参」就是这个形状。`map` 的输出仍是 `List<Any>`，因为不去推 body 的元素类型。
+- `Int` 是 i64，算术全带检查：`add` / `sub` / `mul` / `div` / `mod` / `sum` 溢出就停止运行并报出算的是什么（`add` overflows: … + …），不回绕——回绕会把悄悄错了的数交给策略，而不带检查的 `+` 在 debug 里 panic、release 里回绕，同一程序两种行为。
 - `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
 - 静态结构与动态对象是两件事：`struct` 是静态的（指名、字段带类型、写错字段名报错、`get` 带出字段类型），`record` 是动态的（形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`）。动态侧算子 `put` / `keys` / `has` 只吃 `Record`，把 `struct` 值喂进去是类型错误——字典不能悄悄吞掉结构。
 - 动态侧还缺：没有 null、没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。

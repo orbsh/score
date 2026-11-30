@@ -399,20 +399,30 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
     };
     match op {
         "lit" => Ok(get("value")?),
+        // Integers are i64 and the operations are checked: a policy that
+        // overflows has a wrong number, and carrying on with a wrapped one
+        // would be worse than stopping. In a debug build plain `+` would panic
+        // instead, so the same program would behave differently per profile.
         "add" => {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
-            Ok(Value::Int(a + b))
+            a.checked_add(b)
+                .map(Value::Int)
+                .ok_or_else(|| format!("`add` overflows: {a} + {b}"))
         }
         "sub" => {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
-            Ok(Value::Int(a - b))
+            a.checked_sub(b)
+                .map(Value::Int)
+                .ok_or_else(|| format!("`sub` overflows: {a} - {b}"))
         }
         "mul" => {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
-            Ok(Value::Int(a * b))
+            a.checked_mul(b)
+                .map(Value::Int)
+                .ok_or_else(|| format!("`mul` overflows: {a} * {b}"))
         }
         "div" => {
             let a = as_int(op, "a", &get("a")?)?;
@@ -420,7 +430,9 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             if b == 0 {
                 return Err("division by zero".to_string());
             }
-            Ok(Value::Int(a / b))
+            a.checked_div(b)
+                .map(Value::Int)
+                .ok_or_else(|| format!("`div` overflows: {a} / {b}"))
         }
         "mod" => {
             let a = as_int(op, "a", &get("a")?)?;
@@ -428,7 +440,9 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             if b == 0 {
                 return Err("modulo by zero".to_string());
             }
-            Ok(Value::Int(a % b))
+            a.checked_rem(b)
+                .map(Value::Int)
+                .ok_or_else(|| format!("`mod` overflows: {a} % {b}"))
         }
         "concat" => {
             let av = get("a")?;
@@ -479,7 +493,10 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let xs = get("xs")?;
             let mut total = 0i64;
             for v in as_list(op, "xs", &xs)? {
-                total += as_int(op, "xs element", v)?;
+                let n = as_int(op, "xs element", v)?;
+                total = total
+                    .checked_add(n)
+                    .ok_or_else(|| format!("`sum` overflows at {total} + {n}"))?;
             }
             Ok(Value::Int(total))
         }

@@ -265,6 +265,27 @@ fn a_graph_renders_back_to_text() {
 }
 
 #[test]
+fn integer_arithmetic_is_checked() {
+    // i64, and the operations report rather than wrap (or panic in debug).
+    let g = build("a = lit(value: 9223372036854775807)\nb = lit(value: 1)\ns = add(a: a, b: b)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("overflows"), "{e}");
+
+    let g = build("a = lit(value: 9223372036854775807)\nb = lit(value: 2)\np = mul(a: a, b: b)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("`mul` overflows"), "{e}");
+
+    let g = build(
+        "a = lit(value: 9223372036854775807)\nb = lit(value: 1)\ns = sub(a: a, b: b)\nprint(value: s)\n",
+    );
+    let run = exec::run(&g, false).expect("no overflow at the edge");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(9223372036854775806))
+    );
+}
+
+#[test]
 fn a_default_arm_covers_the_rest() {
     let g = build(include_str!("../../../examples/default_arm.score"));
     let run = exec::run(&g, false).expect("run");

@@ -39,6 +39,8 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十六个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
+整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
+
 record 是数据的动态侧：一个检查器不知道形状的对象，就像 `serde_json` 的对象是动态的。它由实参构造（`r = record(name: "ada", age: 36)`），静态类型是不带字段的 `Record`——刻意如此，所以对它 `get` 永远得到 Any。它的键可以是算出来的值，而不只是源码里写下的名字：`put(r, key, value)` 返回设了那个键的新对象，`keys` 按顺序列出，`has` 问它在不在。`get` 也读带标签值里的字段，`tag` 返回变体名——`match` 之外不用检查的那条路。
 
 列表会长：`push(xs, v)` 追加一个值，`cat(a, b)` 连两个列表，都返回新列表（`concat` 用于文本）。两者都不推断元素类型，所以都产出 `List<Any>`。
