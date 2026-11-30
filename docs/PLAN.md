@@ -49,19 +49,27 @@
 - 子图的高级形态：递归、从链上进入 def、多输出解构、定义在调用之后。
 - 容器 `map` / `fold` / `sort_by`（按 body 算出的键稳定排序）/ `group_by`（同键出 `{key, items}`，组按键首次出现、组内保序，线性找同键——列表是策略规模，不做哈希索引）；环与 seed；记录与和类型；okm 源汇；压实。
 
+## 算子面（裁决）
+
+- **不按类型拆名字**：一个算子吃多种形状时只留一个名字，靠类型表达，不靠第二个名字。落地方式：`Ty` 加**未命名和**——端口上写 `Text | List<Any>` 这种无标签联合，值本身带 kind，运行期按 kind 分派。具名和（`enum`）仍是用户面唯一**可声明**的和；未命名和只出现在端口上。于是 `len(x: Text | List<Any>) -> Int` 取代 `len` + `count`，`cat(a: Text | List<Any>, b: 与 a 同) -> 同` 取代 `concat` + `cat`。待做：`Ty::Union`（`parse_ty`、`accepts`、`known_ty`、`name()` 与渲染）与两个算子的合并。
+- **守卫保留表达式语言**：`-[a < 3 && b > 0]->` 里的表达式继续存在，不改成「只接一个 Bool 值」。理由有两条：写出来更清楚；这门语言以后会扩展到更多地方，条件表达式正是那种扩展要用的面。它不是第二套语义——在声明门降级成 selector 节点。
+- **罐头折叠保留**：`sum` / `count` / `join` / `sort` / `any` / `all` 在原理上都是 `fold` / `sort_by` 的特例，仍各自留名——这个面是「策略的可读面」，不是内核的最小面。
+- **补算子（待做）**：`not` / `and` / `or`（节点层，与表达式里的三种逻辑对齐）；`min` / `max` / `abs`；文本 `split` / `trim` / `replace` / `contains`；`range` 带起点与步长。
+- **计数口径**：README 的「四十七个算子」= `ops::signature` 里除 `param` 之外的全部。`param` 是内部播种节点，`match` 不靠 `apply` 而是靠子图的节点，两者都不计。
+
 ## 已知缺口
 
 - 环靠条件终止：回边是一条带条件的臂 `-[n < 3]->`，条件不成立那一轮就不投递；初值来自同一个端口的普通边（没有单独的 seed 节点）。回边不带条件的环被 validate 拒绝。条件永不失败的环是 service run（[92](ideas/92-streams-and-batches.md)），运行期的 100 万次发火上限只是解释器的安全网。
 - resume 分两种到达：消费者已经取走的不再投递（否则会重跑一遍，环会从头开始），生产者比消费者后发火的那种还在路上，投给消费者让它再发一次火——所以**被截断的环从停下的地方接着转**，完整日志则什么也不做。判定用的是日志里每个节点的最大 `seq` 加守卫求值（`run_from_journal(g, trace, seed, seq_base, done)`；`run_from` 是不带日志的旧入口，仍把 seed 全部沿边摊开）。日志**只记根帧**：def 调用的体里发多少次火都只合成一条 `op: call`，否则日志里会出现程序里不存在的节点、续跑直接被拒。
 - 调用是节点：`m = double(x: n)` 造一个 `op = double` 的节点，def 体只存一份（`Graph.defs`），运行期按帧跑。签名在体之前注册，所以体里可以调用自己——递归的**机制**有了（帧各有 values/stamps/环进度，栈在堆上，超 1000 帧报「这次运行没有收敛」）。
-- 导出有两条出口：`score graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`score source` 是源码（20 个 example 解析回来指纹相同，测试钉住；`const` 也作为声明原样保留）。`const` 不进指纹是有意的：值改了，它被替换进字面量，图本身就变了。
-- 递归能停了：任何节点可以带 `when: <Bool>`（节点自己的一根入参，不是端口），条件不成立就整轮不发火——挂在 `when: n > 1` 后面的调用在 n 到 1 之后不再展开。`select` 仍是选值（两条臂都算完），两者不是一回事。汇合点就是「一个参数的一条入边」：两路接进同一个端口，哪条臂发火它就用哪个值（[89](ideas/89-control-vs-data.md) 的 OR 汇合）。`examples/recursion.score` 是阶乘，`fact(5) = 120`。校验期不看 `when` 的静态类型（`lit` 出的是 `Any`），运行期发现不是 Bool 就报错。
+- 导出有两条出口：`score graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`score source` 是源码（28 个 example 解析回来指纹相同，测试钉住；`const` 也作为声明原样保留）。`const` 不进指纹是有意的：值改了，它被替换进字面量，图本身就变了。
+- 递归能停了：任何节点可以带 `when: <Bool>`（节点自己的一根入参，不是端口），条件不成立就整轮不发火——挂在 `when: n > 1` 后面的调用在 n 到 1 之后不再展开。`select` 仍是选值（两条臂都算完），两者不是一回事。汇合点就是「一个参数的一条入边」：两路接进同一个端口，哪条臂发火它就用哪个值（[89](ideas/89-edges.md) 的 OR 汇合）。`examples/recursion.score` 是阶乘，`fact(5) = 120`。`when` 的类型在读程序时就查：`lit` 自带类型，所以 `when: a`（a 是 Int）被 validate 拒绝；只有 `get` 这类动态来源才落到运行期。
 - 多参数 def 从链上进入时要显式写入口端口 `<p|>`。
 - 两个节点改了就绪规则：`zip`（两边都有没用过的值才发火，配成对）与 `collect`（攒够 `n` 个才发一次，发出按到达顺序的 list，多出来的留给下一批）。`collect` 没有额外的缓冲字段——它数的是「本槽那个还没被用掉的值 + 该槽 backlog 里的队列」，发火时把用掉的从队列里删掉。排队有上限：一个槽 1024 个等待值（`collect` 按自己的 `n` 抬到更高），超了就报 `the producer runs ahead of its consumer` 并停止。last-wins 不做——静默丢值会把速率不匹配藏起来。
 - 外层值不靠捕获：def 的参数除元素（`fold` 还有累加器）之外的，由容器调用点按名字给值（`filter(f: over, xs: xs, limit: t)`），body 里仍是普通参数节点——[84](ideas/84-folding-fidelity.md) 的「显式传参」就是这个形状。`map` 的输出仍是 `List<Any>`，因为不去推 body 的元素类型。
 - `Int` 是 i64，算术全带检查：`add` / `sub` / `mul` / `div` / `mod` / `sum` 溢出就停止运行并报出算的是什么（`add` overflows: … + …），不回绕——回绕会把悄悄错了的数交给策略，而不带检查的 `+` 在 debug 里 panic、release 里回绕，同一程序两种行为。
 - `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`，`lit(value: "x")` 是 `Text`），所以 `when:` 与端口类型在读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）才落到运行期才报。
-- `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
+- `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`，再加未命名和（见「算子面」）：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
 - 静态结构与动态对象是两件事：`struct` 是静态的（指名、字段带类型、写错字段名报错、`get` 带出字段类型），`record` 是动态的（形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`）。动态侧算子 `put` / `keys` / `has` 只吃 `Record`，把 `struct` 值喂进去是类型错误——字典不能悄悄吞掉结构。
 - 动态侧还缺：没有 null、没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。
 - 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；被 match 的值必须来自构造器（直接或经 def 内联），validate 由它得知该和类型有哪些臂。

@@ -37,7 +37,7 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十八个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带四十七个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `concat`, `upper`, `len`, `print`, `rand`, `range`, `count`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 
