@@ -336,6 +336,43 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn group_by_keeps_the_order_keys_first_showed_up_in() {
+    let g = build(include_str!("../../../examples/group_by.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("sizes".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Int(3), Value::Int(2)]))
+    );
+
+    // [0, 2, 2, 1] grouped by itself: the keys come out 0, 2, 1 — the order
+    // they first appeared, not a sorted one.
+    let g = build(
+        "def itself(x: Int) -> (out: Int) {\n  out = add(a: x, b: 0)\n}\n\
+         a = range(n: 1)\nb = push(xs: a, v: 2)\nc = push(xs: b, v: 2)\n\
+         d = push(xs: c, v: 1)\ngs = group_by(f: itself, xs: d)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let keys: Vec<Value> = match run.values.get(&("gs".to_string(), "out".to_string())) {
+        Some(Value::List(groups)) => groups
+            .iter()
+            .map(|g| match g {
+                Value::Record(fields) => fields.get("key").cloned().expect("a key"),
+                other => panic!("expected a group record, got {other:?}"),
+            })
+            .collect(),
+        other => panic!("expected a list of groups, got {other:?}"),
+    };
+    assert_eq!(keys, vec![Value::Int(0), Value::Int(2), Value::Int(1)]);
+
+    // A key has to be something a list could be ordered by.
+    let bad = build(
+        "def flag(x: Int) -> (out: Bool) {\n  out = lit(value: true)\n}\nxs = range(n: 2)\ngs = group_by(f: flag, xs: xs)\n",
+    );
+    let e = exec::run(&bad, false).expect_err("must fail");
+    assert!(e.contains("wants an Int or a Text key"), "{e}");
+}
+
+#[test]
 fn sort_by_orders_a_list_with_a_key_the_body_computes() {
     let g = build(include_str!("../../../examples/sort_by.score"));
     let run = exec::run(&g, false).expect("run");

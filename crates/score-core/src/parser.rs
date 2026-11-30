@@ -851,7 +851,7 @@ fn parse_step(
     }
 
     let container_arity = match op.as_str() {
-        "map" | "filter" | "any" | "all" | "sort_by" => Some(1),
+        "map" | "filter" | "any" | "all" | "sort_by" | "group_by" => Some(1),
         "fold" => Some(2),
         _ => None,
     };

@@ -1,0 +1,21 @@
+# 按键分组：每个元素跑一次 def 拿键，组按首次出现的顺序、组内的元素保持原序
+def person(n: Int) -> (out: Record) {
+  two = lit(value: 2)
+  kind = mod(a: n, b: two)
+  out = record(number: n, kind: kind)
+}
+
+def by_kind(p: Record) -> (out: Int) {
+  out = get(r: p, key: "kind")
+}
+
+def group_size(g: Record) -> (out: Int) {
+  items = get(r: g, key: "items")
+  out = count(xs: items)
+}
+
+nums = range(n: 5)
+people = map(f: person, xs: nums)
+groups = group_by(f: by_kind, xs: people)
+sizes = map(f: group_size, xs: groups)
+print(value: sizes)
