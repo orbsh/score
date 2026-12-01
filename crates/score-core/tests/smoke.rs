@@ -861,6 +861,32 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn an_error_names_the_line_it_came_from() {
+    let e =
+        parser::parse("# a comment\na = lit(value: 1)\nc = oops(broken here\nd = lit(value: 3)\n")
+            .expect_err("must not parse");
+    assert_eq!(e, "line 3: expected `:` after `broken`");
+
+    // A body is read by a nested call, and its lines are the file's lines —
+    // labelled once, not once per nesting level.
+    let e = parser::parse(
+        "# a comment\ndef f(x: Int) -> (out: Int) {\n  out = oops(nope\n}\nprint(value: f(x: 1))\n",
+    )
+    .expect_err("must not parse");
+    assert_eq!(e, "line 3: expected `:` after `nope`");
+
+    // A declaration that is refused is placed as well.
+    let e = parser::parse(
+        "def g(a: Text) -> (x: Text, y: Text) {\n  x = lit(value: 1)\n  y = lit(value: 2)\n}\nprint(value: g(a: \"q\")<|x>)\n",
+    )
+    .expect_err("must not parse");
+    assert!(
+        e.starts_with("line 1: `def g` declares several exits"),
+        "{e}"
+    );
+}
+
+#[test]
 fn an_entry_list_is_checked_element_by_element() {
     // `List<Int>` used to admit `List<Any>` — any list at all — so `["a"]`
     // crossed the entry and failed in the middle of the run. The entry is

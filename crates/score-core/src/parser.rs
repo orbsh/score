@@ -24,22 +24,35 @@ struct Def {
 pub fn parse(src: &str) -> Result<Graph, String> {
     let toks = lex(src)?;
     let mut lines: Vec<Vec<Tok>> = Vec::new();
+    // The line each group came from, in the file's own numbering. A program is
+    // read line by line, but blank and comment-only lines carry no token and
+    // are dropped, so counting groups would lie about where an error is.
+    let mut where_: Vec<usize> = Vec::new();
     let mut cur: Vec<Tok> = Vec::new();
     let mut cur_line = 0usize;
     for (line, tok) in toks {
         if cur_line != 0 && line != cur_line && !cur.is_empty() {
             lines.push(std::mem::take(&mut cur));
+            where_.push(cur_line);
         }
         cur_line = line;
         cur.push(tok);
     }
     if !cur.is_empty() {
         lines.push(cur);
+        where_.push(cur_line);
     }
 
     let mut decls = Decls::default();
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
-    let mut g = parse_lines(&lines, &mut decls, &mut consts, None, &BTreeMap::new())?;
+    let mut g = parse_lines(
+        &lines,
+        &where_,
+        &mut decls,
+        &mut consts,
+        None,
+        &BTreeMap::new(),
+    )?;
     g.consts = consts;
     debug_assert_eq!(g.ctors, decls.ctors);
     debug_assert_eq!(g.structs, decls.structs);
@@ -109,6 +122,7 @@ fn parse_attrs(toks: &[Tok]) -> Result<(Attrs, usize), String> {
 
 fn parse_lines(
     lines: &[Vec<Tok>],
+    where_: &[usize],
     defs: &mut Decls,
     consts: &mut BTreeMap<String, Value>,
     params: Option<&[(String, Ty)]>,
@@ -143,301 +157,331 @@ fn parse_lines(
     let mut pending: Attrs = BTreeMap::new();
     let mut i = 0usize;
     while i < lines.len() {
-        let (line_attrs, off) = parse_attrs(&lines[i])?;
-        let line = &lines[i][off..];
-        if line.is_empty() {
-            // Attributes on a line of their own decorate whatever comes next.
-            pending.extend(line_attrs);
-            i += 1;
-            continue;
-        }
-        let mut attrs = std::mem::take(&mut pending);
-        attrs.extend(line_attrs);
-        let first_node = g.nodes.len();
-        match line[0].clone() {
-            Tok::Const => {
-                let name = match line.get(1) {
-                    Some(Tok::Ident(n)) => n.clone(),
-                    _ => return Err("`const` needs a name".to_string()),
-                };
-                if !matches!(line.get(2), Some(Tok::Eq)) {
-                    return Err(format!("`const {name}` needs `=`"));
-                }
-                let value = literal(line.get(3))
-                    .ok_or_else(|| format!("`const {name}` needs a literal"))?;
-                consts.insert(name, value);
+        // Every error a line can produce is labelled with the line it came
+        // from: a program is read line by line, and an error that names no
+        // place is a complaint about the whole file.
+        let here = where_[i];
+        let read = (|| -> Result<(), String> {
+            let (line_attrs, off) = parse_attrs(&lines[i])?;
+            let line = &lines[i][off..];
+            if line.is_empty() {
+                // Attributes on a line of their own decorate whatever comes next.
+                pending.extend(line_attrs);
+                i += 1;
+                return Ok(());
             }
-            // `input total: Int` declares this program's entry: one value, of a
-            // declared type, that the run supplies ([92](../ideas/92-streams-and-batches.md)).
-            // The node exists so edges can leave it, but nothing makes it: its
-            // value is what the run was given, so a run without it is refused
-            // rather than run on a guess.
-            Tok::Input => {
-                if params.is_some() {
-                    return Err("a def body cannot declare an `input`".to_string());
-                }
-                if g.nodes.iter().any(|n| n.op == "input") {
-                    return Err(
-                        "this program already declares an input; a program has one entry"
-                            .to_string(),
-                    );
-                }
-                let name = match line.get(1) {
-                    Some(Tok::Ident(n)) => n.clone(),
-                    _ => return Err("`input` needs a name".to_string()),
-                };
-                if !matches!(line.get(2), Some(Tok::Colon)) {
-                    return Err(format!("`input {name}` needs `: Type`"));
-                }
-                let (ty, next) = parse_ty(line, 3)?;
-                if next != line.len() {
-                    return Err(format!(
-                        "`input {name}`: unexpected {other:?}",
-                        other = line[next]
-                    ));
-                }
-                g.node_tys.insert(name.clone(), ty);
-                g.nodes.push(Node {
-                    name,
-                    op: "input".to_string(),
-                    args: BTreeMap::new(),
-                    out_port: "out".to_string(),
-                });
-            }
-            Tok::Def => {
-                if params.is_some() {
-                    return Err("a `def` cannot be nested".to_string());
-                }
-                let (name, def_params, def_outs) = parse_def_header(&line[1..])?;
-                // The signature goes in before the body is read: a body may
-                // call its own def, and that is the whole point of a call node.
-                defs.defs.insert(
-                    name.clone(),
-                    Def {
-                        params: def_params.clone(),
-                        outs: def_outs.clone(),
-                    },
-                );
-                g.sigs
-                    .insert(name.clone(), (def_params.clone(), def_outs.clone()));
-                let mut j = i + 1;
-                while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
-                    j += 1;
-                }
-                if j == lines.len() {
-                    return Err(format!("`def {name}` has no closing `}}`"));
-                }
-                let body = parse_lines(&lines[i + 1..j], defs, consts, Some(&def_params), &g.defs)?;
-                let decorated = std::mem::take(&mut attrs);
-                if !decorated.is_empty() {
-                    defs.attrs.insert(name.clone(), decorated);
-                }
-                let outs = def_outs
-                    .iter()
-                    .map(|(o, _)| {
-                        let slot = body
-                            .node(o)
-                            .map(|n| (n.name.clone(), n.out_port.clone()))
-                            .ok_or_else(|| format!("`def {name}` never binds its output `{o}`"))?;
-                        Ok((o.clone(), slot))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let mut graph = body;
-                // A body resolves calls by name at run time, so it carries the
-                // signatures and bodies visible where it was written.
-                graph.sigs = g.sigs.clone();
-                graph.defs = g.defs.clone();
-                // The body names the types the program declared, so it carries
-                // them too: a parameter typed `Line` is a real type here, not
-                // a name validate has to guess about.
-                graph.ctors = g.ctors.clone();
-                graph.structs = g.structs.clone();
-                let body = Body {
-                    params: def_params
-                        .iter()
-                        .map(|(p, _)| (p.clone(), p.clone()))
-                        .collect(),
-                    outs,
-                    graph,
-                };
-                // A call is a node like any other, so its signature has to be
-                // readable while the rest of the program is still being parsed.
-                g.defs.insert(name, body);
-                i = j;
-            }
-            Tok::LBrace | Tok::RBrace => {
-                return Err("unexpected brace at the top level".to_string());
-            }
-            Tok::Arrow | Tok::Branch | Tok::CondOpen => {
-                apply_arrow(&mut g, line, &head, &mut current, consts, defs, &mut auto)?;
-            }
-            Tok::Ident(word) if word == "enum" => {
-                let name = match line.get(1) {
-                    Some(Tok::Ident(n)) => n.clone(),
-                    _ => return Err("`enum` needs a name".to_string()),
-                };
-                if !matches!(line.get(2), Some(Tok::LBrace)) {
-                    return Err(format!("`enum {name}` needs `{{`"));
-                }
-                // Variants are read as a token stream rather than line by
-                // line, so `enum Shape { Circle { r: Int } Rect { w: Int } }`
-                // and one variant per line are the same declaration.
-                let (body, j) = brace_body(lines, i, 3)
-                    .ok_or_else(|| format!("`enum {name}` has no closing `}}`"))?;
-                let mut tags: Vec<String> = Vec::new();
-                let mut k = 0usize;
-                while k < body.len() {
-                    let tag = match &body[k] {
-                        Tok::Ident(t) => t.clone(),
-                        other => {
-                            return Err(format!(
-                                "`enum {name}`: expected a variant, got {other:?}"
-                            ));
-                        }
+            let mut attrs = std::mem::take(&mut pending);
+            attrs.extend(line_attrs);
+            let first_node = g.nodes.len();
+            match line[0].clone() {
+                Tok::Const => {
+                    let name = match line.get(1) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => return Err("`const` needs a name".to_string()),
                     };
-                    k += 1;
-                    let mut fields: Vec<(String, Ty)> = Vec::new();
-                    if body.get(k) == Some(&Tok::LBrace) {
-                        let start = k + 1;
-                        let mut end = start;
-                        let mut depth = 1usize;
-                        while end < body.len() {
-                            match body[end] {
-                                Tok::LBrace => depth += 1,
-                                Tok::RBrace => {
-                                    depth -= 1;
-                                    if depth == 0 {
-                                        break;
-                                    }
-                                }
-                                _ => {}
-                            }
-                            end += 1;
-                        }
-                        if end >= body.len() {
-                            return Err(format!("`enum {name}.{tag}`: close its `}}`"));
-                        }
-                        fields = parse_fields(&body[start..end])?;
-                        k = end + 1;
+                    if !matches!(line.get(2), Some(Tok::Eq)) {
+                        return Err(format!("`const {name}` needs `=`"));
                     }
-                    tags.push(tag.clone());
-                    let ctor = Ctor {
-                        sum: name.clone(),
-                        fields,
+                    let value = literal(line.get(3))
+                        .ok_or_else(|| format!("`const {name}` needs a literal"))?;
+                    consts.insert(name, value);
+                }
+                // `input total: Int` declares this program's entry: one value, of a
+                // declared type, that the run supplies ([92](../ideas/92-streams-and-batches.md)).
+                // The node exists so edges can leave it, but nothing makes it: its
+                // value is what the run was given, so a run without it is refused
+                // rather than run on a guess.
+                Tok::Input => {
+                    if params.is_some() {
+                        return Err("a def body cannot declare an `input`".to_string());
+                    }
+                    if g.nodes.iter().any(|n| n.op == "input") {
+                        return Err(
+                            "this program already declares an input; a program has one entry"
+                                .to_string(),
+                        );
+                    }
+                    let name = match line.get(1) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => return Err("`input` needs a name".to_string()),
                     };
-                    // The graph owns the declarations from the moment they are
-                    // read: both passes read types through `types::known_ty`,
-                    // which asks the graph, not the parser's own tables.
-                    g.ctors.insert(tag.clone(), ctor.clone());
-                    defs.ctors.insert(tag, ctor);
+                    if !matches!(line.get(2), Some(Tok::Colon)) {
+                        return Err(format!("`input {name}` needs `: Type`"));
+                    }
+                    let (ty, next) = parse_ty(line, 3)?;
+                    if next != line.len() {
+                        return Err(format!(
+                            "`input {name}`: unexpected {other:?}",
+                            other = line[next]
+                        ));
+                    }
+                    g.node_tys.insert(name.clone(), ty);
+                    g.nodes.push(Node {
+                        name,
+                        op: "input".to_string(),
+                        args: BTreeMap::new(),
+                        out_port: "out".to_string(),
+                    });
                 }
-                if tags.is_empty() {
-                    return Err(format!("`enum {name}` has no variants"));
-                }
-                let decorated = std::mem::take(&mut attrs);
-                if !decorated.is_empty() {
-                    defs.attrs.insert(name, decorated);
-                }
-                i = j;
-            }
-            Tok::Ident(word) if word == "struct" => {
-                let name = match line.get(1) {
-                    Some(Tok::Ident(n)) => n.clone(),
-                    _ => return Err("`struct` needs a name".to_string()),
-                };
-                if !matches!(line.get(2), Some(Tok::LBrace)) {
-                    return Err(format!("`struct {name}` needs `{{`"));
-                }
-                // Fields are one per line, with or without commas; the whole
-                // declaration may also fit on its line, where the commas are
-                // what separate them.
-                let tail = &line[3..];
-                let mut fields: Vec<(String, Ty)> = Vec::new();
-                let mut j = i;
-                if let Some(end) = tail.iter().position(|t| *t == Tok::RBrace) {
-                    fields = parse_fields(&tail[..end])?;
-                } else {
-                    fields.extend(parse_fields(tail)?);
-                    j += 1;
+                Tok::Def => {
+                    if params.is_some() {
+                        return Err("a `def` cannot be nested".to_string());
+                    }
+                    let (name, def_params, def_outs) = parse_def_header(&line[1..])?;
+                    // The signature goes in before the body is read: a body may
+                    // call its own def, and that is the whole point of a call node.
+                    defs.defs.insert(
+                        name.clone(),
+                        Def {
+                            params: def_params.clone(),
+                            outs: def_outs.clone(),
+                        },
+                    );
+                    g.sigs
+                        .insert(name.clone(), (def_params.clone(), def_outs.clone()));
+                    let mut j = i + 1;
                     while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
-                        fields.extend(parse_fields(&lines[j])?);
                         j += 1;
                     }
                     if j == lines.len() {
-                        return Err(format!("`struct {name}` has no closing `}}`"));
+                        return Err(format!("`def {name}` has no closing `}}`"));
                     }
-                }
-                g.structs.insert(name.clone(), fields.clone());
-                defs.structs.insert(name.clone(), fields);
-                let decorated = std::mem::take(&mut attrs);
-                if !decorated.is_empty() {
-                    defs.attrs.insert(name, decorated);
-                }
-                i = j;
-            }
-            Tok::Ident(name) => match line.get(1) {
-                Some(Tok::Eq) => {
-                    let (step, used) = parse_step(
-                        &mut g,
-                        &line[2..],
-                        consts,
+                    let body = parse_lines(
+                        &lines[i + 1..j],
+                        &where_[i + 1..j],
                         defs,
-                        &mut auto,
-                        Some(name.clone()),
-                        None,
-                    )?;
-                    if used != line[2..].len() {
-                        return Err(format!("trailing tokens after the call to `{name}`"));
-                    }
-                    head = Some((step.name.clone(), step.out_port.clone()));
-                    current = head.clone();
-                }
-                Some(Tok::LParen) | Some(Tok::Lt) => {
-                    let (step, used) =
-                        parse_step(&mut g, line, consts, defs, &mut auto, None, None)?;
-                    if used != line.len() {
-                        return Err(format!("trailing tokens after the call to `{}`", step.name));
-                    }
-                    head = Some((step.name.clone(), step.out_port.clone()));
-                    current = head.clone();
-                }
-                Some(Tok::Arrow) | Some(Tok::Branch) | Some(Tok::CondOpen) => {
-                    let node = g
-                        .node(&name)
-                        .ok_or_else(|| format!("unknown node `{name}`"))?;
-                    let pair = (name.clone(), node.out_port.clone());
-                    head = Some(pair.clone());
-                    current = Some(pair);
-                    apply_arrow(
-                        &mut g,
-                        &line[1..],
-                        &head,
-                        &mut current,
                         consts,
-                        defs,
-                        &mut auto,
+                        Some(&def_params),
+                        &g.defs,
                     )?;
+                    let decorated = std::mem::take(&mut attrs);
+                    if !decorated.is_empty() {
+                        defs.attrs.insert(name.clone(), decorated);
+                    }
+                    let outs = def_outs
+                        .iter()
+                        .map(|(o, _)| {
+                            let slot = body
+                                .node(o)
+                                .map(|n| (n.name.clone(), n.out_port.clone()))
+                                .ok_or_else(|| {
+                                format!("`def {name}` never binds its output `{o}`")
+                            })?;
+                            Ok((o.clone(), slot))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let mut graph = body;
+                    // A body resolves calls by name at run time, so it carries the
+                    // signatures and bodies visible where it was written.
+                    graph.sigs = g.sigs.clone();
+                    graph.defs = g.defs.clone();
+                    // The body names the types the program declared, so it carries
+                    // them too: a parameter typed `Line` is a real type here, not
+                    // a name validate has to guess about.
+                    graph.ctors = g.ctors.clone();
+                    graph.structs = g.structs.clone();
+                    let body = Body {
+                        params: def_params
+                            .iter()
+                            .map(|(p, _)| (p.clone(), p.clone()))
+                            .collect(),
+                        outs,
+                        graph,
+                    };
+                    // A call is a node like any other, so its signature has to be
+                    // readable while the rest of the program is still being parsed.
+                    g.defs.insert(name, body);
+                    i = j;
                 }
-                None => {
-                    let node = g
-                        .node(&name)
-                        .ok_or_else(|| format!("unknown node `{name}`"))?;
-                    let pair = (name.clone(), node.out_port.clone());
-                    head = Some(pair.clone());
-                    current = Some(pair);
+                Tok::LBrace | Tok::RBrace => {
+                    return Err("unexpected brace at the top level".to_string());
                 }
-                other => return Err(format!("unexpected token after `{name}`: {other:?}")),
-            },
-            other => return Err(format!("unexpected start of line: {other:?}")),
-        }
-        if !attrs.is_empty() {
-            if g.nodes.len() == first_node {
-                return Err("an attribute decorated nothing on this line".to_string());
+                Tok::Arrow | Tok::Branch | Tok::CondOpen => {
+                    apply_arrow(&mut g, line, &head, &mut current, consts, defs, &mut auto)?;
+                }
+                Tok::Ident(word) if word == "enum" => {
+                    let name = match line.get(1) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => return Err("`enum` needs a name".to_string()),
+                    };
+                    if !matches!(line.get(2), Some(Tok::LBrace)) {
+                        return Err(format!("`enum {name}` needs `{{`"));
+                    }
+                    // Variants are read as a token stream rather than line by
+                    // line, so `enum Shape { Circle { r: Int } Rect { w: Int } }`
+                    // and one variant per line are the same declaration.
+                    let (body, j) = brace_body(lines, i, 3)
+                        .ok_or_else(|| format!("`enum {name}` has no closing `}}`"))?;
+                    let mut tags: Vec<String> = Vec::new();
+                    let mut k = 0usize;
+                    while k < body.len() {
+                        let tag = match &body[k] {
+                            Tok::Ident(t) => t.clone(),
+                            other => {
+                                return Err(format!(
+                                    "`enum {name}`: expected a variant, got {other:?}"
+                                ));
+                            }
+                        };
+                        k += 1;
+                        let mut fields: Vec<(String, Ty)> = Vec::new();
+                        if body.get(k) == Some(&Tok::LBrace) {
+                            let start = k + 1;
+                            let mut end = start;
+                            let mut depth = 1usize;
+                            while end < body.len() {
+                                match body[end] {
+                                    Tok::LBrace => depth += 1,
+                                    Tok::RBrace => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                end += 1;
+                            }
+                            if end >= body.len() {
+                                return Err(format!("`enum {name}.{tag}`: close its `}}`"));
+                            }
+                            fields = parse_fields(&body[start..end])?;
+                            k = end + 1;
+                        }
+                        tags.push(tag.clone());
+                        let ctor = Ctor {
+                            sum: name.clone(),
+                            fields,
+                        };
+                        // The graph owns the declarations from the moment they are
+                        // read: both passes read types through `types::known_ty`,
+                        // which asks the graph, not the parser's own tables.
+                        g.ctors.insert(tag.clone(), ctor.clone());
+                        defs.ctors.insert(tag, ctor);
+                    }
+                    if tags.is_empty() {
+                        return Err(format!("`enum {name}` has no variants"));
+                    }
+                    let decorated = std::mem::take(&mut attrs);
+                    if !decorated.is_empty() {
+                        defs.attrs.insert(name, decorated);
+                    }
+                    i = j;
+                }
+                Tok::Ident(word) if word == "struct" => {
+                    let name = match line.get(1) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => return Err("`struct` needs a name".to_string()),
+                    };
+                    if !matches!(line.get(2), Some(Tok::LBrace)) {
+                        return Err(format!("`struct {name}` needs `{{`"));
+                    }
+                    // Fields are one per line, with or without commas; the whole
+                    // declaration may also fit on its line, where the commas are
+                    // what separate them.
+                    let tail = &line[3..];
+                    let mut fields: Vec<(String, Ty)> = Vec::new();
+                    let mut j = i;
+                    if let Some(end) = tail.iter().position(|t| *t == Tok::RBrace) {
+                        fields = parse_fields(&tail[..end])?;
+                    } else {
+                        fields.extend(parse_fields(tail)?);
+                        j += 1;
+                        while j < lines.len()
+                            && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace)
+                        {
+                            fields.extend(parse_fields(&lines[j])?);
+                            j += 1;
+                        }
+                        if j == lines.len() {
+                            return Err(format!("`struct {name}` has no closing `}}`"));
+                        }
+                    }
+                    g.structs.insert(name.clone(), fields.clone());
+                    defs.structs.insert(name.clone(), fields);
+                    let decorated = std::mem::take(&mut attrs);
+                    if !decorated.is_empty() {
+                        defs.attrs.insert(name, decorated);
+                    }
+                    i = j;
+                }
+                Tok::Ident(name) => match line.get(1) {
+                    Some(Tok::Eq) => {
+                        let (step, used) = parse_step(
+                            &mut g,
+                            &line[2..],
+                            consts,
+                            defs,
+                            &mut auto,
+                            Some(name.clone()),
+                            None,
+                        )?;
+                        if used != line[2..].len() {
+                            return Err(format!("trailing tokens after the call to `{name}`"));
+                        }
+                        head = Some((step.name.clone(), step.out_port.clone()));
+                        current = head.clone();
+                    }
+                    Some(Tok::LParen) | Some(Tok::Lt) => {
+                        let (step, used) =
+                            parse_step(&mut g, line, consts, defs, &mut auto, None, None)?;
+                        if used != line.len() {
+                            return Err(format!(
+                                "trailing tokens after the call to `{}`",
+                                step.name
+                            ));
+                        }
+                        head = Some((step.name.clone(), step.out_port.clone()));
+                        current = head.clone();
+                    }
+                    Some(Tok::Arrow) | Some(Tok::Branch) | Some(Tok::CondOpen) => {
+                        let node = g
+                            .node(&name)
+                            .ok_or_else(|| format!("unknown node `{name}`"))?;
+                        let pair = (name.clone(), node.out_port.clone());
+                        head = Some(pair.clone());
+                        current = Some(pair);
+                        apply_arrow(
+                            &mut g,
+                            &line[1..],
+                            &head,
+                            &mut current,
+                            consts,
+                            defs,
+                            &mut auto,
+                        )?;
+                    }
+                    None => {
+                        let node = g
+                            .node(&name)
+                            .ok_or_else(|| format!("unknown node `{name}`"))?;
+                        let pair = (name.clone(), node.out_port.clone());
+                        head = Some(pair.clone());
+                        current = Some(pair);
+                    }
+                    other => return Err(format!("unexpected token after `{name}`: {other:?}")),
+                },
+                other => return Err(format!("unexpected start of line: {other:?}")),
             }
-            let target = g.nodes[first_node].name.clone();
-            g.node_attrs.insert(target, attrs);
-        }
-        i += 1;
+            if !attrs.is_empty() {
+                if g.nodes.len() == first_node {
+                    return Err("an attribute decorated nothing on this line".to_string());
+                }
+                let target = g.nodes[first_node].name.clone();
+                g.node_attrs.insert(target, attrs);
+            }
+            i += 1;
+            Ok(())
+        })();
+        // A body is read by a nested call that already labelled its own lines;
+        // labelling again would read "line 2: line 3: ...".
+        read.map_err(|e| {
+            if e.starts_with("line ") {
+                e
+            } else {
+                format!("line {here}: {e}")
+            }
+        })?;
     }
     if !pending.is_empty() {
         return Err("an attribute decorated nothing".to_string());

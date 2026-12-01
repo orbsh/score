@@ -27,8 +27,10 @@ cargo run -p score-cli -- run examples/entry.score --in budget=3   # 程序的�
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不保证能再解析
-cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是同一张图
+cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 ```
+
+每个错误都点出自己在哪。解析错误带的是文件里的原行号（`` line 4: expected `:` after `broken` ``）——数「有 token 的行」会算错，注释行和空行一插进来就偏——`def` 体里的错误带的是体在文件里的行号，而且只标一次。之后的错误点的是节点名：程序有了名字以后，`` `wants_ints.xs` wants List<Int>, got List<Int | Text` `` 比行号有用。
 
 日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹和这次 run 在入口拿到的那个值。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。已经发生过的效果是**读回来**而不是再做一遍：`rand` 把摇出的数记进日志，续跑接着用那个数，不再摇第二个——续跑是接着崩溃打断的那次跑，不是换一次跑却共用它的日志；新起一次当然可以摇出别的。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
 
