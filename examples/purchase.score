@@ -1,0 +1,13 @@
+# 入口可以是声明过的结构：外面的数据在入口处按结构检查一次，之后全程带类型。
+struct Buyer { name: Text, vip: Bool }
+struct Purchase { sku: Text, qty: Int, buyer: Buyer }
+
+input purchase: Purchase
+
+qty = get(r: purchase, key: "qty")
+buyer = get(r: purchase, key: "buyer")
+name = get(r: buyer, key: "name")
+price = mul(a: qty, b: 2)
+
+print(value: name)
+print(value: price)

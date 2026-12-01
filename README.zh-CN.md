@@ -40,6 +40,8 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
+一个程序只有一个入口：`input purchase: Purchase` 声明一个源节点，类型就是声明本身，值由 run 给（`--in purchase={"sku":"a","qty":3}`）。不给就拒绝，不拿默认值猜——声明的类型是「这次 run 是什么意思」的承诺。一个入口够用了：要几样东西进来，装成一条 record 或一个 struct。入口是静态侧与动态数据相遇的地方，所以在那里按形状查一次：声明成 `struct` 的值，只要对象恰有它的字段、每个字段也各自通过，就放行；拒绝时点出路径（`` `purchase.buyer.name` is missing: `Buyer` declares it as Text ``、`` `purchase.coupon` is not a field of `Purchase` ``、`` `purchase.buyer.name` is Text here, and this run gives it Int ``）。和类型进不来——它的标签过不了这道边界，请把载荷传进来。入口不是一步：它从不发火，日志也不记它，所以续跑要再给一次。
+
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum`、`abs` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 
 record 是数据的动态侧：一个检查器不知道形状的对象，就像 `serde_json` 的对象是动态的。它由实参构造（`r = record(name: "ada", age: 36)`），静态类型是不带字段的 `Record`——刻意如此，所以对它 `get` 永远得到 Any。它的键可以是算出来的值，而不只是源码里写下的名字：`put(r, key, value)` 返回设了那个键的新对象，`keys` 按顺序列出，`has` 问它在不在。`get` 也读带标签值里的字段，`tag` 返回变体名——`match` 之外不用检查的那条路。

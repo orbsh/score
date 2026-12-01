@@ -861,6 +861,89 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn an_entry_of_a_declared_shape_is_checked_where_it_crosses() {
+    fn rec(pairs: &[(&str, Value)]) -> Value {
+        Value::Record(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+    let buyer = rec(&[
+        ("name", Value::Text("ada".to_string())),
+        ("vip", Value::Bool(true)),
+    ]);
+    let g = build(include_str!("../../../examples/purchase.score"));
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "purchase".to_string(),
+        rec(&[
+            ("sku", Value::Text("a".to_string())),
+            ("qty", Value::Int(3)),
+            ("buyer", buyer.clone()),
+        ]),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("price".to_string(), "out".to_string())),
+        Some(&Value::Int(6))
+    );
+
+    // A field left out, a field nobody declared, and a nested field of the
+    // wrong type are each refused by path while the run is being set up.
+    let refused = |v: Value| {
+        let mut m = BTreeMap::new();
+        m.insert("purchase".to_string(), v);
+        exec::run_with(&g, false, &m).expect_err("must be refused")
+    };
+    let e = refused(rec(&[
+        ("sku", Value::Text("a".to_string())),
+        ("qty", Value::Int(3)),
+        ("buyer", rec(&[("vip", Value::Bool(true))])),
+    ]));
+    assert!(
+        e.contains("`purchase.buyer.name` is missing: `Buyer` declares it as Text"),
+        "{e}"
+    );
+    let e = refused(rec(&[
+        ("sku", Value::Text("a".to_string())),
+        ("qty", Value::Int(3)),
+        ("coupon", Value::Text("x".to_string())),
+        ("buyer", buyer.clone()),
+    ]));
+    assert!(
+        e.contains("`purchase.coupon` is not a field of `Purchase`"),
+        "{e}"
+    );
+    let e = refused(rec(&[
+        ("sku", Value::Text("a".to_string())),
+        ("qty", Value::Int(3)),
+        (
+            "buyer",
+            rec(&[("name", Value::Int(1)), ("vip", Value::Bool(true))]),
+        ),
+    ]));
+    assert!(
+        e.contains("`purchase.buyer.name` is Text here, and this run gives it Int"),
+        "{e}"
+    );
+
+    // A sum cannot come in: its tag does not survive the crossing.
+    let g =
+        parser::parse("enum Shape {\n  Circle { r: Int }\n}\ninput s: Shape\nprint(value: s)\n")
+            .expect("parse");
+    let mut sum = BTreeMap::new();
+    sum.insert("s".to_string(), Value::Int(1));
+    let e = exec::run_with(&g, false, &sum).expect_err("must be refused");
+    assert!(
+        e.contains("is the sum `Shape`, and a sum cannot come in through the entry"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_def_has_one_exit() {
     // Several exits would make a call site pick which view of the same call it
     // wants; a def leaves through one, and a body that must publish two things

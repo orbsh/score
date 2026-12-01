@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
 use crate::ops;
-use crate::value::{Value, type_of};
+use crate::value::{Ty, Value, type_of};
 
 #[derive(Debug)]
 pub struct Run {
@@ -56,15 +56,8 @@ pub fn input_seed(
                 n.name
             )
         })?;
-        if let Some(t) = g.node_tys.get(&n.name)
-            && !crate::value::accepts(t, &type_of(v))
-        {
-            return Err(format!(
-                "`{}` is {} here, and this run gives it {}",
-                n.name,
-                t.name(),
-                type_of(v).name()
-            ));
+        if let Some(t) = g.node_tys.get(&n.name) {
+            admits(g, t, v, &n.name, 0)?;
         }
         seed.insert((n.name.clone(), n.out_port.clone()), v.clone());
     }
@@ -74,6 +67,52 @@ pub fn input_seed(
         }
     }
     Ok(seed)
+}
+
+/// Whether a value from outside can stand in for a declared type. The entry is
+/// where the static half meets dynamic data, so this is the one place a check
+/// is made against a shape rather than a tag: a `struct` name is admitted when
+/// the object has exactly its fields, each admitted in turn, and a sum is not
+/// admitted at all — its tag does not survive the crossing.
+fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Ok(());
+    }
+    match ty {
+        Ty::Named(name) if g.structs.contains_key(name.as_str()) => {
+            let fields = &g.structs[name.as_str()];
+            let Value::Record(given) = v else {
+                return Err(format!(
+                    "`{path}` is {name} here, and this run gives it {}",
+                    type_of(v).name()
+                ));
+            };
+            for (f, ft) in fields {
+                let Some(fv) = given.get(f) else {
+                    return Err(format!(
+                        "`{path}.{f}` is missing: `{name}` declares it as {}",
+                        ft.name()
+                    ));
+                };
+                admits(g, ft, fv, &format!("{path}.{f}"), depth + 1)?;
+            }
+            for f in given.keys() {
+                if !fields.iter().any(|(d, _)| d == f) {
+                    return Err(format!("`{path}.{f}` is not a field of `{name}`"));
+                }
+            }
+            Ok(())
+        }
+        Ty::Named(name) => Err(format!(
+            "`{path}` is the sum `{name}`, and a sum cannot come in through the entry; pass a record or a struct"
+        )),
+        other if crate::value::accepts(other, &type_of(v)) => Ok(()),
+        other => Err(format!(
+            "`{path}` is {} here, and this run gives it {}",
+            other.name(),
+            type_of(v).name()
+        )),
+    }
 }
 
 /// Where a frame hands its results: the call node in the parent frame, and each
