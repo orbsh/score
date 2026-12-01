@@ -861,6 +861,109 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn an_entry_list_is_checked_element_by_element() {
+    // `List<Int>` used to admit `List<Any>` — any list at all — so `["a"]`
+    // crossed the entry and failed in the middle of the run. The entry is
+    // where the promise is made, so the elements are checked there, by index.
+    let g = build("input xs: List<Int>\ntotal = sum(xs: xs)\nprint(value: total)\n");
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "xs".to_string(),
+        Value::List(vec![Value::Int(1), Value::Int(2)]),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("total".to_string(), "out".to_string())),
+        Some(&Value::Int(3))
+    );
+    let mut bad = BTreeMap::new();
+    bad.insert(
+        "xs".to_string(),
+        Value::List(vec![Value::Int(1), Value::Text("a".to_string())]),
+    );
+    let e = exec::run_with(&g, false, &bad).expect_err("must be refused");
+    assert!(
+        e.contains("`xs[1]` is Int here, and this run gives it Text"),
+        "{e}"
+    );
+
+    // A list of declared shapes is walked the whole way down.
+    let g = build(include_str!("../../../examples/lines.score"));
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "lines".to_string(),
+        Value::List(vec![Value::Record(
+            [
+                ("sku".to_string(), Value::Text("a".to_string())),
+                ("qty".to_string(), Value::Int(2)),
+            ]
+            .into_iter()
+            .collect(),
+        )]),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("total".to_string(), "out".to_string())),
+        Some(&Value::Int(2))
+    );
+    let mut bad = BTreeMap::new();
+    bad.insert(
+        "lines".to_string(),
+        Value::List(vec![Value::Record(
+            [("sku".to_string(), Value::Text("a".to_string()))]
+                .into_iter()
+                .collect(),
+        )]),
+    );
+    let e = exec::run_with(&g, false, &bad).expect_err("must be refused");
+    assert!(
+        e.contains("`lines[0].qty` is missing: `Line` declares it as Int"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_journal_carries_the_entry_so_a_resume_is_the_same_run() {
+    let g = build(include_str!("../../../examples/entry.score"));
+    let mut inputs = BTreeMap::new();
+    inputs.insert("budget".to_string(), Value::Int(2));
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+
+    let text = score_core::journal::write_with(g.fingerprint(), &inputs, &run.entries);
+    assert!(
+        text.starts_with("{\"version\":3,\"graph\":\""),
+        "the header should carry the entry: {text}"
+    );
+    let back = score_core::journal::read(&text).expect("read");
+    assert_eq!(back.inputs.get("budget"), Some(&Value::Int(2)));
+
+    // A resume takes the entry from the journal, so the caller does not have to
+    // remember it — and the seed it produces is the one the run started with.
+    let seed = exec::input_seed(&g, &back.inputs).expect("seed");
+    assert_eq!(
+        seed.get(&("budget".to_string(), "out".to_string())),
+        Some(&Value::Int(2))
+    );
+
+    // A different entry is a different run wearing the same history: refused.
+    let mut other = BTreeMap::new();
+    other.insert("budget".to_string(), Value::Int(7));
+    let e = exec::merge_inputs(&back.inputs, &other).expect_err("must be refused");
+    assert!(
+        e.contains("the journal ran with `budget` = 2, and this resume gives 7"),
+        "{e}"
+    );
+    // Repeating the same entry is not a conflict.
+    let same = exec::merge_inputs(&back.inputs, &back.inputs).expect("same");
+    assert_eq!(same, back.inputs);
+
+    // A journal written before the header carried the entry still reads.
+    let old = "{\"version\":2,\"graph\":\"0000000000000000\"}\n";
+    let back = score_core::journal::read(old).expect("read");
+    assert!(back.inputs.is_empty());
+}
+
+#[test]
 fn an_entry_of_a_declared_shape_is_checked_where_it_crosses() {
     fn rec(pairs: &[(&str, Value)]) -> Value {
         Value::Record(

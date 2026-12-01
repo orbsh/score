@@ -247,6 +247,11 @@ fn parse_lines(
                 // signatures and bodies visible where it was written.
                 graph.sigs = g.sigs.clone();
                 graph.defs = g.defs.clone();
+                // The body names the types the program declared, so it carries
+                // them too: a parameter typed `Line` is a real type here, not
+                // a name validate has to guess about.
+                graph.ctors = g.ctors.clone();
+                graph.structs = g.structs.clone();
                 let body = Body {
                     params: def_params
                         .iter()
@@ -1170,6 +1175,8 @@ fn subgraph_from(
     let mut g = Graph {
         defs: bodies.clone(),
         sigs: sigs.clone(),
+        ctors: body.graph.ctors.clone(),
+        structs: body.graph.structs.clone(),
         ..Graph::default()
     };
     for (name, ty) in &body.graph.node_tys {

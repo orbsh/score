@@ -7,7 +7,24 @@ use crate::exec::Entry;
 use crate::value::{Value, json_string};
 
 pub fn write(graph: u64, entries: &[Entry]) -> String {
-    let mut out = format!("{{\"version\":2,\"graph\":\"{graph:016x}\"}}\n");
+    write_with(graph, &BTreeMap::new(), entries)
+}
+
+/// A journal is the record of a run, and a run's entry is part of what
+/// happened: without it a resume could not be the same run, it would be a
+/// different one wearing the journal. So the entry goes in the header.
+pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> String {
+    let mut given = String::from("{");
+    for (i, (k, v)) in inputs.iter().enumerate() {
+        if i > 0 {
+            given.push(',');
+        }
+        given.push_str(&json_string(k));
+        given.push(':');
+        given.push_str(&v.to_json());
+    }
+    given.push('}');
+    let mut out = format!("{{\"version\":3,\"graph\":\"{graph:016x}\",\"in\":{given}}}\n");
     for e in entries {
         out.push_str(&format!(
             "{{\"seq\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
@@ -43,11 +60,15 @@ pub struct Journal {
     /// The fingerprint of the graph the entries were produced by, when the
     /// file carries a header.
     pub graph: Option<u64>,
+    /// What the run was given at its entry. Empty for a program with no entry
+    /// and for a journal written before the header carried it.
+    pub inputs: BTreeMap<String, Value>,
     pub entries: Vec<Entry>,
 }
 
 pub fn read(src: &str) -> Result<Journal, String> {
     let mut graph = None;
+    let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut entries = Vec::new();
     for (n, line) in src.lines().enumerate() {
         let line = line.trim();
@@ -70,6 +91,19 @@ pub fn read(src: &str) -> Result<Journal, String> {
                 None => return Err(format!("line {}: header without `graph`", n + 1)),
                 Some(_) => return Err(format!("line {}: bad `graph`", n + 1)),
             }
+            match obj.get("in") {
+                Some(Json::Obj(fields)) => {
+                    for (k, v) in fields {
+                        inputs.insert(
+                            k.clone(),
+                            to_value(v)
+                                .ok_or_else(|| format!("line {}: bad entry value", n + 1))?,
+                        );
+                    }
+                }
+                None => {}
+                Some(_) => return Err(format!("line {}: bad `in`", n + 1)),
+            }
             continue;
         }
         let seq = match obj.get("seq") {
@@ -91,7 +125,11 @@ pub fn read(src: &str) -> Result<Journal, String> {
             value,
         });
     }
-    Ok(Journal { graph, entries })
+    Ok(Journal {
+        graph,
+        inputs,
+        entries,
+    })
 }
 
 fn text(obj: &BTreeMap<String, Json>, key: &str, line: usize) -> Result<String, String> {

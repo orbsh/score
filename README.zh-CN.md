@@ -30,7 +30,7 @@ cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不
 cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是同一张图
 ```
 
-日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。已经发生过的效果是**读回来**而不是再做一遍：`rand` 把摇出的数记进日志，续跑接着用那个数，不再摇第二个——续跑是接着崩溃打断的那次跑，不是换一次跑却共用它的日志；新起一次当然可以摇出别的。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
+日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹和这次 run 在入口拿到的那个值。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。已经发生过的效果是**读回来**而不是再做一遍：`rand` 把摇出的数记进日志，续跑接着用那个数，不再摇第二个——续跑是接着崩溃打断的那次跑，不是换一次跑却共用它的日志；新起一次当然可以摇出别的。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
 
 环的进度就在它自己的值里：回边带回来的就是状态，日志不需要为它单列一行。日志在中间断掉时，会有一个节点手里攥着它还没取走的到达——它的生产者比它后发火——这个节点要再发一次，所以环从停下的地方接着转，既不从头开始，也不僵在那里；哪条边上有在路上的到达，是从日志里读出来的，不是猜的：条件边只有在那一刻条件成立时才算带着它，`[*]` 边只有在兄弟条件都不成立时才算——这是一件事的两面，所以一个生产者出去的边要先一起判完，才能说其中哪条到了。完整的日志没有在路上的到达，续跑就什么也不做。
 
@@ -40,7 +40,7 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
-一个程序只有一个入口：`input purchase: Purchase` 声明一个源节点，类型就是声明本身，值由 run 给（`--in purchase={"sku":"a","qty":3}`）。不给就拒绝，不拿默认值猜——声明的类型是「这次 run 是什么意思」的承诺。一个入口够用了：要几样东西进来，装成一条 record 或一个 struct。入口是静态侧与动态数据相遇的地方，所以在那里按形状查一次：声明成 `struct` 的值，只要对象恰有它的字段、每个字段也各自通过，就放行；拒绝时点出路径（`` `purchase.buyer.name` is missing: `Buyer` declares it as Text ``、`` `purchase.coupon` is not a field of `Purchase` ``、`` `purchase.buyer.name` is Text here, and this run gives it Int ``）。和类型进不来——它的标签过不了这道边界，请把载荷传进来。入口不是一步：它从不发火，日志也不记它，所以续跑要再给一次。
+一个程序只有一个入口：`input purchase: Purchase` 声明一个源节点，类型就是声明本身，值由 run 给（`--in purchase={"sku":"a","qty":3}`）。不给就拒绝，不拿默认值猜——声明的类型是「这次 run 是什么意思」的承诺。一个入口够用了：要几样东西进来，装成一条 record 或一个 struct。入口是静态侧与动态数据相遇的地方，所以在那里按形状查一次：声明成 `struct` 的值，只要对象恰有它的字段、每个字段也各自通过，就放行；list 逐元素走（所以 `List<Int>` 的入口塞不进一段文本——拒绝时点出下标），拒绝时点出路径（`` `purchase.buyer.name` is missing: `Buyer` declares it as Text ``、`` `purchase.coupon` is not a field of `Purchase` ``、`` `purchase.buyer.name` is Text here, and this run gives it Int ``）。和类型进不来——它的标签过不了这道边界，请把载荷传进来。入口不是一步：它从不发火——但日志在头部带着它，因为一次 run 的入口是「发生了什么」的一部分：续跑从那里拿，不再问一遍；而 `--in` 给的与之不一致会被拒（`` the journal ran with `budget` = 2, and this resume gives 7 ``），那等于换一次跑却沿用同一段历史。
 
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum`、`abs` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 

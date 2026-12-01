@@ -1,0 +1,14 @@
+# 一次 run 一条 list：入口声明成 List<Line>，元素还是声明过的结构。
+# 容器逐元素跑，def 的形参带着类型，所以体里读字段不用再查。
+struct Line { sku: Text, qty: Int }
+
+input lines: List<Line>
+
+def qty(l: Line) -> (out: Int) {
+  out = get(r: l, key: "qty")
+}
+
+each = map(xs: lines, f: qty)
+total = sum(xs: each)
+
+print(value: total)

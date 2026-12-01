@@ -69,6 +69,27 @@ pub fn input_seed(
     Ok(seed)
 }
 
+/// What a resumed run was given: the journal's entry, with anything supplied
+/// now folded in. They have to agree — a resume continues that run, so a
+/// different entry would be a different run with the same history.
+pub fn merge_inputs(
+    journal: &BTreeMap<String, Value>,
+    given: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut out = journal.clone();
+    for (k, v) in given {
+        if let Some(old) = out.get(k)
+            && old != v
+        {
+            return Err(format!(
+                "the journal ran with `{k}` = {old}, and this resume gives {v}"
+            ));
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(out)
+}
+
 /// Whether a value from outside can stand in for a declared type. The entry is
 /// where the static half meets dynamic data, so this is the one place a check
 /// is made against a shape rather than a tag: a `struct` name is admitted when
@@ -100,6 +121,22 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str, depth: usize) -> Result<(),
                 if !fields.iter().any(|(d, _)| d == f) {
                     return Err(format!("`{path}.{f}` is not a field of `{name}`"));
                 }
+            }
+            Ok(())
+        }
+        // A list is walked element by element: `List<Int>` was admitted for
+        // `List<Any>` before, which let `["a"]` in and had it fail mid-run
+        // where the program promised it could not.
+        Ty::List(item) => {
+            let Value::List(items) = v else {
+                return Err(format!(
+                    "`{path}` is {} here, and this run gives it {}",
+                    ty.name(),
+                    type_of(v).name()
+                ));
+            };
+            for (i, it) in items.iter().enumerate() {
+                admits(g, item, it, &format!("{path}[{i}]"), depth + 1)?;
             }
             Ok(())
         }

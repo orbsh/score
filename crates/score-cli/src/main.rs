@@ -119,6 +119,7 @@ fn main() -> ExitCode {
                     );
                     return ExitCode::FAILURE;
                 }
+                let back_inputs = loaded.inputs;
                 let entries = loaded.entries;
                 for e in &entries {
                     match graph.node(&e.node) {
@@ -143,6 +144,13 @@ fn main() -> ExitCode {
                     *seen = (*seen).max(e.seq);
                     seq_base = seq_base.max(e.seq);
                 }
+                match exec::merge_inputs(&back_inputs, &inputs) {
+                    Ok(both) => inputs = both,
+                    Err(e) => {
+                        eprintln!("run failed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
                 println!("resume: {} entries already done", entries.len());
                 done = entries;
             }
@@ -166,7 +174,10 @@ fn main() -> ExitCode {
             let mut all = done;
             all.extend(run.entries.iter().cloned());
             if let Some(path) = &journal_out
-                && let Err(e) = std::fs::write(path, journal::write(graph.fingerprint(), &all))
+                && let Err(e) = std::fs::write(
+                    path,
+                    journal::write_with(graph.fingerprint(), &inputs, &all),
+                )
             {
                 eprintln!("cannot write {path}: {e}");
                 return ExitCode::FAILURE;
