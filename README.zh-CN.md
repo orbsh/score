@@ -30,7 +30,7 @@ cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 ```
 
-每个错误都点出自己在哪。解析错误带的是文件里的原行号（`` line 4: expected `:` after `broken` ``）——数「有 token 的行」会算错，注释行和空行一插进来就偏——`def` 体里的错误带的是体在文件里的行号，而且只标一次。之后的错误点节点名，但行号也还在——`line 2: input `b.b` has no source`、`` line 2: branch on `s.out` has conditions but no `[*]` arm ``——因为名字本身就是一次 grep，而解析器自己起的名字（`lit_3`、`print_1`）没什么可 grep 的。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
+每个错误都点出自己在哪。解析错误带的是文件里的原行号（`` line 4: expected `:` after `broken` ``）——数「有 token 的行」会算错，注释行和空行一插进来就偏——`def` 体里的错误带的是体在文件里的行号，而且只标一次。之后的错误点节点名，但行号也还在——`line 2: input `b.b` has no source`、`` line 2: branch on `s.out` has conditions but no `[*]` arm ``——因为名字本身就是一次 grep，而解析器自己起的名字（`lit_3`、`print_1`）没什么可 grep 的。端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
 
 日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹和这次 run 在入口拿到的那个值。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。已经发生过的效果是**读回来**而不是再做一遍：`rand` 把摇出的数记进日志，续跑接着用那个数，不再摇第二个——续跑是接着崩溃打断的那次跑，不是换一次跑却共用它的日志；新起一次当然可以摇出别的。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
 

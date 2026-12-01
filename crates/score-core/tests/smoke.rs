@@ -861,6 +861,29 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_wrong_port_name_is_answered_with_the_ports_there_are() {
+    // A port name is a typo ninety-nine times in a hundred, and the fix is to
+    // see the right one rather than to go and read the operator's table.
+    let g = parser::parse("xs = range(n: 3)\nv = at(xs: xs, i: 0)\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert_eq!(
+        e,
+        "line 2: `at` has no input port `i`; it takes `xs`, `index`"
+    );
+
+    let g = parser::parse("xs = range(n: 3)\nt = join(xs: xs, on: \"-\")\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("takes `xs`, `sep`"), "{e}");
+
+    // A container also takes the body's own parameters, and says so.
+    let e = parser::parse(
+        "def inc(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\nxs = range(n: 2)\nys = map(xs: xs, f: inc, init: 1)\n",
+    )
+    .expect_err("must not parse");
+    assert!(e.contains("has no port `init`"), "{e}");
+}
+
+#[test]
 fn a_failure_says_what_it_was_computing() {
     // A number that is wrong is worse than a stop: say what the sum was.
     let g = build("a = lit(value: 1)\nz = sub(a: a, b: 1)\nq = div(a: a, b: z)\nprint(value: q)\n");
@@ -1492,7 +1515,7 @@ fn arithmetic_and_comparison_nodes() {
 fn division_by_zero_is_an_error() {
     let g = build("a = lit(value: 1)\nb = lit(value: 0)\nq = div(a: a, b: b)\n");
     let e = exec::run(&g, false).expect_err("must fail");
-    assert!(e.contains("division by zero"), "{e}");
+    assert_eq!(e, "`q` (line 3): `div` by zero: 1 / 0");
 }
 
 #[test]

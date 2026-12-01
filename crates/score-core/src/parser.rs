@@ -1112,7 +1112,14 @@ fn parse_step(
                 }
                 continue;
             }
-            return Err(format!("`{op}` has no port `{k}`"));
+            let mut takes = ops::port_names(&sig.ins);
+            if !container_extras.is_empty() {
+                takes.push_str(&format!(
+                    ", plus `f`'s own ({})",
+                    container_extras.join(", ")
+                ));
+            }
+            return Err(format!("`{op}` has no port `{k}`; it takes {takes}"));
         }
         for e in &container_extras {
             if !args.contains_key(e) {

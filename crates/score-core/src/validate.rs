@@ -69,7 +69,12 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
             let (ins, outs) =
                 ports(g, &n.op).ok_or_else(|| format!("unknown operator or def `{}`", n.op))?;
             if !outs.iter().any(|(p, _)| *p == n.out_port) && n.op != "param" {
-                return Err(format!("`{}` has no output port `{}`", n.op, n.out_port));
+                return Err(format!(
+                    "`{}` has no output port `{}`; it leaves through {}",
+                    n.op,
+                    n.out_port,
+                    ops::port_names(&outs)
+                ));
             }
             if n.op == "get" {
                 check_field(g, &by_name, n)?;
@@ -110,7 +115,12 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                     if ops::is_container(&n.op) {
                         continue;
                     }
-                    return Err(format!("`{}` has no input port `{}`", n.op, port));
+                    return Err(format!(
+                        "`{}` has no input port `{}`; it takes {}",
+                        n.op,
+                        port,
+                        ops::port_names(&ins)
+                    ));
                 };
                 if let Arg::Sub(sub) = arg {
                     validate(&sub.graph)?;
@@ -174,7 +184,14 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
             ins.iter()
                 .find(|(p, _)| *p == e.to.1)
                 .map(|(_, t)| t.clone())
-                .ok_or_else(|| format!("`{}` has no input port `{}`", tn.op, e.to.1))?
+                .ok_or_else(|| {
+                    format!(
+                        "`{}` has no input port `{}`; it takes {}",
+                        tn.op,
+                        e.to.1,
+                        ops::port_names(&ins)
+                    )
+                })?
         };
         if !accepts(&tty, &sty) {
             return Err(format!(

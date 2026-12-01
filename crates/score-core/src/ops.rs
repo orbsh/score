@@ -455,6 +455,19 @@ pub fn is_variadic(op: &str) -> bool {
 /// Operators that run a def per element: their `f` may declare parameters past
 /// the element (`fold`'s accumulator counts as one), and those are bound by
 /// name at the call site.
+/// The ports a step takes, for an error that should say what it does take: a
+/// wrong port name is a typo, and the fix is usually to see the right one.
+pub fn port_names<T: std::fmt::Display>(ins: &[(T, Ty)]) -> String {
+    if ins.is_empty() {
+        "none".to_string()
+    } else {
+        ins.iter()
+            .map(|(p, _)| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 pub fn is_container(op: &str) -> bool {
     matches!(
         op,
