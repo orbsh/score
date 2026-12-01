@@ -338,6 +338,34 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
+    // The condition does not hold, so the `[*]` arm is the one that delivers.
+    let g = build("n = lit(value: 3)\nn -[out >= 5]-> print\nn -[*]-> print\n");
+    let full = exec::run(&g, false).expect("run");
+    let printed = |run: &exec::Run| run.entries.iter().filter(|e| e.node == "print_2").count();
+    assert_eq!(printed(&full), 1, "only the fallback fires");
+
+    let text = score_core::journal::write(g.fingerprint(), &full.entries);
+    let back = score_core::journal::read(&text).expect("read");
+
+    // Cut right after the literal: it fired, and nothing has taken the value.
+    let mut seed = BTreeMap::new();
+    let mut done: BTreeMap<String, usize> = BTreeMap::new();
+    for e in back.entries.iter().filter(|e| e.seq <= 1) {
+        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
+        done.insert(e.node.clone(), e.seq);
+    }
+    assert_eq!(seed.len(), 1, "the literal is all that is on record");
+
+    let again = exec::run_from_journal(&g, false, &seed, 1, &done).expect("resume");
+    assert_eq!(
+        again.entries.iter().filter(|e| e.node == "print_2").count(),
+        1,
+        "the fallback arrival was in flight and had to be delivered"
+    );
+}
+
+#[test]
 fn a_connective_waits_for_both_of_its_inputs() {
     // `&&` in a guard can skip its right side. A node cannot: it fires only
     // when both inputs are there. So a false left side does not make a false

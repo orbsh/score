@@ -397,22 +397,37 @@ pub fn run_from_journal(
     // through, and the consumer has not fired since.
     let mut again: BTreeSet<String> = BTreeSet::new();
     let mut waiting: Vec<usize> = Vec::new();
+    // A fallback delivers only when none of its siblings held, so the whole set
+    // of edges out of a producer has to be judged before any one of them can
+    // be called arrived.
+    let mut arrived: Vec<bool> = vec![false; g.edges.len()];
+    let mut took: BTreeSet<&str> = BTreeSet::new();
     for (i, e) in g.edges.iter().enumerate() {
-        let Some(&pseq) = done.get(&e.from.0) else {
+        if !done.contains_key(&e.from.0) {
             continue;
-        };
-        let arrived = match &e.guard {
+        }
+        arrived[i] = match &e.guard {
             Guard::Always => true,
-            // A fallback fires only when the conditions on its siblings fail.
             Guard::Fallback => false,
             Guard::When(expr) => match seed.get(&e.from) {
                 Some(_) => truthy(&eval(expr, &e.from.0, seed)?)?,
                 None => false,
             },
         };
-        if !arrived {
+        if arrived[i] && matches!(e.guard, Guard::When(_)) {
+            took.insert(e.from.0.as_str());
+        }
+    }
+    for (i, e) in g.edges.iter().enumerate() {
+        if matches!(e.guard, Guard::Fallback) && done.contains_key(&e.from.0) {
+            arrived[i] = !took.contains(e.from.0.as_str());
+        }
+    }
+    for (i, e) in g.edges.iter().enumerate() {
+        if !arrived[i] {
             continue;
         }
+        let pseq = done[&e.from.0];
         let consumed = done.get(&e.to.0).is_some_and(|cseq| *cseq > pseq);
         if !consumed {
             again.insert(e.to.0.clone());
