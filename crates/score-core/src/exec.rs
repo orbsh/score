@@ -26,7 +26,54 @@ pub struct Entry {
 }
 
 pub fn run(g: &Graph, trace: bool) -> Result<Run, String> {
-    run_from(g, trace, &BTreeMap::new(), 0)
+    run_with(g, trace, &BTreeMap::new())
+}
+
+/// The run a caller asked for, with the program's entry bound. A program that
+/// declares an `input` and does not get one is refused: the declared type is a
+/// promise about what a run means, and running without it would be running a
+/// different program.
+pub fn run_with(g: &Graph, trace: bool, inputs: &BTreeMap<String, Value>) -> Result<Run, String> {
+    let seed = input_seed(g, inputs)?;
+    run_from(g, trace, &seed, 0)
+}
+
+/// The seed an entry produces: one slot per declared input, checked against the
+/// declared type. A missing value or a wrong type is refused here, before the
+/// run, because a program's entry is a promise about what the run means.
+pub fn input_seed(
+    g: &Graph,
+    inputs: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<(String, String), Value>, String> {
+    let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
+    for n in &g.nodes {
+        if n.op != "input" {
+            continue;
+        }
+        let v = inputs.get(&n.name).ok_or_else(|| {
+            format!(
+                "`{}` is this program's input; this run gives it no value",
+                n.name
+            )
+        })?;
+        if let Some(t) = g.node_tys.get(&n.name)
+            && !crate::value::accepts(t, &type_of(v))
+        {
+            return Err(format!(
+                "`{}` is {} here, and this run gives it {}",
+                n.name,
+                t.name(),
+                type_of(v).name()
+            ));
+        }
+        seed.insert((n.name.clone(), n.out_port.clone()), v.clone());
+    }
+    for name in inputs.keys() {
+        if !g.nodes.iter().any(|n| n.op == "input" && n.name == *name) {
+            return Err(format!("this program has no input `{name}`"));
+        }
+    }
+    Ok(seed)
 }
 
 /// Where a frame hands its results: the call node in the parent frame, and each

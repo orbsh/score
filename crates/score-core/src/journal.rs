@@ -21,6 +21,24 @@ pub fn write(graph: u64, entries: &[Entry]) -> String {
     out
 }
 
+/// One JSON value on its own, for a run's input: `--in total=42`,
+/// `--in tags=["a","b"]`. It is the same reader the journal uses, so an input
+/// is written the way a recorded value is.
+pub fn value_text(src: &str) -> Result<Value, String> {
+    let mut p = Parser {
+        b: src.as_bytes(),
+        i: 0,
+    };
+    let j = p
+        .value()
+        .map_err(|e| format!("{e} (a text value is written with quotes: `\"hello\"`)"))?;
+    p.ws();
+    if p.i != src.len() {
+        return Err(format!("trailing text after the value: {}", &src[p.i..]));
+    }
+    to_value(&j).ok_or_else(|| "this value cannot cross into a program".to_string())
+}
+
 pub struct Journal {
     /// The fingerprint of the graph the entries were produced by, when the
     /// file carries a header.

@@ -8,6 +8,7 @@ fn main() -> ExitCode {
     let mut trace = false;
     let mut journal_out: Option<String> = None;
     let mut resume: Option<String> = None;
+    let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -21,13 +22,32 @@ fn main() -> ExitCode {
                 Some(p) => resume = Some(p),
                 None => return ExitCode::from(2),
             },
+            // The program's entry, one value: `--in total=42`.
+            "--in" => match take_path(&args, &mut i, "--in") {
+                Some(kv) => {
+                    let Some((name, text)) = kv.split_once('=') else {
+                        eprintln!("--in wants `name=value`, got `{kv}`");
+                        return ExitCode::from(2);
+                    };
+                    match journal::value_text(text) {
+                        Ok(v) => {
+                            inputs.insert(name.to_string(), v);
+                        }
+                        Err(e) => {
+                            eprintln!("--in {name}: {e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                None => return ExitCode::from(2),
+            },
             other => positional.push(other.to_string()),
         }
         i += 1;
     }
     if positional.len() < 2 {
         eprintln!(
-            "usage: score <validate|graph|source|run> <file> [--trace] [--journal <path>] [--resume <journal>]"
+            "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]"
         );
         return ExitCode::from(2);
     }
@@ -125,6 +145,14 @@ fn main() -> ExitCode {
                 }
                 println!("resume: {} entries already done", entries.len());
                 done = entries;
+            }
+
+            match exec::input_seed(&graph, &inputs) {
+                Ok(given) => seed.extend(given),
+                Err(e) => {
+                    eprintln!("run failed: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
 
             let run = match exec::run_from_journal(&graph, trace, &seed, seq_base, &last_seq) {

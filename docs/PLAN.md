@@ -20,7 +20,7 @@
 - lexer：标识符、整数、字符串、`->`、`-->`、`-[`、`]->`、`<`、`|`、`>`、`(`、`)`、`{`、`}`、`,`、`:`、`=`、`@`、算术与逻辑符号、`#` 注释。
 - parser：按行分组；组状态（头，当前）；行首 `->` 接续、`-->` 从头分叉、`-[expr]->` 条件分叉；调用 = 名字 + `<in|out>` + `(args)`；`const`。
 - 模型：`Node { name, op, args, out_port }`、`Edge { from, to, guard }`。
-- `def`：签名加体，调用点内联。参数只能由实参供给（不支持从链上进入 def），输出用 `<|name>` 选，不支持递归。
+- `def`：签名加体，调用是节点（体只存一份，运行期按帧跑）。参数由实参给，或从链上按入口端口 `<p|>` 进入；签名在体之前注册，所以体能调用自己（递归）。**一个 def 只有一个出口**：以前允许声明多个并用 `<|name>` 挑，现在拒绝——要多给两样东西就装成一条 record / 一个 struct 从这个出口出去。
 - 验收：`examples/*.score` 解析出的节点数、边数、端口名与预期一致（测试钉住）。
 
 ## Phase 2 validate
@@ -40,13 +40,13 @@
 
 ## Phase 4 CLI
 
-- `score validate <file>`、`score run <file>`（`--trace` 打印每个节点的值）。
+- `score validate <file>`、`score graph <file>`、`score source <file>`、`score run <file>`（`--trace` 打印每个节点的值，`--in name=value` 给入口值，`--journal <path>` 写日志，`--resume <journal>` 接着跑）。
 - 退出码：0 成功，1 解析/校验/执行错误。
 - README 补「运行」一节。
 
 ## Phase 5 之后（不在第一切片）
 
-- 子图的高级形态：递归、从链上进入 def、多输出解构、定义在调用之后。
+- 子图的高级形态：定义在调用之后。
 - 容器 `map` / `fold` / `sort_by`（按 body 算出的键稳定排序）/ `group_by`（同键出 `{key, items}`，组按键首次出现、组内保序，线性找同键——列表是策略规模，不做哈希索引）；环与 seed；记录与和类型；okm 源汇；压实。
 
 ## 算子面（裁决）
@@ -64,8 +64,10 @@
 - 环靠条件终止：回边是一条带条件的臂 `-[n < 3]->`，条件不成立那一轮就不投递；初值来自同一个端口的普通边（没有单独的 seed 节点）。回边不带条件的环被 validate 拒绝。条件永不失败的环是 service run（[92](ideas/92-streams-and-batches.md)），运行期的 100 万次发火上限只是解释器的安全网。
 - resume 分两种到达：消费者已经取走的不再投递（否则会重跑一遍，环会从头开始），生产者比消费者后发火的那种还在路上，投给消费者让它再发一次火——所以**被截断的环从停下的地方接着转**，完整日志则什么也不做。兜底边（`[*]`）也在里面：它在兄弟条件都不成立时才投递，续跑时按同一判据重估（先判完一个生产者出去的所有边，再决定哪条算到了）。判定用的是日志里每个节点的最大 `seq` 加守卫求值（`run_from_journal(g, trace, seed, seq_base, done)`；`run_from` 是不带日志的旧入口，仍把 seed 全部沿边摊开）。日志**只记根帧**：def 调用的体里发多少次火都只合成一条 `op: call`，否则日志里会出现程序里不存在的节点、续跑直接被拒。
 - 调用是节点：`m = double(x: n)` 造一个 `op = double` 的节点，def 体只存一份（`Graph.defs`），运行期按帧跑。签名在体之前注册，所以体里可以调用自己——递归的**机制**有了（帧各有 values/stamps/环进度，栈在堆上，超 1000 帧报「这次运行没有收敛」）。
-- 导出有两条出口：`score graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`score source` 是源码（33 个 example 解析回来指纹相同，测试钉住；`const` 也作为声明原样保留）。`const` 不进指纹是有意的：值改了，它被替换进字面量，图本身就变了。
+- 导出有两条出口：`score graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`score source` 是源码（34 个 example 解析回来指纹相同，测试钉住；`const` 也作为声明原样保留）。`const` 不进指纹是有意的：值改了，它被替换进字面量，图本身就变了。
 - 递归能停了：任何节点可以带 `when: <Bool>`（节点自己的一根入参，不是端口），条件不成立就整轮不发火——挂在 `when: n > 1` 后面的调用在 n 到 1 之后不再展开。`select` 仍是选值（两条臂都算完），两者不是一回事。汇合点就是「一个参数的一条入边」：两路接进同一个端口，哪条臂发火它就用哪个值（[89](ideas/89-edges.md) 的 OR 汇合）。`examples/recursion.score` 是阶乘，`fact(5) = 120`。`when` 的类型在读程序时就查：`lit` 自带类型，所以 `when: a`（a 是 Int）被 validate 拒绝；只有 `get` 这类动态来源才落到运行期。
+- 入口是声明：`input name: Type` 造一个没有入边的源节点，一个程序只能有一个（第二个声明在解析时报"already declares an input"）；值由 run 给（`exec::run_with` / `run --in name=value`），不给就拒绝（"is this program's input; this run gives it no value"），类型不合也拒（"is Int here, and this run gives it Text"）。它是 `ops` 表里的一行（`ins` 为空），但 `apply` 到它那里是错误——它不是一步，值只能来自 run。`score source` 把它作为声明原样导出，指纹不变；**日志不记入口**（它不是一次发火），所以续跑要再给一次。
+- 一个出口：`parse_def_header` 拒绝多出口（"declares several exits (a, b)"）和零出口（"declares no exit"）。调用点因此不需要挑端口，`<|name>` 只剩「把出口名写出来」的作用。
 - 多参数 def 从链上进入时要显式写入口端口 `<p|>`。
 - 两个节点改了就绪规则：`zip`（两边都有没用过的值才发火，配成对）与 `collect`（攒够 `n` 个才发一次，发出按到达顺序的 list，多出来的留给下一批）。`collect` 没有额外的缓冲字段——它数的是「本槽那个还没被用掉的值 + 该槽 backlog 里的队列」，发火时把用掉的从队列里删掉。排队有上限：一个槽 1024 个等待值（`collect` 按自己的 `n` 抬到更高），超了就报 `the producer runs ahead of its consumer` 并停止。last-wins 不做——静默丢值会把速率不匹配藏起来。
 - 外层值不靠捕获：def 的参数除元素（`fold` 还有累加器）之外的，由容器调用点按名字给值（`filter(f: over, xs: xs, limit: t)`），body 里仍是普通参数节点——[84](ideas/84-folding-fidelity.md) 的「显式传参」就是这个形状。`map` 的输出类型是 `List<T>`，`T` 取 body 声明的那个输出类型（解析时写进 `node_tys`，表里只能写 `List<Any>`）；`filter` / `take` / `drop` / `reverse` / `sort` / `sort_by` 保持输入的列表类型——它们只剪裁和排序，不改变元素（这条在 `known_ty` 里按「list 进、同型 list 出」处理）。`fold` 的结果是 body 为累加器声明的输出类型（同样在解析时写 `node_tys`）；`at` 给回列表装的东西（`known_ty` 里读 `xs` 的元素类型）；`push` 的结果是「原来的元素类型 | 被推的那个值的类型」——往 `List<Int>` 上推文本得到 `List<Int | Text>`，放宽在接收端可见；从空表长出来的仍是 `List<Any>`。`to_text` / `to_int` 这类转换算子照旧按声明给类型。
@@ -76,7 +78,7 @@
 - 动态侧还缺：没有 null、没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。
 - 被 match 的值不必来自构造器：参数声明成和类型就够（`def area_of(s: Shape)` 能对 `s` 做 match，否则 visitor 写不出来）——validate 在构造器查不到时读 `known_ty`，得到 `Ty::Named(和名)` 且该名字确有枚举就用它。臂可以点任何声明在它之前的 def；体在解析期还没继承外层 `defs`，所以 `parse_lines` 多带一个 `outer`，进来就先塞进本体的 `g.defs`。
 - 类型声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行：`enum` 按 token 流读（`brace_body` 找配对的 `}`，变体=Ident 加可选花括号组），`struct` 一行内闭合就按该行逗号切、否则一行一字段。两种写法指纹相同，测试钉住。
-- 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；被 match 的值必须来自构造器（直接或经 def 内联），validate 由它得知该和类型有哪些臂。
+- 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；臂可以是带 `[*]` 的默认臂。
 - 和类型的默认臂是 `[*]: g`：它兜住没点到的变体，所以加一个变体不会打破已有的 match。默认臂**不带参数**——各变体字段不同，它看不到载荷；需要载荷的臂就是真正的臂。`match` 仍不接受类型为 `Any` 的值。
 - `match` 的臂必须产出同一类型，该类型记在节点上（`Graph.node_tys`），出边按它检查，`score graph` 显示成 `.out: Text`。
 - 属性只有 `@doc` / `@tag` 两个；消费方是渲染与导出（进清单与源码），不进指纹、不影响运行；自定义装饰器还没有注册机制。

@@ -167,6 +167,43 @@ fn parse_lines(
                     .ok_or_else(|| format!("`const {name}` needs a literal"))?;
                 consts.insert(name, value);
             }
+            // `input total: Int` declares this program's entry: one value, of a
+            // declared type, that the run supplies ([92](../ideas/92-streams-and-batches.md)).
+            // The node exists so edges can leave it, but nothing makes it: its
+            // value is what the run was given, so a run without it is refused
+            // rather than run on a guess.
+            Tok::Input => {
+                if params.is_some() {
+                    return Err("a def body cannot declare an `input`".to_string());
+                }
+                if g.nodes.iter().any(|n| n.op == "input") {
+                    return Err(
+                        "this program already declares an input; a program has one entry"
+                            .to_string(),
+                    );
+                }
+                let name = match line.get(1) {
+                    Some(Tok::Ident(n)) => n.clone(),
+                    _ => return Err("`input` needs a name".to_string()),
+                };
+                if !matches!(line.get(2), Some(Tok::Colon)) {
+                    return Err(format!("`input {name}` needs `: Type`"));
+                }
+                let (ty, next) = parse_ty(line, 3)?;
+                if next != line.len() {
+                    return Err(format!(
+                        "`input {name}`: unexpected {other:?}",
+                        other = line[next]
+                    ));
+                }
+                g.node_tys.insert(name.clone(), ty);
+                g.nodes.push(Node {
+                    name,
+                    op: "input".to_string(),
+                    args: BTreeMap::new(),
+                    out_port: "out".to_string(),
+                });
+            }
             Tok::Def => {
                 if params.is_some() {
                     return Err("a `def` cannot be nested".to_string());
@@ -1263,6 +1300,26 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                     "`def {name}`: expected an output name, got {other:?}"
                 ));
             }
+        }
+    }
+    // One exit. A def that needs to publish several things builds one value —
+    // a record or a struct — and leaves through that, so a call site always
+    // reads one port and the caller cannot pick a different view of the same
+    // call. Branches inside the body fork from the entry, and they all come
+    // back together before the exit; that is what makes a def a unit.
+    match outs.len() {
+        0 => {
+            return Err(format!(
+                "`def {name}` declares no exit; a def leaves through one"
+            ));
+        }
+        1 => {}
+        _ => {
+            let names: Vec<&str> = outs.iter().map(|(o, _)| o.as_str()).collect();
+            return Err(format!(
+                "`def {name}` declares several exits ({}); a def has one — build a record or a struct and leave through that",
+                names.join(", ")
+            ));
         }
     }
     Ok((name, params, outs))

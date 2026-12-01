@@ -861,6 +861,112 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_def_has_one_exit() {
+    // Several exits would make a call site pick which view of the same call it
+    // wants; a def leaves through one, and a body that must publish two things
+    // builds one value to leave through.
+    let e = parser::parse(
+        "def f(t: Text) -> (head: Text, tail: Text) {\n  head = trim(text: t)\n  tail = upper(text: t)\n}\n",
+    )
+    .expect_err("two exits");
+    assert!(e.contains("declares several exits (head, tail)"), "{e}");
+
+    let e = parser::parse("def f() -> () {\n  none = lit(value: 0)\n}\n").expect_err("no exit");
+    assert!(e.contains("declares no exit"), "{e}");
+}
+
+#[test]
+fn a_run_is_given_its_entry_and_nothing_else_will_do() {
+    // A program declares one entry, of a declared type; a run that does not
+    // supply it is refused rather than run on a guess.
+    let g = build(include_str!("../../../examples/entry.score"));
+    let e = exec::run(&g, false).expect_err("must be refused");
+    assert!(e.contains("`budget` is this program's input"), "{e}");
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert("budget".to_string(), Value::Int(2));
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("over".to_string(), "out".to_string())),
+        Some(&Value::Bool(true))
+    );
+
+    // The declared type is checked: a Text is not a budget.
+    let mut wrong = BTreeMap::new();
+    wrong.insert("budget".to_string(), Value::Text("2".to_string()));
+    let e = exec::run_with(&g, false, &wrong).expect_err("must be refused");
+    assert!(e.contains("is Int here, and this run gives it Text"), "{e}");
+
+    // One entry: a second declaration is refused, and so is a name that is
+    // not the program's entry.
+    let e =
+        parser::parse("input a: Int\ninput b: Int\nprint(value: a)\n").expect_err("two entries");
+    assert!(e.contains("already declares an input"), "{e}");
+    let mut stray = BTreeMap::new();
+    stray.insert("budget".to_string(), Value::Int(1));
+    stray.insert("other".to_string(), Value::Int(1));
+    let e = exec::run_with(&g, false, &stray).expect_err("no such input");
+    assert!(e.contains("has no input `other`"), "{e}");
+
+    // It is not a step, so a body cannot declare one, and the value is never
+    // an argument: `input` reached as an operator is a mistake.
+    let e = parser::parse(
+        "input n: Int\ndef f(x: Int) -> (out: Int) {\n  input m: Int\n  out = x\n}\n",
+    )
+    .expect_err("a body has no entry of its own");
+    assert!(e.contains("cannot declare an `input`"), "{e}");
+}
+
+#[test]
+fn a_roll_that_already_happened_is_not_rolled_again() {
+    // `rand` is an effect, so two fresh runs may differ — but the journal
+    // records the value that came out, and a resumed run replays it. Without
+    // that, a resume would not continue the run a crash interrupted: it would
+    // be a different run wearing its journal.
+    let g = build("r = rand(sides: 1000000)\np = print(value: r)\n");
+    let full = exec::run(&g, false).expect("run");
+    let rolled = full
+        .values
+        .get(&("r".to_string(), "out".to_string()))
+        .cloned();
+    assert!(
+        matches!(rolled, Some(Value::Int(n)) if (1..=1_000_000).contains(&n)),
+        "{rolled:?}"
+    );
+
+    let text = score_core::journal::write(g.fingerprint(), &full.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let cut = back
+        .entries
+        .iter()
+        .find(|e| e.node == "r")
+        .expect("the roll is in the journal")
+        .seq;
+
+    let mut seed = BTreeMap::new();
+    let mut done: BTreeMap<String, usize> = BTreeMap::new();
+    for e in back.entries.iter().filter(|e| e.seq <= cut) {
+        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
+        let seen = done.entry(e.node.clone()).or_insert(0);
+        *seen = (*seen).max(e.seq);
+    }
+
+    let again = exec::run_from_journal(&g, false, &seed, cut, &done).expect("resume");
+    assert!(
+        !again.entries.iter().any(|e| e.node == "r"),
+        "the roll is read back, not rolled again"
+    );
+    assert!(
+        again.entries.iter().any(|e| e.node == "p"),
+        "the recorded roll still reaches the node that wanted it"
+    );
+    assert_eq!(
+        again.values.get(&("r".to_string(), "out".to_string())),
+        rolled.as_ref()
+    );
+}
+
+#[test]
 fn a_journal_cut_mid_ring_is_finished_by_the_resume() {
     let g = build(include_str!("../../../examples/ring.score"));
     let full = exec::run(&g, false).expect("run");

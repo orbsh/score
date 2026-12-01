@@ -131,6 +131,15 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                     outs: vec![("out", Ty::Int)],
                 },
             ),
+            // Not a step: the value comes from the run, not from an argument
+            // list. Its type is the declaration's, which lives on the node.
+            (
+                "input",
+                Sig {
+                    ins: vec![],
+                    outs: vec![("out", Ty::Any)],
+                },
+            ),
             (
                 "print",
                 Sig {
@@ -601,6 +610,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 )),
             }
         }
+        "input" => Err("`input` is not a step: its value is what the run was given".to_string()),
         "rand" => {
             let v = get("sides")?;
             let sides = match v {

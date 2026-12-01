@@ -1,0 +1,10 @@
+# 一次 run 的入口：调用方给一个值，程序据此判断。
+# 声明在那里，run 就得给——不给是拒绝，不是拿默认值猜。
+input budget: Int
+
+cost = range(n: 3)
+total = sum(xs: cost)
+over = gt(a: total, b: budget)
+
+print(value: total)
+print(value: over)

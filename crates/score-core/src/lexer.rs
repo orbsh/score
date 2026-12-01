@@ -35,6 +35,7 @@ pub enum Tok {
     At,
     Const,
     Def,
+    Input,
 }
 
 pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
@@ -123,6 +124,7 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 let tok = match text {
                     "const" => Tok::Const,
                     "def" => Tok::Def,
+                    "input" => Tok::Input,
                     other => Tok::Ident(other.to_string()),
                 };
                 out.push((line, tok));

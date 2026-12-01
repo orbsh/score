@@ -23,13 +23,14 @@
 ```
 cargo run -p score-cli -- validate examples/sum.score
 cargo run -p score-cli -- run examples/sum.score --trace
+cargo run -p score-cli -- run examples/entry.score --in budget=3   # 程序的入口
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不保证能再解析
 cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是同一张图
 ```
 
-日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
+日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹。`--resume` 从这样一份文件恢复到一半的运行：记下来的值放回各自的槽，**只有还在路上的到达**才沿边摊回去——消费者已经取走的值不会再投递一次，也不会为它重跑任何节点；剩下的没跑完的部分接着跑。指纹不同的日志直接拒绝，所以改过的程序不会被拿旧值续跑。已经发生过的效果是**读回来**而不是再做一遍：`rand` 把摇出的数记进日志，续跑接着用那个数，不再摇第二个——续跑是接着崩溃打断的那次跑，不是换一次跑却共用它的日志；新起一次当然可以摇出别的。只有根帧进日志：一次 def 调用是**一条 `call` 行**，不管它的体里发过多少次火。
 
 环的进度就在它自己的值里：回边带回来的就是状态，日志不需要为它单列一行。日志在中间断掉时，会有一个节点手里攥着它还没取走的到达——它的生产者比它后发火——这个节点要再发一次，所以环从停下的地方接着转，既不从头开始，也不僵在那里；哪条边上有在路上的到达，是从日志里读出来的，不是猜的：条件边只有在那一刻条件成立时才算带着它，`[*]` 边只有在兄弟条件都不成立时才算——这是一件事的两面，所以一个生产者出去的边要先一起判完，才能说其中哪条到了。完整的日志没有在路上的到达，续跑就什么也不做。
 
@@ -37,7 +38,7 @@ cargo run -p score-cli -- source examples/sum.score   # 源码：解析回来是
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为共享体上调用节点的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
 
 整数是 64 位，算术是带检查的：`add`、`sub`、`mul`、`div`、`mod`、`sum`、`abs` 溢出时停止运行并报 `` `mul` overflows: 9223372036854775807 * 2 ``，不回绕。回绕会把一个悄悄错了的数交给策略；而不带检查的 `+` 在 debug 构建里 panic、在 release 里回绕——同一个程序两种行为。
 
@@ -63,7 +64,7 @@ struct 是静态侧：声明的形状，字段带类型，名义的（`Person` �
 
 `map` 产出的是 `List<T>`，`T` 就是 body 声明的输出类型——body 承诺 `Int` 就是 `List<Int>`，喂进 `List<Text>` 的端口在读程序时就被拒；`filter`、`take`、`drop`、`reverse`、`sort`、`sort_by` 保持接到的那个列表的元素类型，因为它们只剪裁和排序、不改变元素。`map` 与 `fold` 拿一个 def 当体：def 的图被克隆一次当模板，运行时播种它的 param 节点，然后每个元素跑一遍（`fold` 把累加器串进同一份体，它的结果就是 body 为累加器声明的那个类型——把 `Int` 累起来的 `fold` 是 `Int`，不是 `Any`）。`at` 同理给回列表装的东西：对 `List<Int>` 用 `at` 得到 `Int`。`filter`、`any`、`all` 用同一份模板，读它吐出的 Bool；`sort_by` 读的是键，按这些键排序，稳定性和 `sort` 一样（键全是 Int 或全是 Text——一份表不能被两种方式排序）；`group_by` 读同一个键，每个键给一条记录 `{key, items}`，组按键首次出现的顺序、组内元素保持原序。元素（以及 `fold` 的累加器）之外的参数由调用点按名字绑定——`filter(f: over, xs: xs, limit: t)`——body 把它们当普通参数读，没有背地里捕获的东西。
 
-def 要么带实参调用（`m = double(x: n)`），要么从链上进（`n -> double -> print`）：单参 def 默认吃链上的值，更宽的用 `<param|>` 指明入口端口。同一个形参既给实参又接链上的值是错误。
+def 要么带实参调用（`m = double(x: n)`），要么从链上进（`n -> double -> print`）：单参 def 默认吃链上的值，更宽的用 `<param|>` 指明入口端口。同一个形参既给实参又接链上的值是错误。出口只有一个：要交回两样东西的 def 把两样装成一个值——record 或 struct——所以调用点永远只读一个端口，也不能对同一次调用挑不同的看法。
 
 一次调用是一个节点，算子是 def 的名字；def 的体在图里只存一份（`Graph.defs`），每次调用都跑一遍。这才让递归成为可能：体可以点自己的 def，因为签名在读体之前就注册了。运行时给每个正在跑的体一帧——自己的值、戳与环进度——所以同一个 def 的两次调用从不共享状态，栈是堆上的向量，不是 Rust 调用栈。深过 1000 帧就报「这次运行没有收敛」。
 

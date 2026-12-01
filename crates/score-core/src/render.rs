@@ -235,7 +235,24 @@ pub fn source(g: &Graph) -> String {
         out.push('\n');
     }
 
+    // The entry is a declaration, not a step: it is written where the types
+    // are, and the run's value is the only thing that ever fills it.
+    for n in g.nodes.iter().filter(|n| n.op == "input") {
+        let ty = g
+            .node_tys
+            .get(&n.name)
+            .map(|t| t.name().to_string())
+            .unwrap_or_else(|| "Any".to_string());
+        let _ = writeln!(out, "input {}: {ty}", n.name);
+    }
+    if g.nodes.iter().any(|n| n.op == "input") {
+        out.push('\n');
+    }
+
     for n in &g.nodes {
+        if n.op == "input" {
+            continue;
+        }
         decl_attrs(&mut out, g.node_attrs.get(&n.name));
         let _ = writeln!(out, "{}", source_node(n));
     }
