@@ -120,7 +120,10 @@ fn main() -> ExitCode {
         }
         "run" => {
             let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
-            let mut last_seq: BTreeMap<String, usize> = BTreeMap::new();
+            // The entries the journal already holds: a resume replays their
+            // deliveries, so they are kept in order rather than flattened into
+            // values on slots.
+            let mut back: Option<Vec<exec::Entry>> = None;
             let mut done: Vec<exec::Entry> = Vec::new();
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
@@ -167,9 +170,6 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         }
                     }
-                    seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
-                    let seen = last_seq.entry(e.node.clone()).or_insert(0);
-                    *seen = (*seen).max(e.seq);
                     seq_base = seq_base.max(e.seq);
                 }
                 match exec::merge_inputs(&back_inputs, &inputs) {
@@ -180,7 +180,8 @@ fn main() -> ExitCode {
                     }
                 }
                 println!("resume: {} entries already done", entries.len());
-                done = entries;
+                done = entries.clone();
+                back = Some(entries);
             }
 
             match exec::input_seed(&graph, &inputs) {
@@ -191,7 +192,11 @@ fn main() -> ExitCode {
                 }
             }
 
-            let run = match exec::run_from_journal(&graph, trace, &seed, seq_base, &last_seq) {
+            let run = match &back {
+                Some(entries) => exec::resume(&graph, trace, entries, &seed, seq_base),
+                None => exec::run_from(&graph, trace, &seed, seq_base),
+            };
+            let run = match run {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("run failed: {e}");

@@ -177,10 +177,6 @@ struct Frame<'a> {
     consumed: BTreeMap<(String, String), u64>,
     fired: BTreeMap<String, Vec<u64>>,
     seeded: BTreeSet<String>,
-    /// Seeded nodes that still have an unconsumed arrival: some producer fired
-    /// after they did, so the journal stopped before they could take it. These
-    /// fire again; the rest of the seeded nodes are the state as it stands.
-    again: BTreeSet<String>,
     /// A call this frame fired and is waiting on: its node name and the marks
     /// it fired with. The call is neither done nor re-fireable until then.
     pending: Option<(String, Vec<u64>)>,
@@ -194,12 +190,7 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn new(
-        g: &'a Graph,
-        seed: &BTreeMap<(String, String), Value>,
-        caller: Caller,
-        again: BTreeSet<String>,
-    ) -> Self {
+    fn new(g: &'a Graph, seed: &BTreeMap<(String, String), Value>, caller: Caller) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
@@ -207,7 +198,7 @@ impl<'a> Frame<'a> {
             stamps.insert((node.clone(), port.clone()), 1);
             seeded.insert(node.clone());
         }
-        Frame {
+        let mut f = Frame {
             g,
             values,
             stamps,
@@ -215,13 +206,16 @@ impl<'a> Frame<'a> {
             consumed: BTreeMap::new(),
             fired: BTreeMap::new(),
             seeded,
-            again,
             pending: None,
             cursor: 0,
             fired_in_pass: false,
             caller,
             order: Vec::new(),
-        }
+        };
+        // A seeded node is not a node to run: it is state. It runs again only
+        // if something lands on it, which the marks will then show.
+        settle_seeded(g, &mut f);
+        f
     }
 }
 
@@ -269,9 +263,6 @@ fn next_action<'a>(
     from: usize,
 ) -> Result<Option<(usize, Action<'a>)>, String> {
     for (i, node) in f.g.nodes.iter().enumerate().skip(from) {
-        if f.seeded.contains(&node.name) && !f.again.contains(&node.name) {
-            continue;
-        }
         if let Some((pending, _)) = &f.pending
             && *pending == node.name
         {
@@ -498,27 +489,13 @@ fn eval_node(
     ops::apply(&node.op, &borrowed)
 }
 
-/// Resume: values already in the journal seed the run, and their edges are
-/// re-delivered so downstream nodes see the same inputs they would have seen.
+/// Start a run from values already in hand: each one goes onto its slot and
+/// along its edges, so downstream nodes see the inputs they would have seen.
 pub fn run_from(
     g: &Graph,
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
-) -> Result<Run, String> {
-    run_from_journal(g, trace, seed, seq_base, &BTreeMap::new())
-}
-
-/// Resuming with the journal's record of who fired last. A seeded node whose
-/// producer fired *after* it did is holding an arrival it never took — the
-/// journal stopped between the two — so it runs again instead of being treated
-/// as finished state. Without that, a ring cut in the middle would never turn.
-pub fn run_from_journal(
-    g: &Graph,
-    trace: bool,
-    seed: &BTreeMap<(String, String), Value>,
-    seq_base: usize,
-    done: &BTreeMap<String, usize>,
 ) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
@@ -531,88 +508,193 @@ pub fn run_from_journal(
             ));
         }
     }
+    let mut f = Frame::new(g, seed, None);
+    for (slot, v) in seed {
+        deliver(
+            g,
+            slot,
+            v,
+            &mut f.values,
+            &mut f.stamps,
+            &mut f.backlog,
+            &f.consumed,
+        )?;
+    }
+    drive(g, trace, vec![f], seq_base, Vec::new())
+}
 
-    // A node left holding an arrival it never took fires again; every other
-    // seeded node is the state as it stands. An arrival is waiting when the
-    // producer fired (so the value is in the seed), its guard let the value
-    // through, and the consumer has not fired since.
-    let mut again: BTreeSet<String> = BTreeSet::new();
-    let mut waiting: Vec<usize> = Vec::new();
-    // A fallback delivers only when none of its siblings held, so the whole set
-    // of edges out of a producer has to be judged before any one of them can
-    // be called arrived.
-    let mut arrived: Vec<bool> = vec![false; g.edges.len()];
-    let mut took: BTreeSet<&str> = BTreeSet::new();
-    for (i, e) in g.edges.iter().enumerate() {
-        if !done.contains_key(&e.from.0) {
+/// Resume from a journal: its entries are replayed in order — each value goes
+/// back on its slot and along the edges it went along the first time — so a slot
+/// still holding arrivals its node had not taken keeps holding them. Nothing is
+/// evaluated; every value comes from the file. Putting the values back without
+/// their deliveries is what lost a `collect`'s queue: the batch it had already
+/// taken was state, and the arrivals waiting behind it were not.
+///
+/// `inputs` is what the run was given at its entry (`--in`, and the header's
+/// copy of it). Those are not firings, so the journal does not carry them; they
+/// go in first, which is where they went the first time.
+pub fn resume(
+    g: &Graph,
+    trace: bool,
+    entries: &[Entry],
+    inputs: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+) -> Result<Run, String> {
+    let mut f = Frame::new(g, &BTreeMap::new(), None);
+    for (slot, v) in inputs {
+        if f.values.contains_key(slot) {
             continue;
         }
-        arrived[i] = match &e.guard {
-            Guard::Always => true,
-            Guard::Fallback => false,
-            Guard::When(expr) => match seed.get(&e.from) {
-                Some(_) => truthy(&eval(expr, &e.from.0, seed)?)?,
-                None => false,
-            },
+        f.values.insert(slot.clone(), v.clone());
+        *f.stamps.entry(slot.clone()).or_insert(0) += 1;
+        f.seeded.insert(slot.0.clone());
+        deliver(
+            g,
+            slot,
+            v,
+            &mut f.values,
+            &mut f.stamps,
+            &mut f.backlog,
+            &f.consumed,
+        )?;
+    }
+    settle_seeded(g, &mut f);
+    for e in entries {
+        replay(g, &mut f, e)?;
+    }
+    drive(g, trace, vec![f], seq_base, Vec::new())
+}
+
+/// One recorded firing, put back where it was: the value lands on the node's
+/// slot, its inputs are marked used, a `collect`'s batch comes off the queue,
+/// and the value is handed to whatever its edges let through — in the same
+/// order, with the same guards, as when it fired.
+fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
+    let node = g.node(&e.node).ok_or_else(|| {
+        format!(
+            "the journal has `{}`, which is not a node of this graph",
+            e.node
+        )
+    })?;
+    if node.out_port != e.port && !matches!(e.value, Value::Variant { .. }) {
+        return Err(format!(
+            "the journal has `{}.{}`, but this graph has `{}.{}`",
+            e.node, e.port, e.node, node.out_port
+        ));
+    }
+    let node = node.clone();
+    let ports = ports_of(g, &node);
+    // `collect` eats `n` arrivals per firing: the `n` it declares, less the one
+    // that was already sitting on the slot.
+    let mut drain: Option<((String, String), usize)> = None;
+    if node.op == "collect" {
+        let n = match node.args.get("n") {
+            Some(Arg::Lit(Value::Int(n))) if *n > 0 => *n as usize,
+            _ => {
+                return Err(format!("`{}`: `collect` needs a positive `n`", node.name));
+            }
         };
-        if arrived[i] && matches!(e.guard, Guard::When(_)) {
-            took.insert(e.from.0.as_str());
+        let islot = (node.name.clone(), "x".to_string());
+        let unused = f.consumed.get(&islot).copied().unwrap_or(0)
+            != f.stamps.get(&islot).copied().unwrap_or(0);
+        drain = Some((islot, n - usize::from(unused)));
+    }
+    // What the node fired with: the same marks the kernel computes for it. A
+    // value that lands afterwards makes them differ, which is what lets a
+    // resumed run carry on — including a consumer that reads by name rather
+    // than over an edge.
+    let marks = marks_of(g, f, &node, &ports);
+    let slot = (e.node.clone(), e.port.clone());
+    f.values.insert(slot.clone(), e.value.clone());
+    *f.stamps.entry(slot.clone()).or_insert(0) += 1;
+    f.seeded.insert(e.node.clone());
+    f.fired.insert(e.node.clone(), marks);
+    mark_consumed(&e.node, &ports, &f.stamps, &mut f.consumed);
+    if let Some((islot, k)) = &drain
+        && let Some(q) = f.backlog.get_mut(islot)
+    {
+        for _ in 0..*k {
+            q.pop_front();
         }
     }
-    for (i, e) in g.edges.iter().enumerate() {
-        if matches!(e.guard, Guard::Fallback) && done.contains_key(&e.from.0) {
-            arrived[i] = !took.contains(e.from.0.as_str());
+    deliver(
+        g,
+        &slot,
+        &e.value,
+        &mut f.values,
+        &mut f.stamps,
+        &mut f.backlog,
+        &f.consumed,
+    )?;
+    promote(&e.node, &mut f.values, &mut f.stamps, &mut f.backlog);
+    Ok(())
+}
+
+/// The input ports a node awaits: an operator's declared ones, a def's
+/// parameters, or whatever its arguments and edges name.
+fn ports_of(g: &Graph, node: &Node) -> Vec<String> {
+    let mut ports: Vec<String> =
+        ins_of(g, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
+    for k in node.args.keys() {
+        if !ports.contains(k) {
+            ports.push(k.clone());
         }
     }
-    for (i, e) in g.edges.iter().enumerate() {
-        if !arrived[i] {
-            continue;
-        }
-        let pseq = done[&e.from.0];
-        let consumed = done.get(&e.to.0).is_some_and(|cseq| *cseq > pseq);
-        if !consumed {
-            again.insert(e.to.0.clone());
-            waiting.push(i);
-        }
-    }
-    let mut stack: Vec<Frame> = vec![Frame::new(g, seed, None, again.clone())];
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut seq = seq_base;
-    if done.is_empty() {
-        // No journal: every seeded value is laid back on its edges, which is
-        // all a caller that only wants to say "start from these values" needs.
-        for (slot, v) in seed {
-            let f = stack.last_mut().unwrap();
-            deliver(
-                f.g,
-                slot,
-                v,
-                &mut f.values,
-                &mut f.stamps,
-                &mut f.backlog,
-                &f.consumed,
-            )?;
-        }
-    } else {
-        // With a journal, only the arrivals still in flight go back on their
-        // slots: re-delivering one a consumer had already taken would run it a
-        // second time, and a ring cut in the middle would start over.
-        let f = stack.last_mut().unwrap();
-        for i in &waiting {
-            let e = &g.edges[*i];
-            let Some(v) = seed.get(&e.from).cloned() else {
-                continue;
-            };
-            let slot = e.to.clone();
-            if f.values.contains_key(&slot) {
-                f.backlog.entry(slot).or_default().push_back(v);
-            } else {
-                f.values.insert(slot.clone(), v);
-                *f.stamps.entry(slot).or_insert(0) += 1;
+    ports
+}
+
+/// The marks a node fires with: one stamp per port, read the way the kernel
+/// reads them — from the node the argument names, or from the slot on the node
+/// itself. A seeded node records the marks it had when it was seeded, so a
+/// value arriving afterwards makes it fire again while an unchanged one does
+/// not.
+fn marks_of(g: &Graph, f: &Frame, node: &Node, ports: &[String]) -> Vec<u64> {
+    let mut marks: Vec<u64> = Vec::with_capacity(ports.len());
+    for port in ports {
+        match node.args.get(port) {
+            Some(Arg::Ref(r)) => marks.push(
+                g.node(r)
+                    .and_then(|rn| f.stamps.get(&(r.clone(), rn.out_port.clone())).copied())
+                    .unwrap_or(0),
+            ),
+            Some(Arg::Lit(_)) | Some(Arg::Sub(_)) => marks.push(0),
+            // An optional port with nothing on it is not waited for, so it is
+            // not one of the marks the kernel compares.
+            None => {
+                let slot = (node.name.clone(), port.clone());
+                if !f.values.contains_key(&slot) && ops::optional(&node.op).contains(&port.as_str())
+                {
+                    continue;
+                }
+                marks.push(f.stamps.get(&slot).copied().unwrap_or(0));
             }
         }
     }
+    marks
+}
 
+/// Record what each seeded node had on its ports, so that only a later arrival
+/// makes it run.
+fn settle_seeded(g: &Graph, f: &mut Frame) {
+    for node in &g.nodes {
+        if !f.seeded.contains(&node.name) {
+            continue;
+        }
+        let marks = marks_of(g, f, node, &ports_of(g, node));
+        f.fired.insert(node.name.clone(), marks);
+    }
+}
+
+/// Run until nothing more can fire, handing each def body's outputs back to the
+/// call that is waiting for them.
+fn drive<'a>(
+    g: &'a Graph,
+    trace: bool,
+    mut stack: Vec<Frame<'a>>,
+    seq_base: usize,
+    mut entries: Vec<Entry>,
+) -> Result<Run, String> {
+    let mut seq = seq_base;
     let mut fires = 0usize;
     loop {
         let idx = stack.len() - 1;
@@ -788,7 +870,7 @@ pub fn run_from_journal(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let child = Frame::new(&body.graph, &seed_child, Some(caller), BTreeSet::new());
+                let child = Frame::new(&body.graph, &seed_child, Some(caller));
                 stack.push(child);
             }
         }

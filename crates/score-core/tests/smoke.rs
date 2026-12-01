@@ -481,15 +481,15 @@ fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
     let back = score_core::journal::read(&text).expect("read");
 
     // Cut right after the literal: it fired, and nothing has taken the value.
-    let mut seed = BTreeMap::new();
-    let mut done: BTreeMap<String, usize> = BTreeMap::new();
-    for e in back.entries.iter().filter(|e| e.seq <= 1) {
-        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
-        done.insert(e.node.clone(), e.seq);
-    }
-    assert_eq!(seed.len(), 1, "the literal is all that is on record");
+    let cut: Vec<exec::Entry> = back
+        .entries
+        .iter()
+        .filter(|e| e.seq <= 1)
+        .cloned()
+        .collect();
+    assert_eq!(cut.len(), 1, "the literal is all that is on record");
 
-    let again = exec::run_from_journal(&g, false, &seed, 1, &done).expect("resume");
+    let again = exec::resume(&g, false, &cut, &BTreeMap::new(), 1).expect("resume");
     assert_eq!(
         again.entries.iter().filter(|e| e.node == "print_2").count(),
         1,
@@ -1532,15 +1532,14 @@ fn a_roll_that_already_happened_is_not_rolled_again() {
         .expect("the roll is in the journal")
         .seq;
 
-    let mut seed = BTreeMap::new();
-    let mut done: BTreeMap<String, usize> = BTreeMap::new();
-    for e in back.entries.iter().filter(|e| e.seq <= cut) {
-        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
-        let seen = done.entry(e.node.clone()).or_insert(0);
-        *seen = (*seen).max(e.seq);
-    }
+    let upto: Vec<exec::Entry> = back
+        .entries
+        .iter()
+        .filter(|e| e.seq <= cut)
+        .cloned()
+        .collect();
 
-    let again = exec::run_from_journal(&g, false, &seed, cut, &done).expect("resume");
+    let again = exec::resume(&g, false, &upto, &BTreeMap::new(), cut).expect("resume");
     assert!(
         !again.entries.iter().any(|e| e.node == "r"),
         "the roll is read back, not rolled again"
@@ -1568,15 +1567,14 @@ fn a_journal_cut_mid_ring_is_finished_by_the_resume() {
 
     // Stop the journal in the middle of the ring, as a crash would.
     let cut = 4;
-    let mut seed = BTreeMap::new();
-    let mut done: BTreeMap<String, usize> = BTreeMap::new();
-    for e in back.entries.iter().filter(|e| e.seq <= cut) {
-        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
-        let seen = done.entry(e.node.clone()).or_insert(0);
-        *seen = (*seen).max(e.seq);
-    }
+    let upto: Vec<exec::Entry> = back
+        .entries
+        .iter()
+        .filter(|e| e.seq <= cut)
+        .cloned()
+        .collect();
 
-    let again = exec::run_from_journal(&g, false, &seed, cut, &done).expect("resume");
+    let again = exec::resume(&g, false, &upto, &BTreeMap::new(), cut).expect("resume");
 
     // `acc` has an arrival it never took — the journal stops between the
     // producer and it — so the resume keeps turning the ring where it stopped.
@@ -1594,18 +1592,53 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
     let text = score_core::journal::write(g.fingerprint(), &full.entries);
     let back = score_core::journal::read(&text).expect("read");
 
-    let mut seed = BTreeMap::new();
-    let mut done: BTreeMap<String, usize> = BTreeMap::new();
-    for e in &back.entries {
-        seed.insert((e.node.clone(), e.port.clone()), e.value.clone());
-        let seen = done.entry(e.node.clone()).or_insert(0);
-        *seen = (*seen).max(e.seq);
-    }
-
     // Nothing was left half-delivered, so the state is the state: no node runs.
-    let again =
-        exec::run_from_journal(&g, false, &seed, back.entries.len(), &done).expect("resume");
+    let again = exec::resume(
+        &g,
+        false,
+        &back.entries,
+        &BTreeMap::new(),
+        back.entries.len(),
+    )
+    .expect("resume");
     assert!(again.entries.is_empty(), "{:?}", again.entries);
+}
+
+#[test]
+fn a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet() {
+    // The journal records firings, not the queue. Values are put back by
+    // replaying the deliveries that carried them, so a batch that was still
+    // owed its next two arrivals still gets them — a resume that only put
+    // values on slots lost them and reported success.
+    let g = build(include_str!("../../../examples/batch.score"));
+    let full = exec::run(&g, false).expect("run");
+    let text = score_core::journal::write(g.fingerprint(), &full.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let after_first = full
+        .entries
+        .iter()
+        .find(|e| e.node == "print_6")
+        .expect("the first batch was printed")
+        .seq;
+    let upto: Vec<exec::Entry> = back
+        .entries
+        .iter()
+        .filter(|e| e.seq <= after_first)
+        .cloned()
+        .collect();
+
+    let again = exec::resume(&g, false, &upto, &BTreeMap::new(), after_first).expect("resume");
+    let batches: Vec<Value> = again
+        .entries
+        .iter()
+        .filter(|e| e.node == "batch")
+        .map(|e| e.value.clone())
+        .collect();
+    assert_eq!(
+        batches,
+        vec![Value::List(vec![Value::Int(3), Value::Int(4)])],
+        "the batch that was still owed"
+    );
 }
 
 #[test]
