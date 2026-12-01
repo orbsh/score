@@ -670,10 +670,18 @@ pub fn run_from_journal(
                     // node that is not in the program could never be resumed.
                     if at_root {
                         seq += 1;
+                        // The operator a call node has is the def's name, which
+                        // is what a resume compares against: writing "call"
+                        // here made every program with a def in it unresumable.
+                        let real_op = parent
+                            .g
+                            .node(&call_node)
+                            .map(|n| n.op.clone())
+                            .unwrap_or_else(|| "call".to_string());
                         entries.push(Entry {
                             seq,
                             node: call_node.clone(),
-                            op: "call".to_string(),
+                            op: real_op,
                             port: slot.1.clone(),
                             value: v.clone(),
                         });

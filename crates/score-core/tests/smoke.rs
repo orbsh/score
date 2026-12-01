@@ -861,6 +861,34 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_call_is_journaled_under_its_defs_name() {
+    // The journal wrote "call" where the graph says the def's name, so a resume
+    // compared the two, disagreed, and refused every program with a def in it.
+    let g = build(include_str!("../../../examples/def.score"));
+    let run = exec::run(&g, false).expect("run");
+    let call = run
+        .entries
+        .iter()
+        .find(|e| e.node == "m")
+        .expect("the call fired");
+    assert_eq!(call.op, "double");
+
+    let text = score_core::journal::write(g.fingerprint(), &run.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let seed: BTreeMap<(String, String), Value> = back
+        .entries
+        .iter()
+        .map(|e| ((e.node.clone(), e.port.clone()), e.value.clone()))
+        .collect();
+    let again = exec::run_from(&g, false, &seed, back.entries.len()).expect("resume");
+    assert!(again.entries.is_empty(), "a finished run has nothing left");
+    assert_eq!(
+        again.values.get(&("m".to_string(), "result".to_string())),
+        Some(&Value::Int(42))
+    );
+}
+
+#[test]
 fn a_name_declared_twice_is_refused_not_overwritten() {
     // Every one of these used to keep the second declaration and say nothing,
     // so the file said two things and the machine quietly picked one.
