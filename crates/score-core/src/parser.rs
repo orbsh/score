@@ -115,9 +115,24 @@ fn parse_attrs(toks: &[Tok]) -> Result<(Attrs, usize), String> {
                 "unknown attribute `@{name}`; known attributes are `@doc` and `@tag`"
             ));
         }
+        if out.contains_key(&name) {
+            return Err(format!("`@{name}` is given twice on one element"));
+        }
         out.insert(name, value);
     }
     Ok((out, i))
+}
+
+/// Two attributes of one name on one element: the second used to replace the
+/// first without a word, so a `@doc` written twice kept whichever came last.
+fn merge_attrs(into: &mut Attrs, from: Attrs) -> Result<(), String> {
+    for (name, value) in from {
+        if into.contains_key(&name) {
+            return Err(format!("`@{name}` is given twice on one element"));
+        }
+        into.insert(name, value);
+    }
+    Ok(())
 }
 
 fn parse_lines(
@@ -167,12 +182,12 @@ fn parse_lines(
             let line = &lines[i][off..];
             if line.is_empty() {
                 // Attributes on a line of their own decorate whatever comes next.
-                pending.extend(line_attrs);
+                merge_attrs(&mut pending, line_attrs)?;
                 i += 1;
                 return Ok(());
             }
             let mut attrs = std::mem::take(&mut pending);
-            attrs.extend(line_attrs);
+            merge_attrs(&mut attrs, line_attrs)?;
             let first_node = g.nodes.len();
             let first_edge = g.edges.len();
             match line[0].clone() {
@@ -188,6 +203,11 @@ fn parse_lines(
                         .ok_or_else(|| format!("`const {name}` needs a literal"))?;
                     if consts.contains_key(&name) {
                         return Err(format!("`const {name}` is declared twice"));
+                    }
+                    if g.node(&name).is_some() {
+                        return Err(format!(
+                            "`{name}` is already a step; a const cannot take that name"
+                        ));
                     }
                     consts.insert(name, value);
                 }
@@ -1210,6 +1230,11 @@ fn parse_step(
             "`{name}` is already a def or a type; a step cannot take that name"
         ));
     }
+    if consts.contains_key(&name) {
+        return Err(format!(
+            "`{name}` is already a const; a step cannot take that name"
+        ));
+    }
     g.nodes.push(Node {
         name: name.clone(),
         op,
@@ -1442,6 +1467,9 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                     return Err(format!("`def {name}`: `{p}` needs `: Type`"));
                 }
                 let (ty, next) = parse_ty(toks, i + 2)?;
+                if params.iter().any(|(had, _)| *had == p) {
+                    return Err(format!("`def {name}` declares `{p}` twice"));
+                }
                 params.push((p, ty));
                 i = next;
                 match toks.get(i) {
@@ -1480,6 +1508,11 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                     i += 1;
                     Ty::Any
                 };
+                if params.iter().any(|(p, _)| *p == o) {
+                    return Err(format!(
+                        "`def {name}` uses `{o}` as both a parameter and the exit; the exit is a step of its own"
+                    ));
+                }
                 outs.push((o, ty));
                 match toks.get(i) {
                     Some(Tok::Comma) => i += 1,

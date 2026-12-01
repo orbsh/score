@@ -898,6 +898,24 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
             "def f(a: Int, b: Int) -> (out: Int) {\n  out = add(a: a, b: b)\n}\nn = lit(value: 1)\nr = f(a: n, a: 2, b: n)\n",
             "`a` is given twice",
         ),
+        // The same principle inside a signature: a parameter twice, or a
+        // parameter wearing the exit's name, is two things called one thing.
+        (
+            "def f(x: Int, x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n",
+            "`def f` declares `x` twice",
+        ),
+        (
+            "def f(out: Int) -> (out: Int) {\n  out = add(a: out, b: 1)\n}\n",
+            "`def f` uses `out` as both a parameter and the exit",
+        ),
+        // A const is a name too, and a step used to shadow it in silence.
+        ("const K = 1\nK = lit(value: 2)\n", "`K` is already a const"),
+        ("a = lit(value: 1)\nconst a = 1\n", "`a` is already a step"),
+        // And an attribute written twice on one element kept the last.
+        (
+            "@doc(\"a\")\n@doc(\"b\")\nx = lit(value: 1)\n",
+            "`@doc` is given twice",
+        ),
     ];
     for (src, want) in cases {
         let e = parser::parse(src).expect_err(src);
