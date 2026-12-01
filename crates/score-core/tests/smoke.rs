@@ -861,6 +861,41 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_later_error_is_placed_too() {
+    // Validate: the node that is missing a source, on the line it was written.
+    let g = parser::parse("a = lit(value: 1)\nb = add(a: a)\nprint(value: b)\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must not validate");
+    assert_eq!(e, "line 2: input `b.b` has no source");
+
+    // A branch that has conditions but no fallback is placed at the port's edge.
+    let g = parser::parse("s = lit(value: 1)\ns -[out > 0]-> print\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must not validate");
+    assert!(e.starts_with("line 2: branch on `s.out`"), "{e}");
+
+    // Run: an operator that fails says which node, and where it was written.
+    let g =
+        build("m = lit(value: 9223372036854775807)\nbig = add(a: m, b: 1)\nprint(value: big)\n");
+    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("must overflow");
+    assert_eq!(
+        e,
+        "`big` (line 2): `add` overflows: 9223372036854775807 + 1"
+    );
+
+    // The line is where a node was written, not part of what it is: a program
+    // moved down the file is the same graph, so a journal still resumes it.
+    let tight =
+        parser::parse("m = lit(value: 1)\nn = add(a: m, b: 1)\nprint(value: n)\n").expect("parse");
+    let loose =
+        parser::parse("\n\n# moved\nm = lit(value: 1)\n\nn = add(a: m, b: 1)\n\nprint(value: n)\n")
+            .expect("parse");
+    assert_eq!(tight.fingerprint(), loose.fingerprint());
+    assert_ne!(
+        tight.node("n").map(|n| n.line),
+        loose.node("n").map(|n| n.line)
+    );
+}
+
+#[test]
 fn an_error_names_the_line_it_came_from() {
     let e =
         parser::parse("# a comment\na = lit(value: 1)\nc = oops(broken here\nd = lit(value: 3)\n")

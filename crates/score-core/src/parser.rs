@@ -142,6 +142,7 @@ fn parse_lines(
                 op: "param".to_string(),
                 args: BTreeMap::new(),
                 out_port: name.clone(),
+                line: 0,
             });
             // A parameter's type is the def's declaration. Without it the body
             // would read `Any`, and every check on a parameter — including
@@ -173,6 +174,7 @@ fn parse_lines(
             let mut attrs = std::mem::take(&mut pending);
             attrs.extend(line_attrs);
             let first_node = g.nodes.len();
+            let first_edge = g.edges.len();
             match line[0].clone() {
                 Tok::Const => {
                     let name = match line.get(1) {
@@ -221,6 +223,7 @@ fn parse_lines(
                         op: "input".to_string(),
                         args: BTreeMap::new(),
                         out_port: "out".to_string(),
+                        line: 0,
                     });
                 }
                 Tok::Def => {
@@ -271,6 +274,13 @@ fn parse_lines(
                         })
                         .collect::<Result<Vec<_>, String>>()?;
                     let mut graph = body;
+                    // A parameter is written in the header, not the body, so a
+                    // complaint about one points at the `def` line.
+                    for n in &mut graph.nodes {
+                        if n.line == 0 {
+                            n.line = here;
+                        }
+                    }
                     // A body resolves calls by name at run time, so it carries the
                     // signatures and bodies visible where it was written.
                     graph.sigs = g.sigs.clone();
@@ -470,6 +480,19 @@ fn parse_lines(
                 let target = g.nodes[first_node].name.clone();
                 g.node_attrs.insert(target, attrs);
             }
+            // Whatever this line built was written here, so an error about it
+            // can point at the line rather than at a name the reader has to
+            // grep for.
+            for n in &mut g.nodes[first_node..] {
+                if n.line == 0 {
+                    n.line = here;
+                }
+            }
+            for e in &mut g.edges[first_edge..] {
+                if e.line == 0 {
+                    e.line = here;
+                }
+            }
             i += 1;
             Ok(())
         })();
@@ -610,6 +633,7 @@ fn run_steps(
                 from: src.clone(),
                 to: (step.name.clone(), in_port),
                 guard,
+                line: 0,
             });
         }
         src = (step.name.clone(), step.out_port.clone());
@@ -824,6 +848,7 @@ fn parse_step(
                 from: slot,
                 to: (name.clone(), port),
                 guard: Guard::Always,
+                line: 0,
             });
         }
         g.nodes.push(Node {
@@ -831,6 +856,7 @@ fn parse_step(
             op: op.clone(),
             args,
             out_port: out_port.clone(),
+            line: 0,
         });
         return Ok((
             Step {
@@ -886,6 +912,7 @@ fn parse_step(
             op: op.clone(),
             args,
             out_port: op.clone(),
+            line: 0,
         });
         return Ok((
             Step {
@@ -905,6 +932,7 @@ fn parse_step(
             op: op.clone(),
             args,
             out_port: "out".to_string(),
+            line: 0,
         });
         return Ok((
             Step {
@@ -977,6 +1005,7 @@ fn parse_step(
             op: op.clone(),
             args: arms,
             out_port: "out".to_string(),
+            line: 0,
         });
         return Ok((
             Step {
@@ -1078,6 +1107,7 @@ fn parse_step(
         op,
         args,
         out_port: out_port.clone(),
+        line: 0,
     });
     Ok((
         Step {
@@ -1248,6 +1278,7 @@ fn subgraph_from(
             op: n.op.clone(),
             args,
             out_port: n.out_port.clone(),
+            line: n.line,
         });
     }
     for e in &body.graph.edges {
@@ -1255,6 +1286,7 @@ fn subgraph_from(
             from: (rename[&e.from.0].clone(), e.from.1.clone()),
             to: (rename[&e.to.0].clone(), e.to.1.clone()),
             guard: e.guard.clone(),
+            line: 0,
         });
     }
 

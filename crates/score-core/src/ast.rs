@@ -76,6 +76,10 @@ pub struct Node {
     pub args: BTreeMap<String, Arg>,
     /// The exit port this node's value is stored under (its use site decides it).
     pub out_port: String,
+    /// The line it was written on, in the file as written. Not part of the
+    /// fingerprint: moving a node to another line does not change the graph,
+    /// it changes where an error about it should point.
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +89,9 @@ pub struct Edge {
     /// Decides whether the edge carries a value this turn. An edge that closes
     /// a cycle is a back edge: its condition is what ends the ring.
     pub guard: Guard,
+    /// The line the edge was written on, in the file as written. Like a node's,
+    /// it is not in the fingerprint: an error about an edge should point at it.
+    pub line: usize,
 }
 
 /// A constructor declared by `data`: the variant name is the identity, the

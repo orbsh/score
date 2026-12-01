@@ -416,7 +416,15 @@ fn next_action<'a>(
             drain = Some((islot, n - usize::from(unused)));
             Value::List(batch)
         } else {
-            eval_node(f.g, node, &inputs, &subs)?
+            // A failure inside an operator says which node and line it was:
+            // "`add` overflows" alone leaves the reader grepping a policy.
+            eval_node(f.g, node, &inputs, &subs).map_err(|e| {
+                if node.line == 0 {
+                    format!("`{}`: {e}", node.name)
+                } else {
+                    format!("`{}` (line {}): {e}", node.name, node.line)
+                }
+            })?
         };
         let slot = match &out {
             Value::Variant { tag, .. } => (node.name.clone(), tag.clone()),
