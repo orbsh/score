@@ -31,6 +31,12 @@ fn main() -> ExitCode {
                     };
                     match journal::value_text(text) {
                         Ok(v) => {
+                            // Given twice, the second wins silently and the run
+                            // is not the one either flag asked for.
+                            if inputs.contains_key(name) {
+                                eprintln!("--in `{name}` is given twice");
+                                return ExitCode::from(2);
+                            }
                             inputs.insert(name.to_string(), v);
                         }
                         Err(e) => {

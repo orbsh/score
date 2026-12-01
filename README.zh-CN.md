@@ -38,6 +38,8 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 `graph` 把解析后的图打回文本：声明与 def 签名，然后是每个节点的端口与实参，再是每条边的守卫——validate 看到的就是这些。
 
+一步是一次带实参的调用，而实参是名字或字面量：`k = keys(r: x)` 造一个节点，`print(value: k)` 读它。调用不能塞进另一个调用的实参里——`print(value: keys(r: x))` 会被拒，而且拒的时候点出该写哪个节点——因为这门语言里的嵌套就是边，而边是图能显示、能检查、能续跑的东西。链是一行自己的事，理由相同：`n -> double -> print` 是三个节点两条边，而 `x = ` 只取一次调用，所以 `x = n -> double` 直接被拒，不去猜。
+
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
 今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。

@@ -427,6 +427,17 @@ fn parse_lines(
                             None,
                         )?;
                         if used != line[2..].len() {
+                            // `w = a -> f` reads as "assign the chain", which the
+                            // grammar does not have: an assignment is one call,
+                            // and a chain is a line of its own.
+                            if matches!(
+                                line.get(2 + used),
+                                Some(Tok::Arrow) | Some(Tok::Branch) | Some(Tok::CondOpen)
+                            ) {
+                                return Err(format!(
+                                    "`{name} = ` takes one call, not a chain: assign the first step (`{name} = …`) and give the chain a line of its own"
+                                ));
+                            }
                             return Err(format!("trailing tokens after the call to `{name}`"));
                         }
                         head = Some((step.name.clone(), step.out_port.clone()));
@@ -763,13 +774,26 @@ fn parse_step(
                 },
                 other => return Err(format!("bad argument value {other:?}")),
             };
-            args.insert(port, arg);
+            args.insert(port.clone(), arg);
             i += 1;
             match toks.get(i) {
                 Some(Tok::Comma) => i += 1,
                 Some(Tok::RParen) => {
                     i += 1;
                     break;
+                }
+                // `print(value: to_text(v: x))` is the shape everyone writes
+                // first. An argument is a name or a literal, and nesting is what
+                // edges are for, so say that instead of complaining about a
+                // bracket: the reader is one node away from what they meant.
+                Some(Tok::LParen) => {
+                    let called = match toks.get(i - 1) {
+                        Some(Tok::Ident(n)) => n.clone(),
+                        _ => port.clone(),
+                    };
+                    return Err(format!(
+                        "an argument is a name or a literal, not a call: give `{called}` a node of its own (`x = {called}(…)`) and pass `{port}: x`"
+                    ));
                 }
                 other => return Err(format!("expected `,` or `)`, got {other:?}")),
             }

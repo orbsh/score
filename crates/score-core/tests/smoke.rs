@@ -861,6 +861,25 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_shape_the_language_does_not_have_says_what_to_write_instead() {
+    // Nesting is an edge here, so a call inside an argument is refused with the
+    // node the reader meant to make.
+    let e = parser::parse("x = record(a: 1)\np = print(value: keys(r: x))\n")
+        .expect_err("must not parse");
+    assert_eq!(
+        e,
+        "line 2: an argument is a name or a literal, not a call: give `keys` a node of its own (`x = keys(…)`) and pass `value: x`"
+    );
+
+    // An assignment is one call; a chain is a line of its own.
+    let e = parser::parse("n = lit(value: 1)\nx = n -> print\n").expect_err("must not parse");
+    assert_eq!(
+        e,
+        "line 2: `x = ` takes one call, not a chain: assign the first step (`x = …`) and give the chain a line of its own"
+    );
+}
+
+#[test]
 fn a_later_error_is_placed_too() {
     // Validate: the node that is missing a source, on the line it was written.
     let g = parser::parse("a = lit(value: 1)\nb = add(a: a)\nprint(value: b)\n").expect("parse");
