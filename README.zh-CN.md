@@ -42,7 +42,7 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有类型推断：每个类型要么是程序写下的，要么是读的时候记下的，`types::known_ty` 只查表。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十五个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十六个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`, `to_json`），外加 def 体上的和类型 `match`。
 
 一个程序只有一个入口：`input purchase: Purchase` 声明一个源节点，类型就是声明本身，值由 run 给（`--in purchase={"sku":"a","qty":3}`）。不给就拒绝，不拿默认值猜——声明的类型是「这次 run 是什么意思」的承诺。一个入口够用了：要几样东西进来，装成一条 record 或一个 struct。入口是静态侧与动态数据相遇的地方，所以在那里按形状查一次：声明成 `struct` 的值，只要对象恰有它的字段、每个字段也各自通过，就放行；list 逐元素走（所以 `List<Int>` 的入口塞不进一段文本——拒绝时点出下标），拒绝时点出路径（`` `purchase.buyer.name` is missing: `Buyer` declares it as Text ``、`` `purchase.coupon` is not a field of `Purchase` ``、`` `purchase.buyer.name` is Text here, and this run gives it Int ``）。和类型进不来——它的标签过不了这道边界，请把载荷传进来。入口不是一步：它从不发火——但日志在头部带着它，因为一次 run 的入口是「发生了什么」的一部分：续跑从那里拿，不再问一遍；而 `--in` 给的与之不一致会被拒（`` the journal ran with `budget` = 2, and this resume gives 7 ``），那等于换一次跑却沿用同一段历史。
 
@@ -53,6 +53,8 @@ record 是数据的动态侧：一个检查器不知道形状的对象，就像 
 列表会长：`push(xs, v)` 追加一个值，`cat(a, b)` 把两个同形的值首尾相接——两段文本或两个列表，检查器把结果**收窄**成两边共同的那个类型，所以两个 `List<Int>` 接出来还是 `List<Int>`；文本和列表混接按名字拒。`push` 说清楚长完之后表里是什么：往 `List<Int>` 上推一个整数还是 `List<Int>`，推一段文本就变成 `List<Int | Text>`——这次放宽在接它的那个端口上看得见。从空表长出来的仍是 `List<Any>`，直到有东西说明它装什么。
 
 `to_text` 按 `print` 的方式渲染任意值，`to_int` 从文本里读回整数——先 trim，读不出就报错并点出那段文本。没有它们，值世界的两半之间什么都过不去。
+
+`to_json` 是出去的那扇门：用的是日志写的那套编码，所以程序给出的答案能被 `--in` 读回、也能被续跑读回；变体出成 `{"variant":"Circle","fields":{"r":2}}`——这是唯一能过这道边界并原样回来的形状。程序里**没有** `from_json`，这是有意的：要读任意 JSON 就得有一个能装下所有动态数据的类型（也就是这门语言没有的 `serde_json::Value` 那形状），所以 JSON 在边界进来（那里程序已经说清它要什么形状），以文本出去。
 
 文本还能再拆开：`trim` 削掉两端，`split` 按分隔符切成 `List<Text>`（空文本切出一个空串，所以切出来的片总能接回原样；分隔符为空是错误），`replace` 换掉每一处出现（要找的东西为空是错误），`contains` 问有没有。`len` 仍数字符——这正是文本和列表共用它的原因。
 

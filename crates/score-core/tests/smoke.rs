@@ -861,6 +861,53 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_value_can_answer_in_json() {
+    // The boundary reads JSON — the entry, the journal — so a program that has
+    // to hand something back should be able to write it.
+    let g = build(
+        "r = record(name: \"ada\", age: 36)\nxs = range(n: 3)\nt = to_json(v: r)\nq = to_json(v: xs)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let t = run.values.get(&("t".to_string(), "out".to_string()));
+    assert_eq!(
+        t,
+        Some(&Value::Text("{\"age\":36,\"name\":\"ada\"}".to_string()))
+    );
+    assert_eq!(
+        run.values.get(&("q".to_string(), "out".to_string())),
+        Some(&Value::Text("[0,1,2]".to_string()))
+    );
+
+    // It is the encoding the journal reads, so it round-trips: a value written
+    // out and read back is the same value, variants included.
+    let v = Value::Variant {
+        tag: "Circle".to_string(),
+        fields: [("r".to_string(), Value::Int(2))].into_iter().collect(),
+    };
+    let text = v.to_json();
+    assert_eq!(text, "{\"variant\":\"Circle\",\"fields\":{\"r\":2}}");
+    assert_eq!(
+        score_core::journal::value_text(&text).expect("reads back"),
+        v
+    );
+
+    // Text is escaped, not pasted: the output has to parse.
+    let g = build("t = to_json(v: \"a \\\"q\\\" b\")\n");
+    let run = exec::run(&g, false).expect("run");
+    let t = run
+        .values
+        .get(&("t".to_string(), "out".to_string()))
+        .cloned();
+    let Value::Text(text) = t.expect("text") else {
+        panic!("not text")
+    };
+    assert_eq!(
+        score_core::journal::value_text(&text).expect("reads back"),
+        Value::Text("a \"q\" b".to_string())
+    );
+}
+
+#[test]
 fn a_wrong_port_name_is_answered_with_the_ports_there_are() {
     // A port name is a typo ninety-nine times in a hundred, and the fix is to
     // see the right one rather than to go and read the operator's table.

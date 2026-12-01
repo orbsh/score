@@ -432,6 +432,15 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                     outs: vec![("out", Ty::Int)],
                 },
             ),
+            // Out the other door: the boundary reads JSON (the entry, the
+            // journal), and this is what lets a program answer in it.
+            (
+                "to_json",
+                Sig {
+                    ins: vec![("v", Ty::Any)],
+                    outs: vec![("out", Ty::Text)],
+                },
+            ),
         ];
         entries.into_iter().collect()
     })
@@ -863,6 +872,9 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             Ok(Value::List(out))
         }
         "to_text" => Ok(Value::Text(get("v")?.to_string())),
+        // The same encoding the journal writes, so what a program answers can be
+        // read back by `--in` and by a resume.
+        "to_json" => Ok(Value::Text(get("v")?.to_json())),
         "to_int" => {
             let t = get("text")?;
             let s = as_text(op, "text", &t)?;

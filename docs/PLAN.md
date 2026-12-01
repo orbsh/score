@@ -77,7 +77,7 @@
 - `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`，`lit(value: "x")` 是 `Text`），所以 `when:` 与端口类型在读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）才落到运行期才报。
 - `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`，再加未命名和（见「算子面」）：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
 - 静态结构与动态对象是两件事：`struct` 是静态的（指名、字段带类型、写错字段名报错、`get` 带出字段类型），`record` 是动态的（形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`）。动态侧算子 `put` / `keys` / `has` 只吃 `Record`，把 `struct` 值喂进去是类型错误——字典不能悄悄吞掉结构。
-- 动态侧还缺：没有单独的 null 类型——外部 JSON 的 `null` 读进来就是 `unit`（`print: unit`，`input u: Unit` 接得住），所以「字段在」和「字段是 null」分得开（`has` 查前者），但 null 本身不是一个可判断的值；也没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。
+- 动态侧还缺：没有单独的 null 类型——外部 JSON 的 `null` 读进来就是 `unit`（`print: unit`，`input u: Unit` 接得住），所以「字段在」和「字段是 null」分得开（`has` 查前者），但 null 本身不是一个可判断的值；也没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。JSON 只在边界进出：`to_json` 用日志那套编码（`Value::to_json`）把值写成文本，所以程序给出的答案能被 `--in` 与续跑读回，变体出成 `{"variant":…,"fields":{…}}` 并原样回来；进来只有 `--in` 与日志。程序里没有 `from_json`，理由就是上面缺的那个类型。
 - 被 match 的值不必来自构造器：参数声明成和类型就够（`def area_of(s: Shape)` 能对 `s` 做 match，否则 visitor 写不出来）——validate 在构造器查不到时读 `known_ty`，得到 `Ty::Named(和名)` 且该名字确有枚举就用它。臂可以点任何声明在它之前的 def；体在解析期还没继承外层 `defs`，所以 `parse_lines` 多带一个 `outer`，进来就先塞进本体的 `g.defs`。
 - 类型声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行：`enum` 按 token 流读（`brace_body` 找配对的 `}`，变体=Ident 加可选花括号组），`struct` 一行内闭合就按该行逗号切、否则一行一字段。两种写法指纹相同，测试钉住。
 - 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；臂可以是带 `[*]` 的默认臂。
