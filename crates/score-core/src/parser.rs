@@ -417,6 +417,17 @@ fn parse_lines(
                 }
                 Tok::Ident(name) => match line.get(1) {
                     Some(Tok::Eq) => {
+                        // `b = a` reads as "another name for a", which this
+                        // language does not have — and it used to be accepted
+                        // and dropped, so the program quietly lost the line and
+                        // complained later about a node nobody could see. An
+                        // alias is a name for a wire; a step is what the
+                        // journal, the renderer and a resume can key on.
+                        if let Some(target) = alias_target(&line[2..]) {
+                            return Err(format!(
+                                "`{name} = {target}` names a value without making a step, and a name here is a step: write `{name} = id(v: {target})`"
+                            ));
+                        }
                         let (step, used) = parse_step(
                             &mut g,
                             &line[2..],
@@ -659,6 +670,29 @@ fn run_steps(
         }
     }
     Ok(src)
+}
+
+/// The name an assignment would alias, when the right-hand side is a name
+/// followed by nothing or by a port spec — the shape that used to be dropped.
+fn alias_target(toks: &[Tok]) -> Option<String> {
+    let name = match toks.first() {
+        Some(Tok::Ident(n)) => n.clone(),
+        _ => return None,
+    };
+    match toks.get(1) {
+        None => Some(name),
+        Some(Tok::Lt) => {
+            // `<in|out>` carries no call of its own: skip to after the `>`.
+            let close = toks.iter().position(|t| *t == Tok::Gt)?;
+            if toks.get(close + 1).is_none() {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        // A call: `b = f(x: 1)`.
+        _ => None,
+    }
 }
 
 fn parse_step(

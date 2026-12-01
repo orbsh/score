@@ -1,0 +1,11 @@
+# 原样交回：名字在这里就是一步，`id` 是那一步
+# 别名（`b = a`）被拒——它没有节点，日志、渲染、续跑都无从看见。
+def echo(x: Int) -> (out: Int) {
+  p = print(value: x)
+  out = id(v: x)
+}
+
+xs = range(n: 3)
+ys = map(xs: xs, f: echo)
+total = sum(xs: ys)
+print(value: total)

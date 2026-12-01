@@ -432,6 +432,17 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                     outs: vec![("out", Ty::Int)],
                 },
             ),
+            // A name is a step. Where an alias would go — `b = a` — there is
+            // nothing for the journal, the renderer or a resume to key on, so a
+            // value that has to be handed along unchanged gets a node that says
+            // so.
+            (
+                "id",
+                Sig {
+                    ins: vec![("v", Ty::Any)],
+                    outs: vec![("out", Ty::Any)],
+                },
+            ),
             // Out the other door: the boundary reads JSON (the entry, the
             // journal), and this is what lets a program answer in it.
             (
@@ -871,6 +882,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             out.extend(y.iter().cloned());
             Ok(Value::List(out))
         }
+        "id" => get("v"),
         "to_text" => Ok(Value::Text(get("v")?.to_string())),
         // The same encoding the journal writes, so what a program answers can be
         // read back by `--in` and by a resume.

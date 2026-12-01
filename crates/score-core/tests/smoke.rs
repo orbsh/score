@@ -861,6 +861,52 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_name_is_a_step_and_an_alias_says_so() {
+    // `b = a` used to be accepted and dropped: the program lost the line and
+    // then failed on a node nobody could see.
+    let e = parser::parse("a = lit(value: 1)\nb = a\n").expect_err("must not parse");
+    assert_eq!(
+        e,
+        "line 2: `b = a` names a value without making a step, and a name here is a step: write `b = id(v: a)`"
+    );
+    let e = parser::parse("a = lit(value: 1)\nb = a<|out>\n").expect_err("must not parse");
+    assert!(e.contains("write `b = id(v: a)`"), "{e}");
+    // A call is still a call, including one with a port spec — and the spec
+    // goes before the arguments, as everywhere else.
+    assert!(parser::parse("a = lit(value: 1)\nb = id<|out>(v: a)\n").is_ok());
+    let e = parser::parse("a = lit(value: 1)\nb = id(v: a)<|out>\n").expect_err("spec after args");
+    assert!(e.contains("trailing tokens"), "{e}");
+}
+
+#[test]
+fn a_def_can_hand_its_input_back() {
+    let g = build(include_str!("../../../examples/echo.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("ys".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(2)
+        ]))
+    );
+    assert_eq!(
+        run.values.get(&("total".to_string(), "out".to_string())),
+        Some(&Value::Int(3))
+    );
+
+    // Through a def called once, too: the exit is a step like any other.
+    let g = build(
+        "def same(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\nn = lit(value: 7)\nr = same(x: n)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Int(7))
+    );
+}
+
+#[test]
 fn json_reads_what_json_writes() {
     // UTF-16 surrogate pairs are how JSON writes what one escape cannot hold,
     // and they are legal input: a reader that refuses them refuses real data.
