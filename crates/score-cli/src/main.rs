@@ -12,18 +12,30 @@ fn main() -> ExitCode {
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
-            "--trace" => trace = true,
-            "--journal" => match take_path(&args, &mut i, "--journal") {
+        // `--flag=value` and `--flag value` both work. Anything else that looks
+        // like a flag is refused rather than dropped as an argument: a flag the
+        // tool silently ignores is worse than one it rejects, because the run
+        // looks like it did what was asked.
+        let (flag, inline) = match args[i].split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+            _ => (args[i].clone(), None),
+        };
+        match flag.as_str() {
+            "--trace" if inline.is_none() => trace = true,
+            "--trace" => {
+                eprintln!("`--trace` takes no value");
+                return ExitCode::from(2);
+            }
+            "--journal" => match take_path(&args, &mut i, "--journal", inline) {
                 Some(p) => journal_out = Some(p),
                 None => return ExitCode::from(2),
             },
-            "--resume" => match take_path(&args, &mut i, "--resume") {
+            "--resume" => match take_path(&args, &mut i, "--resume", inline) {
                 Some(p) => resume = Some(p),
                 None => return ExitCode::from(2),
             },
             // The program's entry, one value: `--in total=42`.
-            "--in" => match take_path(&args, &mut i, "--in") {
+            "--in" => match take_path(&args, &mut i, "--in", inline) {
                 Some(kv) => {
                     let Some((name, text)) = kv.split_once('=') else {
                         eprintln!("--in wants `name=value`, got `{kv}`");
@@ -47,6 +59,12 @@ fn main() -> ExitCode {
                 }
                 None => return ExitCode::from(2),
             },
+            other if other.starts_with("--") => {
+                eprintln!(
+                    "unknown flag `{other}`\nusage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]"
+                );
+                return ExitCode::from(2);
+            }
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -55,6 +73,10 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]"
         );
+        return ExitCode::from(2);
+    }
+    if positional.len() > 2 {
+        eprintln!("unexpected argument `{}`", positional[2]);
         return ExitCode::from(2);
     }
     let cmd = &positional[0];
@@ -206,12 +228,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn take_path(args: &[String], i: &mut usize, flag: &str) -> Option<String> {
-    *i += 1;
-    match args.get(*i) {
-        Some(p) => Some(p.clone()),
-        None => {
-            eprintln!("{flag} needs a path");
+fn take_path(args: &[String], i: &mut usize, flag: &str, inline: Option<String>) -> Option<String> {
+    if let Some(v) = inline {
+        return Some(v);
+    }
+    match args.get(*i + 1) {
+        Some(p) if !p.starts_with("--") => {
+            *i += 1;
+            Some(p.clone())
+        }
+        _ => {
+            eprintln!("`{flag}` needs a value");
             None
         }
     }

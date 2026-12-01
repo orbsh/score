@@ -1,0 +1,101 @@
+// The command line is the surface a person actually touches, and its failure
+// mode is quiet: a flag that is parsed as an argument, or dropped, leaves a run
+// that looks like it did what was asked. These are the cases that were quiet.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_score")
+}
+
+fn example(name: &str) -> String {
+    format!("{}/../../examples/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    p.push(name);
+    p
+}
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(bin()).args(args).output().expect("run score");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn a_flag_written_with_an_equals_is_the_same_flag() {
+    let path = tmp("equals.j");
+    let _ = std::fs::remove_file(&path);
+    let sum = example("sum.score");
+    let flag = format!("--journal={}", path.display());
+    let (code, out, err) = run(&["run", &sum, &flag]);
+    assert_eq!(code, 0, "{out}{err}");
+    let text = std::fs::read_to_string(&path).expect("the journal was written");
+    assert!(text.starts_with("{\"version\":3"), "{text}");
+
+    // And resuming from it finishes with nothing left to do.
+    let flag = format!("--resume={}", path.display());
+    let (code, out, err) = run(&["run", &sum, &flag]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("0 steps"), "{out}");
+    assert!(out.contains("4 entries already done"), "{out}");
+}
+
+#[test]
+fn a_flag_the_tool_does_not_know_is_refused() {
+    let sum = example("sum.score");
+    let (code, _, err) = run(&["run", &sum, "--bogus"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("unknown flag `--bogus`"), "{err}");
+    // Refused, not swallowed as the file to run.
+    assert!(err.contains("usage:"), "{err}");
+}
+
+#[test]
+fn an_extra_argument_is_refused() {
+    let sum = example("sum.score");
+    let (code, _, err) = run(&["run", &sum, "extra"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("unexpected argument `extra`"), "{err}");
+}
+
+#[test]
+fn a_flag_without_its_value_says_so() {
+    let sum = example("sum.score");
+    let (code, _, err) = run(&["run", &sum, "--in"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("`--in` needs a value"), "{err}");
+    let (code, _, err) = run(&["run", &sum, "--trace=1"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("`--trace` takes no value"), "{err}");
+}
+
+#[test]
+fn a_journal_from_another_program_is_refused() {
+    let path = tmp("other.j");
+    let _ = std::fs::remove_file(&path);
+    let sum = example("sum.score");
+    let flag = format!("--journal={}", path.display());
+    let (code, _, err) = run(&["run", &sum, &flag]);
+    assert_eq!(code, 0, "{err}");
+
+    // A different program with the same shapes still is not the same graph.
+    let other = tmp("other.score");
+    std::fs::write(
+        &other,
+        "a = lit(value: 1)\nb = add(a: a, b: 1)\nprint(value: b)\n",
+    )
+    .expect("write");
+    let flag = format!("--resume={}", path.display());
+    let (code, _, err) = run(&["run", &other.display().to_string(), &flag]);
+    // Refused as a run, not as a command line: the arguments were fine.
+    assert_eq!(code, 1);
+    assert!(err.contains("was written for graph"), "{err}");
+    assert!(err.contains("this program is"), "{err}");
+}
