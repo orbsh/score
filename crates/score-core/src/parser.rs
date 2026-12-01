@@ -949,6 +949,14 @@ fn parse_step(
             g.node_tys
                 .insert(name.clone(), Ty::List(Box::new(ty.clone())));
         }
+        // `fold` hands its accumulator through the body, so what comes out is
+        // what the body declared it returns.
+        if op == "fold"
+            && let Some(def) = defs.defs.get(&def_name)
+            && let Some((_, ty)) = def.outs.first()
+        {
+            g.node_tys.insert(name.clone(), ty.clone());
+        }
     }
 
     let sig = ops::signature(&op).ok_or_else(|| format!("unknown operator or def `{op}`"))?;

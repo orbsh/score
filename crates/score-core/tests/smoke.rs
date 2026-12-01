@@ -338,6 +338,46 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn an_element_comes_out_typed_and_a_push_widens_the_list() {
+    // `at` gives back what the list holds, so it cannot go into a Text port.
+    let e = parser::parse(
+        "def wants_text(t: Text) -> (out: Text) {\n  out = upper(text: t)\n}\n\
+         xs = range(n: 4)\nfirst = at(xs: xs, index: 2)\nbad = wants_text(t: first)\n",
+    )
+    .expect_err("must be invalid");
+    assert!(e.contains("wants Text, got Int"), "{e}");
+
+    // A fold gives back what its body declared for the accumulator.
+    let e = parser::parse(
+        "def plus(acc: Int, x: Int) -> (out: Int) {\n  out = add(a: acc, b: x)\n}\n\
+         def wants_text(t: Text) -> (out: Text) {\n  out = upper(text: t)\n}\n\
+         xs = range(n: 4)\ntotal = fold(f: plus, acc: 0, xs: xs)\nbad = wants_text(t: total)\n",
+    )
+    .expect_err("must be invalid");
+    assert!(e.contains("wants Text, got Int"), "{e}");
+
+    // A push may widen: onto a `List<Int>`, a text makes a list of either,
+    // which is no longer a `List<Int>`; another int keeps it one.
+    let e = parser::parse(
+        "def wants_ints(xs: List<Int>) -> (out: Int) {\n  out = sum(xs: xs)\n}\n\
+         xs = range(n: 4)\nys = push(xs: xs, v: \"a\")\nok = wants_ints(xs: ys)\n",
+    )
+    .expect_err("must be invalid");
+    assert!(e.contains("wants List<Int>, got List<Int | Text>"), "{e}");
+
+    let g = build(
+        "def wants_ints(xs: List<Int>) -> (out: Int) {\n  out = sum(xs: xs)\n}\n\
+         xs = range(n: 4)\nys = push(xs: xs, v: 5)\nok = wants_ints(xs: ys)\n\
+         print(value: ok)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("ok".to_string(), "out".to_string())),
+        Some(&Value::Int(11))
+    );
+}
+
+#[test]
 fn map_takes_the_element_type_its_body_promises() {
     // A def that declares `out: Int` makes `map` give a `List<Int>`; before
     // this it was `List<Any>` and went into a `List<Text>` port unnoticed.

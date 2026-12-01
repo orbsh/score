@@ -93,6 +93,23 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     {
         return t;
     }
+    // Taking one element out of a list gives what the list holds; `push` puts
+    // one in, so the list afterwards may hold what it held plus that value.
+    if n.op == "at"
+        && let Some(Ty::List(t)) = arg_ty(g, by_name, n, "xs", depth)
+    {
+        return *t;
+    }
+    if n.op == "push"
+        && let (Some(Ty::List(t)), Some(v)) = (
+            arg_ty(g, by_name, n, "xs", depth),
+            arg_ty(g, by_name, n, "v", depth),
+        )
+        && *t != Ty::Any
+        && v != Ty::Any
+    {
+        return Ty::List(Box::new(Ty::union(vec![*t, v])));
+    }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.
     if n.op == "get" {
