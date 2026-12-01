@@ -57,7 +57,7 @@ pub fn input_seed(
             )
         })?;
         if let Some(t) = g.node_tys.get(&n.name) {
-            admits(g, t, v, &n.name, 0)?;
+            admits(g, t, v, &n.name)?;
         }
         seed.insert((n.name.clone(), n.out_port.clone()), v.clone());
     }
@@ -95,10 +95,11 @@ pub fn merge_inputs(
 /// is made against a shape rather than a tag: a `struct` name is admitted when
 /// the object has exactly its fields, each admitted in turn, and a sum is not
 /// admitted at all — its tag does not survive the crossing.
-fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str, depth: usize) -> Result<(), String> {
-    if depth > 8 {
-        return Ok(());
-    }
+fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
+    // No depth cap: the walk is bounded by the declared type, which is finite,
+    // and a value deeper than its type is either dynamic (`Record`, `Any`) or
+    // already wrong. A cap here would stop checking quietly, which is the one
+    // thing this function exists to prevent.
     match ty {
         Ty::Named(name) if g.structs.contains_key(name.as_str()) => {
             let fields = &g.structs[name.as_str()];
@@ -115,7 +116,7 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str, depth: usize) -> Result<(),
                         ft.name()
                     ));
                 };
-                admits(g, ft, fv, &format!("{path}.{f}"), depth + 1)?;
+                admits(g, ft, fv, &format!("{path}.{f}"))?;
             }
             for f in given.keys() {
                 if !fields.iter().any(|(d, _)| d == f) {
@@ -136,7 +137,7 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str, depth: usize) -> Result<(),
                 ));
             };
             for (i, it) in items.iter().enumerate() {
-                admits(g, item, it, &format!("{path}[{i}]"), depth + 1)?;
+                admits(g, item, it, &format!("{path}[{i}]"))?;
             }
             Ok(())
         }

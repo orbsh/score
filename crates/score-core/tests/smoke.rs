@@ -861,6 +861,44 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_deep_shape_is_checked_to_the_bottom() {
+    // The walk used to stop at eight levels and answer Ok, so a struct nine deep
+    // admitted any garbage at the bottom — the entry promised and did not check.
+    let mut src = String::from("struct L1 { v: Int }\n");
+    for i in 2..=10 {
+        src.push_str(&format!("struct L{i} {{ a: L{} }}\n", i - 1));
+    }
+    src.push_str("input d: L10\nt = to_text(v: d)\n");
+    let g = build(&src);
+
+    let mut good = String::from("{\"v\":1}");
+    for _ in 1..10 {
+        good = format!("{{\"a\":{good}}}");
+    }
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "d".to_string(),
+        score_core::journal::value_text(&good).expect("value"),
+    );
+    exec::run_with(&g, false, &inputs).expect("a shape that fits is admitted");
+
+    let mut bad = String::from("{\"v\":\"nope\"}");
+    for _ in 1..10 {
+        bad = format!("{{\"a\":{bad}}}");
+    }
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "d".to_string(),
+        score_core::journal::value_text(&bad).expect("value"),
+    );
+    let e = exec::run_with(&g, false, &inputs).expect_err("must be refused");
+    assert!(
+        e.contains("`d.a.a.a.a.a.a.a.a.a.v` is Int here, and this run gives it Text"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_shape_the_language_does_not_have_says_what_to_write_instead() {
     // Nesting is an edge here, so a call inside an argument is refused with the
     // node the reader meant to make.
