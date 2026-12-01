@@ -398,7 +398,16 @@ fn next_action<'a>(
         let out = if node.op == "collect" {
             let n = match inputs.get("n") {
                 Some(Value::Int(n)) if *n > 0 => *n as usize,
-                _ => return Err("`collect` needs a positive `n`".to_string()),
+                _ => {
+                    return Err(if node.line == 0 {
+                        format!("`{}`: `collect` needs a positive `n`", node.name)
+                    } else {
+                        format!(
+                            "`{}` (line {}): `collect` needs a positive `n`",
+                            node.name, node.line
+                        )
+                    });
+                }
             };
             let islot = (node.name.clone(), "x".to_string());
             let unused = f.consumed.get(&islot).copied().unwrap_or(0)

@@ -861,6 +861,19 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_failure_says_what_it_was_computing() {
+    // A number that is wrong is worse than a stop: say what the sum was.
+    let g = build("a = lit(value: 1)\nz = sub(a: a, b: 1)\nq = div(a: a, b: z)\nprint(value: q)\n");
+    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("must divide by zero");
+    assert_eq!(e, "`q` (line 3): `div` by zero: 1 / 0");
+
+    // The same for a container whose argument is unusable: which node, where.
+    let g = build("a = lit(value: 1)\nc = collect(x: a, n: 0)\nprint(value: c)\n");
+    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("must refuse n");
+    assert_eq!(e, "`c` (line 2): `collect` needs a positive `n`");
+}
+
+#[test]
 fn a_deep_shape_is_checked_to_the_bottom() {
     // The walk used to stop at eight levels and answer Ok, so a struct nine deep
     // admitted any garbage at the bottom — the entry promised and did not check.

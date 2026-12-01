@@ -541,7 +541,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
             if b == 0 {
-                return Err("division by zero".to_string());
+                return Err(format!("`div` by zero: {a} / {b}"));
             }
             a.checked_div(b)
                 .map(Value::Int)
@@ -551,7 +551,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
             if b == 0 {
-                return Err("modulo by zero".to_string());
+                return Err(format!("`mod` by zero: {a} % {b}"));
             }
             a.checked_rem(b)
                 .map(Value::Int)
