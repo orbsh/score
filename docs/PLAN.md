@@ -77,7 +77,7 @@
 - `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`，`lit(value: "x")` 是 `Text`），所以 `when:` 与端口类型在读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）才落到运行期才报。
 - `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`，再加未命名和（见「算子面」）：端口上可以写 `enum` / `struct` 声明的类型名，未声明的名字被 validate 拒绝；列表带元素类型（`List<Int>`、`List<Any>`，可嵌套），元素不合就是错误。
 - 静态结构与动态对象是两件事：`struct` 是静态的（指名、字段带类型、写错字段名报错、`get` 带出字段类型），`record` 是动态的（形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`）。动态侧算子 `put` / `keys` / `has` 只吃 `Record`，把 `struct` 值喂进去是类型错误——字典不能悄悄吞掉结构。
-- 动态侧还缺：没有单独的 null 类型——外部 JSON 的 `null` 读进来就是 `unit`（`print: unit`，`input u: Unit` 接得住），所以「字段在」和「字段是 null」分得开（`has` 查前者），但 null 本身不是一个可判断的值；也没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。JSON 只在边界进出：`to_json` 用日志那套编码（`Value::to_json`）把值写成文本，所以程序给出的答案能被 `--in` 与续跑读回，变体出成 `{"variant":…,"fields":{…}}` 并原样回来；进来只有 `--in` 与日志。程序里没有 `from_json`，理由就是上面缺的那个类型。
+- 动态侧还缺：没有单独的 null 类型——外部 JSON 的 `null` 读进来就是 `unit`（`print: unit`，`input u: Unit` 接得住），所以「字段在」和「字段是 null」分得开（`has` 查前者），但 null 本身不是一个可判断的值；也没有数值/数组的统一联合类型（`serde_json::Value` 那种"一个类型装下所有动态数据"的形态），删键是 `del(r, key)`（缺键报错，和 `get` 同一口径；两者都返回新值，不改旧的），键序是 BTreeMap 的字典序。日志与 `--in` 的 JSON 读取器有界：嵌套超过 128 层拒绝（`the value nests deeper than 128 levels`，此前是栈溢出崩溃），UTF-16 代理对拼成一个字符、半对被拒（`lone surrogate in a \u escape`）；`bad number` 之类才附「文本要带引号」的提示，别的错误不附。JSON 只在边界进出：`to_json` 用日志那套编码（`Value::to_json`）把值写成文本，所以程序给出的答案能被 `--in` 与续跑读回，变体出成 `{"variant":…,"fields":{…}}` 并原样回来；进来只有 `--in` 与日志。程序里没有 `from_json`，理由就是上面缺的那个类型。
 - 被 match 的值不必来自构造器：参数声明成和类型就够（`def area_of(s: Shape)` 能对 `s` 做 match，否则 visitor 写不出来）——validate 在构造器查不到时读 `known_ty`，得到 `Ty::Named(和名)` 且该名字确有枚举就用它。臂可以点任何声明在它之前的 def；体在解析期还没继承外层 `defs`，所以 `parse_lines` 多带一个 `outer`，进来就先塞进本体的 `g.defs`。
 - 类型声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行：`enum` 按 token 流读（`brace_body` 找配对的 `}`，变体=Ident 加可选花括号组），`struct` 一行内闭合就按该行逗号切、否则一行一字段。两种写法指纹相同，测试钉住。
 - 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，少一个 validate 就拒；臂可以是带 `[*]` 的默认臂。
@@ -87,6 +87,7 @@
 - 属性目前能落的位置是声明（`def` / `enum` / `struct`）和一行里的第一个节点；字段上的属性还没有（字段没有消费方之前不加）。
 - def 的体也是图，validate 现在也走它（以前只有被当成容器用的 def 才会被查，所以普通调用能带着不存在的端口过关）。体自带外层声明的 `enum` / `struct`（解析时拷进 `graph.ctors` / `graph.structs`，容器副本也拷），所以形参写成 `Line` 在体内就是真类型；每个体的 `param` 节点带自己的声明类型（`Graph.node_tys`），所以参数用错类型在体内就拒。是按内容指纹去重的，同一份体不会查两遍。
 - 前端分两遍，都不可选：parse 检查"文字与已读到的声明"（形参是否存在、变体带不带这个字段、match 各臂类型是否一致、实参类型是否合端口——含字段读取）；validate 检查"装配好的图"（端口存在、条件分支必有 `[*]`、环的回边必须带条件、边上流过去的类型；一个端口可以有多条入边，每来一次发一次火）。CLI 每条命令都先跑这两遍，所以"通过"就等于"能跑"。
+- 前端对废话也不 panic：`crates/score-core/tests/nonsense.rs` 拿 examples 做语料做定种子变异（改字节、删字节、截断、换位，约一万四千个变体），外加手写的畸形输入，要求 parse/validate 返回而不是 unwind；同一个文件也变异日志与 `--in` 的 JSON（那是另一个手写扫描器）。
 - 没有类型推断：每个类型要么是程序写下的（端口、字段、def 签名），要么是读的时候记下的（`Graph.node_tys`、`types::known_ty`），两者都只是查表。
 - okm 查询层只是想法，先不做。
 

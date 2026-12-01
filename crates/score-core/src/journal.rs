@@ -45,10 +45,16 @@ pub fn value_text(src: &str) -> Result<Value, String> {
     let mut p = Parser {
         b: src.as_bytes(),
         i: 0,
+        depth: 0,
     };
-    let j = p
-        .value()
-        .map_err(|e| format!("{e} (a text value is written with quotes: `\"hello\"`)"))?;
+    // The hint is for the one mistake it explains — a bare word where a value
+    // goes — and noise anywhere else.
+    let j = p.value().map_err(|e| match e.as_str() {
+        "bad number" | "bad literal" | "unexpected end of line" => {
+            format!("{e} (a text value is written with quotes: `\"hello\"`)")
+        }
+        _ => e,
+    })?;
     p.ws();
     if p.i != src.len() {
         return Err(format!("trailing text after the value: {}", &src[p.i..]));
@@ -78,6 +84,7 @@ pub fn read(src: &str) -> Result<Journal, String> {
         let mut p = Parser {
             b: line.as_bytes(),
             i: 0,
+            depth: 0,
         };
         let obj = p.object().map_err(|e| format!("line {}: {e}", n + 1))?;
         if obj.contains_key("version") {
@@ -184,9 +191,16 @@ enum Json {
     Obj(BTreeMap<String, Json>),
 }
 
+/// A value nested deeper than this is refused rather than parsed. The scanner
+/// recurses once per level, so without a bound a file someone edited — or a
+/// hostile `--in` — would take the process down with a stack overflow instead
+/// of coming back as a message.
+const MAX_DEPTH: usize = 128;
+
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -227,8 +241,10 @@ impl Parser<'_> {
         self.ws();
         match self.peek() {
             Some(b'"') => Ok(Json::Str(self.string()?)),
-            Some(b'[') => self.array(),
-            Some(b'{') => Ok(Json::Obj(self.object()?)),
+            // Only the containers count as a level: a value at the bottom of
+            // 128 of them is depth 128, not 129.
+            Some(b'[') => self.nested(Parser::array),
+            Some(b'{') => Ok(Json::Obj(self.nested(Parser::object)?)),
             Some(b't') => {
                 self.word(b"true")?;
                 Ok(Json::Bool(true))
@@ -283,6 +299,26 @@ impl Parser<'_> {
             .ok_or_else(|| "bad number".to_string())
     }
 
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(format!("the value nests deeper than {MAX_DEPTH} levels"));
+        }
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
+    /// The four hex digits of a `\u` escape, consumed.
+    fn hex4(&mut self) -> Result<u32, String> {
+        let hex = self.b.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
+        let n = u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| "bad \\u escape")?, 16)
+            .map_err(|_| "bad \\u escape")?;
+        self.i += 4;
+        Ok(n)
+    }
+
     fn string(&mut self) -> Result<String, String> {
         self.expect(b'"')?;
         let mut out: Vec<u8> = Vec::new();
@@ -302,14 +338,31 @@ impl Parser<'_> {
                         b'r' => out.push(b'\r'),
                         b't' => out.push(b'\t'),
                         b'u' => {
-                            let hex = self.b.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
-                            let n = u32::from_str_radix(
-                                std::str::from_utf8(hex).map_err(|_| "bad \\u escape")?,
-                                16,
-                            )
-                            .map_err(|_| "bad \\u escape")?;
-                            self.i += 4;
-                            let ch = char::from_u32(n).ok_or("bad codepoint")?;
+                            let n = self.hex4()?;
+                            // JSON writes what UTF-16 cannot hold as a pair of
+                            // escapes; a high surrogate alone is not a
+                            // character, so it is read together with the low
+                            // one that must follow it.
+                            let code = if (0xd800..0xdc00).contains(&n) {
+                                if self.peek() != Some(b'\\') {
+                                    return Err("lone surrogate in a \\u escape".to_string());
+                                }
+                                self.i += 1;
+                                if self.peek() != Some(b'u') {
+                                    return Err("lone surrogate in a \\u escape".to_string());
+                                }
+                                self.i += 1;
+                                let low = self.hex4()?;
+                                if !(0xdc00..0xe000).contains(&low) {
+                                    return Err("lone surrogate in a \\u escape".to_string());
+                                }
+                                0x1_0000 + ((n - 0xd800) << 10) + (low - 0xdc00)
+                            } else if (0xdc00..0xe000).contains(&n) {
+                                return Err("lone surrogate in a \\u escape".to_string());
+                            } else {
+                                n
+                            };
+                            let ch = char::from_u32(code).ok_or("bad codepoint")?;
                             let mut buf = [0u8; 4];
                             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                         }

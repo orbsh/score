@@ -54,6 +54,8 @@ Lists grow: `push(xs, v)` appends one value, `cat(a, b)` joins two of the same s
 
 `to_text` renders any value the way `print` does, and `to_int` reads an integer back out of a text — trimmed, and an error naming the text when it cannot. Without them nothing could cross between the two halves of the value world.
 
+The reader behind both is bounded rather than trusting: nesting past 128 levels is refused (`the value nests deeper than 128 levels`) instead of taking the process down with a stack overflow, and UTF-16 surrogate pairs are read as the character they spell while half a pair is refused. An entry that is not a value comes back as a message.
+
 `to_json` is the way out: the same encoding the journal writes, so a program's answer can be read back by `--in` or by a resume, and a variant comes out as `{"variant":"Circle","fields":{"r":2}}` — the one shape that survives the trip. There is no `from_json` inside a program, deliberately: reading arbitrary JSON needs one dynamic type to hold all of it (the `serde_json::Value` shape this language does not have), so JSON enters at the boundary, where the program has already said what shape it expects, and leaves as text.
 
 Text comes apart again: `trim` shaves the ends, `split` cuts on a separator into a `List<Text>` (an empty text is one empty piece, so the pieces always join back to what came in; splitting on nothing is refused), `replace` swaps every occurrence of something that is not empty, and `contains` asks. `len` still counts characters, which is why a text and a list share the operator.

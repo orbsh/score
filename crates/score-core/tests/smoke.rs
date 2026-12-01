@@ -861,6 +861,29 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn json_reads_what_json_writes() {
+    // UTF-16 surrogate pairs are how JSON writes what one escape cannot hold,
+    // and they are legal input: a reader that refuses them refuses real data.
+    let v = score_core::journal::value_text("\"\\ud83d\\ude80\"").expect("an emoji");
+    assert_eq!(v, Value::Text("🚀".to_string()));
+    assert_eq!(v.to_json(), "\"🚀\"");
+    // Half of a pair is not a character.
+    let e = score_core::journal::value_text("\"\\ud83d\"").expect_err("a lone high surrogate");
+    assert!(e.contains("lone surrogate"), "{e}");
+    let e = score_core::journal::value_text("\"\\ude80\"").expect_err("a lone low surrogate");
+    assert!(e.contains("lone surrogate"), "{e}");
+    // 128 levels is the bound, and it is a message, not a stack overflow.
+    let ok = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+    assert!(
+        score_core::journal::value_text(&ok).is_ok(),
+        "128 levels fit"
+    );
+    let too_deep = format!("{}1{}", "[".repeat(129), "]".repeat(129));
+    let e = score_core::journal::value_text(&too_deep).expect_err("129 levels do not");
+    assert_eq!(e, "the value nests deeper than 128 levels");
+}
+
+#[test]
 fn a_value_can_answer_in_json() {
     // The boundary reads JSON — the entry, the journal — so a program that has
     // to hand something back should be able to write it.
