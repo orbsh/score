@@ -30,7 +30,9 @@ cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 ```
 
-每个错误都点出自己在哪。解析错误带的是文件里的原行号（`` line 4: expected `:` after `broken` ``）——数「有 token 的行」会算错，注释行和空行一插进来就偏——`def` 体里的错误带的是体在文件里的行号，而且只标一次。之后的错误点节点名，但行号也还在——`line 2: input `b.b` has no source`、`` line 2: branch on `s.out` has conditions but no `[*]` arm ``——因为名字本身就是一次 grep，而解析器自己起的名字（`lit_3`、`print_1`）没什么可 grep 的。守卫是读出来的，不是托付出去的：比较的两边都是静态的——端口的类型与字面量的类型——所以 `` n -[out > "x"]-> `` 在第 2 行就被拒（`>` compares Int with Int or Text with Text, got Int and Text），`` -[out]-> `` 被拒成「条件不是 Bool」，而不是两个都等到第一次到达才死在一句没有行号的错里。端口是动态的（`Record`、`Any`、联合）时读不出来，那就交给运行时回答。
+每个错误都点出自己在哪。解析错误带的是文件里的原行号（`` line 4: expected `:` after `broken` ``）——数「有 token 的行」会算错，注释行和空行一插进来就偏——`def` 体里的错误带的是体在文件里的行号，而且只标一次。之后的错误点节点名，但行号也还在——`line 2: input `b.b` has no source`、`` line 2: branch on `s.out` has conditions but no `[*]` arm ``——因为名字本身就是一次 grep，而解析器自己起的名字（`lit_3`、`print_1`）没什么可 grep 的。一个名字只声明一次。同名的第二份 `def`、`struct`、`enum`、`const`、步骤或 struct 字段都被拒——以前是后来者静默替换前者，文件说了两件事而机器只留一件——用 def 或类型的名字命名一个步骤同样被拒，否则每次用到这个名字都是在猜。实参给两遍（`f(a: n, a: 2)`）也一样。
+
+守卫是读出来的，不是托付出去的：比较的两边都是静态的——端口的类型与字面量的类型——所以 `` n -[out > "x"]-> `` 在第 2 行就被拒（`>` compares Int with Int or Text with Text, got Int and Text），`` -[out]-> `` 被拒成「条件不是 Bool」，而不是两个都等到第一次到达才死在一句没有行号的错里。端口是动态的（`Record`、`Any`、联合）时读不出来，那就交给运行时回答。
 
 端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
 

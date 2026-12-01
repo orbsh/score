@@ -186,6 +186,9 @@ fn parse_lines(
                     }
                     let value = literal(line.get(3))
                         .ok_or_else(|| format!("`const {name}` needs a literal"))?;
+                    if consts.contains_key(&name) {
+                        return Err(format!("`const {name}` is declared twice"));
+                    }
                     consts.insert(name, value);
                 }
                 // `input total: Int` declares this program's entry: one value, of a
@@ -231,6 +234,20 @@ fn parse_lines(
                         return Err("a `def` cannot be nested".to_string());
                     }
                     let (name, def_params, def_outs) = parse_def_header(&line[1..])?;
+                    // Two declarations of one name, or a def wearing a step's
+                    // name, makes every use of that name a guess — and the
+                    // second declaration used to win without a word.
+                    if defs.defs.contains_key(&name) {
+                        return Err(format!("`def {name}` is declared twice"));
+                    }
+                    if g.node(&name).is_some()
+                        || g.structs.contains_key(&name)
+                        || g.ctors.keys().any(|t| t == &name)
+                    {
+                        return Err(format!(
+                            "`{name}` is already a step or a type; a def cannot take that name"
+                        ));
+                    }
                     // The signature goes in before the body is read: a body may
                     // call its own def, and that is the whole point of a call node.
                     defs.defs.insert(
@@ -317,6 +334,12 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::LBrace)) {
                         return Err(format!("`enum {name}` needs `{{`"));
                     }
+                    if g.ctors.values().any(|c| c.sum == name)
+                        || g.structs.contains_key(&name)
+                        || defs.defs.contains_key(&name)
+                    {
+                        return Err(format!("`{name}` is already declared as something else"));
+                    }
                     // Variants are read as a token stream rather than line by
                     // line, so `enum Shape { Circle { r: Int } Rect { w: Int } }`
                     // and one variant per line are the same declaration.
@@ -366,6 +389,9 @@ fn parse_lines(
                         // The graph owns the declarations from the moment they are
                         // read: both passes read types through `types::known_ty`,
                         // which asks the graph, not the parser's own tables.
+                        if let Some(same) = g.ctors.get(&tag) {
+                            return Err(format!("`{tag}` is already a variant of `{}`", same.sum));
+                        }
                         g.ctors.insert(tag.clone(), ctor.clone());
                         defs.ctors.insert(tag, ctor);
                     }
@@ -406,6 +432,12 @@ fn parse_lines(
                         if j == lines.len() {
                             return Err(format!("`struct {name}` has no closing `}}`"));
                         }
+                    }
+                    if g.structs.contains_key(&name) {
+                        return Err(format!("`struct {name}` is declared twice"));
+                    }
+                    if g.ctors.keys().any(|t| t == &name) || defs.defs.contains_key(&name) {
+                        return Err(format!("`{name}` is already declared as something else"));
                     }
                     g.structs.insert(name.clone(), fields.clone());
                     defs.structs.insert(name.clone(), fields);
@@ -808,6 +840,9 @@ fn parse_step(
                 },
                 other => return Err(format!("bad argument value {other:?}")),
             };
+            if args.contains_key(&port) {
+                return Err(format!("`{port}` is given twice"));
+            }
             args.insert(port.clone(), arg);
             i += 1;
             match toks.get(i) {
@@ -1167,6 +1202,14 @@ fn parse_step(
     let out_port = spec_out
         .or_else(|| ops::default_out(sig).map(str::to_string))
         .ok_or_else(|| format!("`{op}` has no default output port: write `<|port>`"))?;
+    if g.node(&name).is_some() {
+        return Err(format!("`{name}` is bound twice"));
+    }
+    if defs.defs.contains_key(&name) || g.structs.contains_key(&name) {
+        return Err(format!(
+            "`{name}` is already a def or a type; a step cannot take that name"
+        ));
+    }
     g.nodes.push(Node {
         name: name.clone(),
         op,
@@ -1229,6 +1272,9 @@ fn parse_fields(toks: &[Tok]) -> Result<Vec<(String, Ty)>, String> {
             return Err(format!("field `{name}` needs `: Type`"));
         }
         let (ty, next) = parse_ty(toks, i + 2)?;
+        if out.iter().any(|(f, _)| *f == name) {
+            return Err(format!("`{name}` is declared twice in this shape"));
+        }
         out.push((name, ty));
         i = next;
         match toks.get(i) {

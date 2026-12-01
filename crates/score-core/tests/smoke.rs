@@ -861,6 +861,53 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_name_declared_twice_is_refused_not_overwritten() {
+    // Every one of these used to keep the second declaration and say nothing,
+    // so the file said two things and the machine quietly picked one.
+    let cases = [
+        (
+            "a = lit(value: 1)\na = lit(value: 2)\n",
+            "`a` is bound twice",
+        ),
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\nf = lit(value: 3)\n",
+            "`f` is already a def or a type; a step cannot take that name",
+        ),
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\ndef f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\n",
+            "`def f` is declared twice",
+        ),
+        (
+            "struct P { a: Int, a: Text }\n",
+            "`a` is declared twice in this shape",
+        ),
+        (
+            "struct P { a: Int }\nstruct P { b: Int }\n",
+            "`struct P` is declared twice",
+        ),
+        (
+            "enum E { A }\nenum E { B }\n",
+            "`E` is already declared as something else",
+        ),
+        (
+            "enum E { A }\nenum F { A }\n",
+            "`A` is already a variant of `E`",
+        ),
+        ("const K = 1\nconst K = 2\n", "`const K` is declared twice"),
+        (
+            "def f(a: Int, b: Int) -> (out: Int) {\n  out = add(a: a, b: b)\n}\nn = lit(value: 1)\nr = f(a: n, a: 2, b: n)\n",
+            "`a` is given twice",
+        ),
+    ];
+    for (src, want) in cases {
+        let e = parser::parse(src).expect_err(src);
+        assert!(e.contains(want), "{src}\n{e}");
+        // Placed, like every other reading error.
+        assert!(e.starts_with("line "), "{src}\n{e}");
+    }
+}
+
+#[test]
 fn a_guard_is_checked_where_it_is_read() {
     // Both sides of a comparison are static — a port's type and a literal's —
     // so a guard that cannot hold is a reading error, not a run that dies at
