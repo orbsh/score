@@ -1,0 +1,28 @@
+# 一个 def 拿到和类型的参数就能 match 它：和类型不用每次都从构造器那一行流过来。
+# 臂的 def 在外面声明，体里照样看得见。
+enum Shape {
+  Circle { r: Int }
+  Rect { w: Int, h: Int }
+}
+
+def circle_area(r: Int) -> (out: Int) {
+  same = mul(a: r, b: r)
+  pi = lit(value: 3)
+  out = mul(a: same, b: pi)
+}
+
+def rect_area(w: Int, h: Int) -> (out: Int) {
+  out = mul(a: w, b: h)
+}
+
+def area_of(s: Shape) -> (out: Int) {
+  out = match(on: s, Circle: circle_area, Rect: rect_area)
+}
+
+c = Circle(r: 2)
+r = Rect(w: 2, h: 5)
+a = area_of(s: c)
+b = area_of(s: r)
+
+print(value: a)
+print(value: b)

@@ -338,6 +338,62 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn a_declaration_may_fit_on_its_line() {
+    // The compact form the README shows is the same declaration as the spread
+    // out one: the fingerprint is the graph, and both read to the same graph.
+    let inline = build(
+        "enum S { A { x: Int } B { y: Int } }\nstruct P { n: Text, a: Int }\n\
+         a = A(x: 1)\np = P(n: \"ada\", a: 36)\nprint(value: a)\n",
+    );
+    let split = build(
+        "enum S {\n  A { x: Int }\n  B { y: Int }\n}\n\
+         struct P {\n  n: Text\n  a: Int\n}\n\
+         a = A(x: 1)\np = P(n: \"ada\", a: 36)\nprint(value: a)\n",
+    );
+    assert_eq!(
+        inline.fingerprint(),
+        split.fingerprint(),
+        "the same declaration, written two ways"
+    );
+}
+
+#[test]
+fn a_def_may_match_on_the_sum_it_was_given() {
+    // A parameter whose declared type is a sum is enough to match on: the
+    // value does not have to come from a constructor on the same line.
+    let g = build(include_str!("../../../examples/visitor.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("a".to_string(), "out".to_string())),
+        Some(&Value::Int(12))
+    );
+    assert_eq!(
+        run.values.get(&("b".to_string(), "out".to_string())),
+        Some(&Value::Int(10))
+    );
+
+    // An arm declared outside the body is visible inside it, and an arm that
+    // is not a variant of that sum is still refused there.
+    let g = parser::parse(
+        "enum S {\n  A { x: Int }\n  B { y: Int }\n}\n\
+         def arm(x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n\
+         def use(s: S) -> (out: Int) {\n  out = match(on: s, A: arm, C: arm)\n}\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("not a variant of `S`"), "{e}");
+
+    // A type that is not a sum cannot be matched on at all.
+    let g = parser::parse(
+        "def arm(x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n\
+         def use(n: Int) -> (out: Int) {\n  out = match(on: n, A: arm)\n}\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("wants a variant"), "{e}");
+}
+
+#[test]
 fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
     // The condition does not hold, so the `[*]` arm is the one that delivers.
     let g = build("n = lit(value: 3)\nn -[out >= 5]-> print\nn -[*]-> print\n");

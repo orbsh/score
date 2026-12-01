@@ -39,7 +39,7 @@ pub fn parse(src: &str) -> Result<Graph, String> {
 
     let mut decls = Decls::default();
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
-    let mut g = parse_lines(&lines, &mut decls, &mut consts, None)?;
+    let mut g = parse_lines(&lines, &mut decls, &mut consts, None, &BTreeMap::new())?;
     g.consts = consts;
     debug_assert_eq!(g.ctors, decls.ctors);
     debug_assert_eq!(g.structs, decls.structs);
@@ -112,8 +112,15 @@ fn parse_lines(
     defs: &mut Decls,
     consts: &mut BTreeMap<String, Value>,
     params: Option<&[(String, Ty)]>,
+    outer: &BTreeMap<String, Body>,
 ) -> Result<Graph, String> {
-    let mut g = Graph::default();
+    // Bodies declared before this scope are visible while it is read: a body
+    // is parsed before its own graph inherits `defs`, so without them a `match`
+    // inside it could not name an arm declared outside.
+    let mut g = Graph {
+        defs: outer.clone(),
+        ..Graph::default()
+    };
     if let Some(ps) = params {
         for (name, ty) in ps {
             g.nodes.push(Node {
@@ -183,7 +190,7 @@ fn parse_lines(
                 if j == lines.len() {
                     return Err(format!("`def {name}` has no closing `}}`"));
                 }
-                let body = parse_lines(&lines[i + 1..j], defs, consts, Some(&def_params))?;
+                let body = parse_lines(&lines[i + 1..j], defs, consts, Some(&def_params), &g.defs)?;
                 let decorated = std::mem::take(&mut attrs);
                 if !decorated.is_empty() {
                     defs.attrs.insert(name.clone(), decorated);
@@ -230,32 +237,47 @@ fn parse_lines(
                 if !matches!(line.get(2), Some(Tok::LBrace)) {
                     return Err(format!("`enum {name}` needs `{{`"));
                 }
-                let mut j = i + 1;
+                // Variants are read as a token stream rather than line by
+                // line, so `enum Shape { Circle { r: Int } Rect { w: Int } }`
+                // and one variant per line are the same declaration.
+                let (body, j) = brace_body(lines, i, 3)
+                    .ok_or_else(|| format!("`enum {name}` has no closing `}}`"))?;
                 let mut tags: Vec<String> = Vec::new();
-                while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
-                    let v = &lines[j];
-                    let tag = match v.first() {
-                        Some(Tok::Ident(t)) => t.clone(),
+                let mut k = 0usize;
+                while k < body.len() {
+                    let tag = match &body[k] {
+                        Tok::Ident(t) => t.clone(),
                         other => {
                             return Err(format!(
                                 "`enum {name}`: expected a variant, got {other:?}"
                             ));
                         }
                     };
-                    let fields = match v.get(1) {
-                        Some(Tok::LBrace) => {
-                            if v.last() != Some(&Tok::RBrace) {
-                                return Err(format!(
-                                    "`enum {name}.{tag}`: close its fields on the same line"
-                                ));
+                    k += 1;
+                    let mut fields: Vec<(String, Ty)> = Vec::new();
+                    if body.get(k) == Some(&Tok::LBrace) {
+                        let start = k + 1;
+                        let mut end = start;
+                        let mut depth = 1usize;
+                        while end < body.len() {
+                            match body[end] {
+                                Tok::LBrace => depth += 1,
+                                Tok::RBrace => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
                             }
-                            parse_fields(&v[2..v.len() - 1])?
+                            end += 1;
                         }
-                        Some(other) => {
-                            return Err(format!("`enum {name}.{tag}`: unexpected {other:?}"));
+                        if end >= body.len() {
+                            return Err(format!("`enum {name}.{tag}`: close its `}}`"));
                         }
-                        None => Vec::new(),
-                    };
+                        fields = parse_fields(&body[start..end])?;
+                        k = end + 1;
+                    }
                     tags.push(tag.clone());
                     let ctor = Ctor {
                         sum: name.clone(),
@@ -266,10 +288,6 @@ fn parse_lines(
                     // which asks the graph, not the parser's own tables.
                     g.ctors.insert(tag.clone(), ctor.clone());
                     defs.ctors.insert(tag, ctor);
-                    j += 1;
-                }
-                if j == lines.len() {
-                    return Err(format!("`enum {name}` has no closing `}}`"));
                 }
                 if tags.is_empty() {
                     return Err(format!("`enum {name}` has no variants"));
@@ -288,14 +306,24 @@ fn parse_lines(
                 if !matches!(line.get(2), Some(Tok::LBrace)) {
                     return Err(format!("`struct {name}` needs `{{`"));
                 }
-                let mut j = i + 1;
+                // Fields are one per line, with or without commas; the whole
+                // declaration may also fit on its line, where the commas are
+                // what separate them.
+                let tail = &line[3..];
                 let mut fields: Vec<(String, Ty)> = Vec::new();
-                while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
-                    fields.extend(parse_fields(&lines[j])?);
+                let mut j = i;
+                if let Some(end) = tail.iter().position(|t| *t == Tok::RBrace) {
+                    fields = parse_fields(&tail[..end])?;
+                } else {
+                    fields.extend(parse_fields(tail)?);
                     j += 1;
-                }
-                if j == lines.len() {
-                    return Err(format!("`struct {name}` has no closing `}}`"));
+                    while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
+                        fields.extend(parse_fields(&lines[j])?);
+                        j += 1;
+                    }
+                    if j == lines.len() {
+                        return Err(format!("`struct {name}` has no closing `}}`"));
+                    }
                 }
                 g.structs.insert(name.clone(), fields.clone());
                 defs.structs.insert(name.clone(), fields);
@@ -955,6 +983,38 @@ fn parse_step(
         },
         i,
     ))
+}
+
+/// The tokens between a declaration's `{` and its matching `}`, which may be
+/// on the opening line or many lines below. `None` when there is no match.
+fn brace_body(lines: &[Vec<Tok>], start: usize, from: usize) -> Option<(Vec<Tok>, usize)> {
+    let mut body: Vec<Tok> = Vec::new();
+    let mut depth = 1usize;
+    let mut i = start;
+    let mut at = from;
+    while i < lines.len() {
+        let line = &lines[i];
+        while at < line.len() {
+            match line[at] {
+                Tok::LBrace => {
+                    depth += 1;
+                    body.push(Tok::LBrace);
+                }
+                Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((body, i));
+                    }
+                    body.push(Tok::RBrace);
+                }
+                ref t => body.push(t.clone()),
+            }
+            at += 1;
+        }
+        i += 1;
+        at = 0;
+    }
+    None
 }
 
 fn parse_fields(toks: &[Tok]) -> Result<Vec<(String, Ty)>, String> {

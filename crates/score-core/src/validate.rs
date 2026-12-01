@@ -281,13 +281,23 @@ fn check_match(g: &Graph, n: &Node, by_name: &BTreeMap<&str, &Node>) -> Result<(
         Arg::Lit(_) => return Err(format!("`{}.on` must be a node, not a literal", n.name)),
         Arg::Sub(_) => return Err(format!("`{}.on` must be a value", n.name)),
     };
-    let ctor = g.ctors.get(&src.op).ok_or_else(|| {
-        format!(
-            "`{}.on` wants a variant, but `{}` is `{}`",
-            n.name, src.name, src.op
-        )
-    })?;
-    let sum = ctor.sum.clone();
+    // Usually the value comes from a constructor, which names its own sum. It
+    // may also be a parameter whose declared type is already that sum — the
+    // reason a def can take a `Shape` and match on it at all.
+    let sum = match g.ctors.get(&src.op) {
+        Some(ctor) => ctor.sum.clone(),
+        None => match known_ty(g, by_name, src, 0) {
+            Ty::Named(name) if g.ctors.values().any(|c| c.sum == name) => name,
+            other => {
+                return Err(format!(
+                    "`{}.on` wants a variant, but `{}` is `{}`",
+                    n.name,
+                    src.name,
+                    other.name()
+                ));
+            }
+        },
+    };
     let mut have: BTreeSet<&str> = BTreeSet::new();
     let mut fallback = false;
     for (k, a) in &n.args {
