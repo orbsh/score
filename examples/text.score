@@ -1,0 +1,13 @@
+# Text as something to take apart, not just to join.
+
+line = trim(text: "  score, graph, policy  ")
+parts = split(text: line, on: ", ")
+dashed = replace(text: line, from: ", ", to: "-")
+has_graph = contains(text: line, needle: "graph")
+n = len(x: parts)
+
+print(value: line)
+print(value: parts)
+print(value: dashed)
+print(value: has_graph)
+print(value: n)

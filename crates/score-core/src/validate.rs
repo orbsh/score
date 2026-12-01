@@ -202,6 +202,11 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                 ));
             }
             if !has_arg && !has_edge {
+                // An optional port may be left alone; the operator supplies
+                // its default.
+                if ops::optional(&n.op).contains(&port.as_str()) {
+                    continue;
+                }
                 return Err(format!("input `{}.{port}` has no source", n.name));
             }
         }

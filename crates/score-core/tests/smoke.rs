@@ -338,6 +338,109 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn a_connective_waits_for_both_of_its_inputs() {
+    // `&&` in a guard can skip its right side. A node cannot: it fires only
+    // when both inputs are there. So a false left side does not make a false
+    // `and` — the node simply never fires.
+    let g = build(
+        "f = lit(value: false)\nn = lit(value: true)\noff = not(b: n)\n\
+         gate = not(b: off, when: off)\nt = and(a: f, b: gate)\nprint(value: t)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let out = |run: &exec::Run, node: &str| {
+        run.values
+            .get(&(node.to_string(), "out".to_string()))
+            .cloned()
+    };
+    assert_eq!(out(&run, "f"), Some(Value::Bool(false)));
+    assert_eq!(out(&run, "t"), None, "short-circuiting would have fired");
+
+    // A Bool is not an Int under another name: `and` refuses the other type at
+    // validation time, where C would have accepted any non-zero number.
+    let g =
+        parser::parse("one = lit(value: 1)\nsame = gt(a: one, b: one)\nt = and(a: same, b: one)\n")
+            .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("wants Bool, got Int"), "{e}");
+
+    let g = build(
+        "t = lit(value: true)\nf = not(b: t)\nboth = and(a: t, b: f)\n\
+         either = or(a: t, b: f)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(out(&run, "f"), Some(Value::Bool(false)));
+    assert_eq!(out(&run, "both"), Some(Value::Bool(false)));
+    assert_eq!(out(&run, "either"), Some(Value::Bool(true)));
+}
+#[test]
+fn text_comes_apart_and_goes_back_together() {
+    let g = build(
+        "line = trim(text: \"  a, b  \")\nparts = split(text: line, on: \", \")\n\
+         dashed = replace(text: line, from: \", \", to: \"-\")\n\
+         has = contains(text: line, needle: \"b\")\nn = len(x: parts)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let out = |run: &exec::Run, node: &str| {
+        run.values
+            .get(&(node.to_string(), "out".to_string()))
+            .cloned()
+    };
+    assert_eq!(out(&run, "line"), Some(Value::Text("a, b".to_string())));
+    assert_eq!(
+        out(&run, "parts"),
+        Some(Value::List(vec![
+            Value::Text("a".to_string()),
+            Value::Text("b".to_string())
+        ]))
+    );
+    assert_eq!(out(&run, "dashed"), Some(Value::Text("a-b".to_string())));
+    assert_eq!(out(&run, "has"), Some(Value::Bool(true)));
+    assert_eq!(out(&run, "n"), Some(Value::Int(2)));
+
+    // An empty text splits into one empty piece, so the pieces always join
+    // back to what came in; splitting on nothing is refused.
+    let g = build("t = lit(value: \"\")\nxs = split(text: t, on: \",\")\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        out(&run, "xs"),
+        Some(Value::List(vec![Value::Text(String::new())]))
+    );
+
+    let g = build("t = lit(value: \"ab\")\nxs = split(text: t, on: \"\")\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("needs something to split on"), "{e}");
+}
+
+#[test]
+fn a_range_may_say_where_it_starts_and_how_it_steps() {
+    let ints = |xs: Vec<i64>| Some(Value::List(xs.into_iter().map(Value::Int).collect()));
+    let out = |run: &exec::Run, node: &str| {
+        run.values
+            .get(&(node.to_string(), "out".to_string()))
+            .cloned()
+    };
+
+    // Left alone they are the 0, 1, 2 it always was.
+    let g = build(
+        "up = range(n: 3)\nby_ten = range(n: 3, from: 5, step: 10)\n\
+                   down = range(n: 4, from: 10, step: -3)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(out(&run, "up"), ints(vec![0, 1, 2]));
+    assert_eq!(out(&run, "by_ten"), ints(vec![5, 15, 25]));
+    assert_eq!(out(&run, "down"), ints(vec![10, 7, 4, 1]));
+
+    let g = build("xs = range(n: 2, step: 0)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("step that is not zero"), "{e}");
+
+    // Stepping past the end of the integer is reported, not wrapped.
+    let g = build("xs = range(n: 3, from: 9223372036854775807, step: 1)\n");
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert!(e.contains("`range` overflows"), "{e}");
+}
+
+#[test]
 fn one_name_answers_for_two_shapes() {
     // `len` is one question: how many characters, how many items.
     let g = build(

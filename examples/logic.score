@@ -1,0 +1,12 @@
+# The three connectives as nodes. Inside a guard they short-circuit; here they
+# cannot, because a node fires only when both of its inputs are there.
+
+temp = lit(value: 41)
+warm = gt(a: temp, b: 30)
+cold = not(b: warm)
+both = and(a: warm, b: cold)
+either = or(a: cold, b: warm)
+
+print(value: cold)
+print(value: both)
+print(value: either)

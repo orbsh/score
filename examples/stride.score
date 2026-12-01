@@ -1,0 +1,10 @@
+# `range` counts elements; where they start and how they step is optional.
+# Unwired, it is the 0, 1, 2 it always was.
+
+up = range(n: 3)
+by_ten = range(n: 3, from: 5, step: 10)
+down = range(n: 4, from: 10, step: -3)
+
+print(value: up)
+print(value: by_ten)
+print(value: down)

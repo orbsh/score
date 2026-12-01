@@ -603,6 +603,19 @@ fn parse_step(
                 .ok_or_else(|| format!("missing value for `{port}`"))?;
             let arg = match tok {
                 Tok::Int(n) => Arg::Lit(Value::Int(*n)),
+                // A negative literal is a minus and a number in this position:
+                // there are no expressions here, so a leading `-` can only be
+                // the sign of the value. `i64::MIN` still has no spelling —
+                // its magnitude does not fit in a positive literal.
+                Tok::Minus => match toks.get(i + 1) {
+                    Some(Tok::Int(n)) => {
+                        i += 1;
+                        Arg::Lit(Value::Int(-n))
+                    }
+                    other => {
+                        return Err(format!("bad argument value {other:?}"));
+                    }
+                },
                 Tok::Str(s) => Arg::Lit(Value::Text(s.clone())),
                 Tok::Ident(n) if n == "true" => Arg::Lit(Value::Bool(true)),
                 Tok::Ident(n) if n == "false" => Arg::Lit(Value::Bool(false)),

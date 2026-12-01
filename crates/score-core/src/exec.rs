@@ -201,6 +201,13 @@ fn next_action<'a>(
                 }
                 None => {
                     let key = (node.name.clone(), port.clone());
+                    // An optional port with nothing on it is not waited for:
+                    // the operator supplies its default.
+                    if !f.values.contains_key(&key)
+                        && ops::optional(&node.op).contains(&port.as_str())
+                    {
+                        continue;
+                    }
                     wired.push(port.clone());
                     match f.values.get(&key) {
                         Some(v) => {

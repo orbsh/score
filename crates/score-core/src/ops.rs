@@ -48,6 +48,27 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "min",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "max",
+                Sig {
+                    ins: vec![("a", Ty::Int), ("b", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
+                "abs",
+                Sig {
+                    ins: vec![("x", Ty::Int)],
+                    outs: vec![("out", Ty::Int)],
+                },
+            ),
+            (
                 "div",
                 Sig {
                     ins: vec![("a", Ty::Int), ("b", Ty::Int)],
@@ -66,6 +87,34 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 Sig {
                     ins: vec![("text", Ty::Text)],
                     outs: vec![("out", Ty::Text)],
+                },
+            ),
+            (
+                "trim",
+                Sig {
+                    ins: vec![("text", Ty::Text)],
+                    outs: vec![("out", Ty::Text)],
+                },
+            ),
+            (
+                "split",
+                Sig {
+                    ins: vec![("text", Ty::Text), ("on", Ty::Text)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Text)))],
+                },
+            ),
+            (
+                "replace",
+                Sig {
+                    ins: vec![("text", Ty::Text), ("from", Ty::Text), ("to", Ty::Text)],
+                    outs: vec![("out", Ty::Text)],
+                },
+            ),
+            (
+                "contains",
+                Sig {
+                    ins: vec![("text", Ty::Text), ("needle", Ty::Text)],
+                    outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
@@ -92,7 +141,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "range",
                 Sig {
-                    ins: vec![("n", Ty::Int)],
+                    ins: vec![("n", Ty::Int), ("from", Ty::Int), ("step", Ty::Int)],
                     outs: vec![("out", Ty::List(Box::new(Ty::Int)))],
                 },
             ),
@@ -262,6 +311,27 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
+                "not",
+                Sig {
+                    ins: vec![("b", Ty::Bool)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "and",
+                Sig {
+                    ins: vec![("a", Ty::Bool), ("b", Ty::Bool)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
+                "or",
+                Sig {
+                    ins: vec![("a", Ty::Bool), ("b", Ty::Bool)],
+                    outs: vec![("out", Ty::Bool)],
+                },
+            ),
+            (
                 "eq",
                 Sig {
                     ins: vec![("a", Ty::Any), ("b", Ty::Any)],
@@ -359,6 +429,16 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
 }
 
 /// An operator that takes its arguments as fields rather than as named ports.
+/// Ports a node may leave unwired, taking their default instead of waiting for
+/// an edge. This is what keeps `range` one name when it grew `from` and
+/// `step`: an optional argument is cheaper to carry than a second operator.
+pub fn optional(op: &str) -> &'static [&'static str] {
+    match op {
+        "range" => &["from", "step"],
+        _ => &[],
+    }
+}
+
 pub fn is_variadic(op: &str) -> bool {
     op == "record"
 }
@@ -416,6 +496,24 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 .map(Value::Int)
                 .ok_or_else(|| format!("`add` overflows: {a} + {b}"))
         }
+        "min" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            Ok(Value::Int(a.min(b)))
+        }
+        "max" => {
+            let a = as_int(op, "a", &get("a")?)?;
+            let b = as_int(op, "b", &get("b")?)?;
+            Ok(Value::Int(a.max(b)))
+        }
+        // `abs` is checked like the rest: the one integer whose absolute value
+        // does not fit is reported instead of wrapping to itself.
+        "abs" => {
+            let x = as_int(op, "x", &get("x")?)?;
+            x.checked_abs()
+                .map(Value::Int)
+                .ok_or_else(|| format!("`abs` overflows: {x}"))
+        }
         "sub" => {
             let a = as_int(op, "a", &get("a")?)?;
             let b = as_int(op, "b", &get("b")?)?;
@@ -454,6 +552,43 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let v = get("text")?;
             Ok(Value::Text(as_text(op, "text", &v)?.to_uppercase()))
         }
+        "trim" => {
+            let v = get("text")?;
+            Ok(Value::Text(as_text(op, "text", &v)?.trim().to_string()))
+        }
+        "split" => {
+            let v = get("text")?;
+            let on = get("on")?;
+            let text = as_text(op, "text", &v)?;
+            let on = as_text(op, "on", &on)?;
+            if on.is_empty() {
+                return Err("`split` needs something to split on".to_string());
+            }
+            // An empty text is one empty piece, not zero pieces: the result
+            // always joins back to the input.
+            Ok(Value::List(
+                text.split(on).map(|s| Value::Text(s.to_string())).collect(),
+            ))
+        }
+        "replace" => {
+            let v = get("text")?;
+            let from = get("from")?;
+            let to = get("to")?;
+            let text = as_text(op, "text", &v)?;
+            let from = as_text(op, "from", &from)?;
+            let to = as_text(op, "to", &to)?;
+            if from.is_empty() {
+                return Err("`replace` needs something to find".to_string());
+            }
+            Ok(Value::Text(text.replace(from, to)))
+        }
+        "contains" => {
+            let v = get("text")?;
+            let needle = get("needle")?;
+            let text = as_text(op, "text", &v)?;
+            let needle = as_text(op, "needle", &needle)?;
+            Ok(Value::Bool(text.contains(needle)))
+        }
         "len" => {
             // One question, two shapes: how many characters, how many items.
             let v = get("x")?;
@@ -489,7 +624,30 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             if n < 0 {
                 return Err("`range` wants a count that is not negative".to_string());
             }
-            Ok(Value::List((0..n).map(Value::Int).collect()))
+            // `from` and `step` are optional: unwired, the range starts at 0
+            // and goes up by one, which is what it did before it had them.
+            let from = match args.get("from") {
+                Some(v) => as_int(op, "from", v)?,
+                None => 0,
+            };
+            let step = match args.get("step") {
+                Some(v) => as_int(op, "step", v)?,
+                None => 1,
+            };
+            if step == 0 {
+                return Err("`range` wants a step that is not zero".to_string());
+            }
+            let mut out = Vec::new();
+            let mut n = n;
+            let mut cur = from;
+            while n > 0 {
+                out.push(Value::Int(cur));
+                cur = cur
+                    .checked_add(step)
+                    .ok_or_else(|| format!("`range` overflows at {cur} + {step}"))?;
+                n -= 1;
+            }
+            Ok(Value::List(out))
         }
         "sum" => {
             let xs = get("xs")?;
@@ -604,6 +762,16 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             };
             Ok(Value::Bool(out))
         }
+        // The three connectives as nodes. They are not short-circuiting: a
+        // node fires when both inputs are there, so `and` cannot skip its
+        // right side the way `&&` can inside a guard.
+        "not" => Ok(Value::Bool(!as_bool(op, "b", &get("b")?)?)),
+        "and" => Ok(Value::Bool(
+            as_bool(op, "a", &get("a")?)? && as_bool(op, "b", &get("b")?)?,
+        )),
+        "or" => Ok(Value::Bool(
+            as_bool(op, "a", &get("a")?)? || as_bool(op, "b", &get("b")?)?,
+        )),
         "gt" => {
             let a = get("a")?;
             let b = get("b")?;
@@ -734,6 +902,16 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             }
         }
         other => Err(format!("unknown operator `{other}`")),
+    }
+}
+
+fn as_bool(op: &str, port: &str, v: &Value) -> Result<bool, String> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        other => Err(format!(
+            "`{op}`.{port} wants Bool, got {}",
+            type_of(other).name()
+        )),
     }
 }
 
