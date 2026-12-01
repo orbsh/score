@@ -82,6 +82,17 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     {
         return a;
     }
+    // A list in, the same list out: these cut or reorder, they do not reshape.
+    // `filter` takes a def, so its element type cannot come from an input; it
+    // is the input list's type. `map` reshapes, and gets its type at the parse
+    // site from the def's declared output.
+    if matches!(
+        n.op.as_str(),
+        "take" | "drop" | "reverse" | "sort" | "sort_by" | "filter"
+    ) && let Some(t @ Ty::List(_)) = arg_ty(g, by_name, n, "xs", depth)
+    {
+        return t;
+    }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.
     if n.op == "get" {

@@ -937,7 +937,18 @@ fn parse_step(
             },
             _ => return Err(format!("`{op}` needs `f: <def>`")),
         };
+        let def_name = sub.def.clone();
         args.insert("f".to_string(), Arg::Sub(Box::new(sub)));
+        // `map` reshapes the elements, so its type is the def's declared
+        // output — the table can only say `List<Any>`. `filter` and the rest
+        // keep the input's type, which the checker reads from the input.
+        if op == "map"
+            && let Some(def) = defs.defs.get(&def_name)
+            && let Some((_, ty)) = def.outs.first()
+        {
+            g.node_tys
+                .insert(name.clone(), Ty::List(Box::new(ty.clone())));
+        }
     }
 
     let sig = ops::signature(&op).ok_or_else(|| format!("unknown operator or def `{op}`"))?;

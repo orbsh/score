@@ -338,6 +338,42 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
 }
 
 #[test]
+fn map_takes_the_element_type_its_body_promises() {
+    // A def that declares `out: Int` makes `map` give a `List<Int>`; before
+    // this it was `List<Any>` and went into a `List<Text>` port unnoticed.
+    let e = parser::parse(
+        "def dbl(n: Int) -> (out: Int) {\n  out = mul(a: n, b: n)\n}\n\
+         def first_text(xs: List<Text>) -> (out: Text) {\n  out = at(xs: xs, index: 0)\n}\n\
+         xs = range(n: 3)\nys = map(xs: xs, f: dbl)\nr = first_text(xs: ys)\n",
+    )
+    .expect_err("must be invalid");
+    assert!(e.contains("wants List<Text>, got List<Int>"), "{e}");
+
+    // Cutting or reordering a list does not change what it holds.
+    let e = parser::parse(
+        "def first_text(xs: List<Text>) -> (out: Text) {\n  out = at(xs: xs, index: 0)\n}\n\
+         xs = range(n: 3)\nys = take(xs: xs, n: 2)\nr = first_text(xs: ys)\n",
+    )
+    .expect_err("must be invalid");
+    assert!(e.contains("got List<Int>"), "{e}");
+
+    // And when the body does promise text, the same program is fine.
+    let g = build(
+        "def shout(t: Text) -> (out: Text) {\n  out = upper(text: t)\n}\n\
+         xs = split(text: \"a,b\", on: \",\")\nys = map(xs: xs, f: shout)\n\
+         zs = reverse(xs: ys)\nprint(value: zs)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("zs".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Text("B".to_string()),
+            Value::Text("A".to_string())
+        ]))
+    );
+}
+
+#[test]
 fn a_declaration_may_fit_on_its_line() {
     // The compact form the README shows is the same declaration as the spread
     // out one: the fingerprint is the graph, and both read to the same graph.
