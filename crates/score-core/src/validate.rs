@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{Arg, Expr, Graph, Guard, Node};
+use crate::ast::{Arg, BinOp, Expr, Graph, Guard, Node};
 use crate::ops;
 use crate::types::known_ty;
 use crate::value::{Ty, Value, accepts, type_of};
@@ -216,8 +216,32 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
         if let Guard::When(expr) = &e.guard
             && let Some((_, outs)) = ports(g, &sn.op)
         {
-            let names: Vec<String> = outs.into_iter().map(|(p, _)| p).collect();
+            // The condition reads the port this edge leaves, and the checker's
+            // own type for that node is the sharper one — `lit` is `Int`, not
+            // `Any` — which is what makes a bad guard a reading error.
+            let outs: Vec<(String, Ty)> = outs
+                .into_iter()
+                .map(|(p, t)| {
+                    if p == e.from.1 {
+                        (p, sty.clone())
+                    } else {
+                        (p, t)
+                    }
+                })
+                .collect();
+            let names: Vec<String> = outs.iter().map(|(p, _)| p.clone()).collect();
             check_expr(expr, &e.from.0, &names).map_err(|m| place(e.line, m))?;
+            // The types as well, since both sides are known here: a guard that
+            // compares an Int port to a text, or that is not a Bool at all, used
+            // to be accepted and then die at the first arrival with a message
+            // naming no line. A reading error belongs to the reading.
+            let ty = ty_of_expr(expr, &outs).map_err(|m| place(e.line, m))?;
+            if !accepts(&Ty::Bool, &ty) {
+                return Err(place(
+                    e.line,
+                    format!("a condition must be Bool, got {}", ty.name()),
+                ));
+            }
         }
     }
 
@@ -465,6 +489,91 @@ fn check_named(g: &Graph, ty: &Ty, what: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// What a condition will evaluate to, with the port types in hand.
+///
+/// A dynamic type stops the question rather than guessing: what comes out of a
+/// `Record` cannot be known until the run, so a guard that reads one is left to
+/// the runtime. Everything else is decided here.
+fn ty_of_expr(e: &Expr, outs: &[(String, Ty)]) -> Result<Ty, String> {
+    fn dynamic(t: &Ty) -> bool {
+        matches!(t, Ty::Any | Ty::Record | Ty::Union(_))
+    }
+    fn symbol(op: &BinOp) -> &'static str {
+        match op {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+    match e {
+        Expr::Lit(v) => Ok(type_of(v)),
+        Expr::Local(name) => outs
+            .iter()
+            .find(|(p, _)| p == name)
+            .map(|(_, t)| t.clone())
+            .ok_or_else(|| format!("`{name}` is not a port of the node")),
+        Expr::Not(x) => {
+            let t = ty_of_expr(x, outs)?;
+            if !dynamic(&t) && !accepts(&Ty::Bool, &t) {
+                return Err(format!("`!` wants Bool, got {}", t.name()));
+            }
+            Ok(Ty::Bool)
+        }
+        Expr::Bin(op, a, b) => {
+            let ta = ty_of_expr(a, outs)?;
+            let tb = ty_of_expr(b, outs)?;
+            let known = !dynamic(&ta) && !dynamic(&tb);
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                    if known && !(accepts(&Ty::Int, &ta) && accepts(&Ty::Int, &tb)) {
+                        return Err(format!(
+                            "`{}` works on Int, got {} and {}",
+                            symbol(op),
+                            ta.name(),
+                            tb.name()
+                        ));
+                    }
+                    Ok(Ty::Int)
+                }
+                BinOp::And | BinOp::Or => {
+                    if known && !(accepts(&Ty::Bool, &ta) && accepts(&Ty::Bool, &tb)) {
+                        return Err(format!(
+                            "`{}` wants Bool, got {} and {}",
+                            symbol(op),
+                            ta.name(),
+                            tb.name()
+                        ));
+                    }
+                    Ok(Ty::Bool)
+                }
+                BinOp::Eq | BinOp::Ne => Ok(Ty::Bool),
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let same = (accepts(&Ty::Int, &ta) && accepts(&Ty::Int, &tb))
+                        || (accepts(&Ty::Text, &ta) && accepts(&Ty::Text, &tb));
+                    if known && !same {
+                        return Err(format!(
+                            "`{}` compares Int with Int or Text with Text, got {} and {}",
+                            symbol(op),
+                            ta.name(),
+                            tb.name()
+                        ));
+                    }
+                    Ok(Ty::Bool)
+                }
+            }
+        }
+    }
 }
 
 fn check_expr(e: &Expr, src: &str, outs: &[String]) -> Result<(), String> {

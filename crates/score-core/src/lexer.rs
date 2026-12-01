@@ -254,6 +254,14 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 out.push((line, Tok::Slash));
                 i += 1;
             }
+            // A dot is the mistake of someone who has read the error messages:
+            // those name values by path (`purchase.buyer.name`), while the source
+            // reads a field with `get` and a condition names a port bare.
+            '.' => {
+                return Err(format!(
+                    "line {line}: a path is not written with dots: read a field with `get(r: ..., key: \"...\")`, and a condition names the ports of the node it leaves (`out > 1`)"
+                ));
+            }
             other => return Err(format!("line {line}: unexpected character `{other}`")),
         }
     }

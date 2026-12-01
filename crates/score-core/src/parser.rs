@@ -1671,6 +1671,12 @@ impl ExprParser<'_> {
                 }
                 Ok(e)
             }
+            // A condition is a value: `out >` or `-[->]` has nothing on one
+            // side, and `None` is not a word to show a reader.
+            None => {
+                Err("a condition ends early: an operator needs a value on both sides".to_string())
+            }
+            Some(Tok::RParen) => Err("a condition has a `)` with no value before it".to_string()),
             other => Err(format!("bad expression at {other:?}")),
         }
     }

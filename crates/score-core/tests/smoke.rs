@@ -861,6 +861,46 @@ fn a_def_body_shows_in_the_listing() {
 }
 
 #[test]
+fn a_guard_is_checked_where_it_is_read() {
+    // Both sides of a comparison are static — a port's type and a literal's —
+    // so a guard that cannot hold is a reading error, not a run that dies at
+    // the first arrival with a message naming no line.
+    let e = parser::parse("n = lit(value: 5)\nn -[out > \"x\"]-> print\nn -[*]-> print\n")
+        .expect("parse");
+    let e = validate::validate(&e).expect_err("must be invalid");
+    assert_eq!(
+        e,
+        "line 2: `>` compares Int with Int or Text with Text, got Int and Text"
+    );
+
+    let g = parser::parse("n = lit(value: 5)\nn -[out]-> print\nn -[*]-> print\n").expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert_eq!(e, "line 2: a condition must be Bool, got Int");
+
+    // Arithmetic and the connectives are checked the same way.
+    let g = parser::parse("t = lit(value: \"a\")\nt -[out + 1 > 2]-> print\nt -[*]-> print\n")
+        .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert_eq!(e, "line 2: `+` works on Int, got Text and Int");
+
+    // A guard over a dynamic port cannot be decided by reading, so it is left
+    // to the run rather than refused.
+    let g = parser::parse(
+        "r = record(a: 1)\nv = get(r: r, key: \"a\")\nv -[out > 0]-> print\nv -[*]-> print\n",
+    )
+    .expect("parse");
+    validate::validate(&g).expect("a record's field is not known until the run");
+
+    // A condition that ends early says so instead of naming `None`.
+    let e = parser::parse("n = lit(value: 5)\nn -[out >]-> print\nn -[*]-> print\n")
+        .expect_err("must not parse");
+    assert!(
+        e.contains("a condition ends early: an operator needs a value on both sides"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_name_is_a_step_and_an_alias_says_so() {
     // `b = a` used to be accepted and dropped: the program lost the line and
     // then failed on a node nobody could see.
