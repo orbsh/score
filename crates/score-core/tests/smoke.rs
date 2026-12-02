@@ -870,6 +870,30 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_failure_in_an_arm_says_which_arm_it_was() {
+    // A `match` runs one arm, so its failure names that arm — the same shape a
+    // container uses for the element it was working on.
+    let g = build(
+        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = A(v: n)\nm = match(on: a, A: boom, B: ok)\nprint(value: m)\n\ndef boom(v: Int) -> (out: Int) {\n  out = div(a: v, b: 0)\n}\ndef ok(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
+    );
+    let e = exec::run(&g, false).expect_err("must divide by zero");
+    assert_eq!(
+        e,
+        "`m` (line 4): `match` on `A`: `m.A/out` (line 8): `div` by zero: 2 / 0"
+    );
+
+    // The default arm says so, and still says which tag it caught.
+    let g = build(
+        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = B(v: n)\nm = match(on: a, A: ok, [*]: boom)\nprint(value: m)\n\ndef boom() -> (out: Int) {\n  out = div(a: 1, b: 0)\n}\ndef ok(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
+    );
+    let e = exec::run(&g, false).expect_err("must divide by zero");
+    assert_eq!(
+        e,
+        "`m` (line 4): `match` on `B` (the default arm): `m.default/out` (line 8): `div` by zero: 1 / 0"
+    );
+}
+
+#[test]
 fn a_failure_in_a_body_says_which_element_it_was() {
     // A container runs one template per element, so a failure inside it is
     // about one value out of many: the index is the difference between "the

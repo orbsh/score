@@ -1044,7 +1044,12 @@ fn run_match(
             .ok_or_else(|| format!("`match.{tag}` wants the field `{param}`"))?;
         seed.insert((param.clone(), port.clone()), v);
     }
-    let run = run_from(&sub.graph, false, &seed, 0)?;
+    // Which arm ran is what the reader needs when it fails, the way a
+    // container says which element: both are one body out of many.
+    let run = run_from(&sub.graph, false, &seed, 0).map_err(|e| match subs.get(tag.as_str()) {
+        Some(_) => format!("`match` on `{tag}`: {e}"),
+        None => format!("`match` on `{tag}` (the default arm): {e}"),
+    })?;
     run.values
         .get(&sub.output)
         .cloned()
