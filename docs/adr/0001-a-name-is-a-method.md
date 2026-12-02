@@ -2,7 +2,7 @@
 
 **状态**：在用（2026-12-02）。已落地：方法表、层、glob、deny、fallback。未落地：挂起点（`Answer::Pending`）。**日期**：2026-12-02
 
-设计与动机在 [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)。跨仓的三段：effector `docs/adr/0007-a-carrier-gets-a-table.md`、aura `docs/adr/0055-the-table-is-the-hosts.md`、gravity `docs/adr/0019-schematic-becomes-score.md`。
+设计与动机在 [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)。跨仓的三段：effector `docs/adr/0007-a-carrier-gets-a-table.md`、aura `docs/adr/0055-the-table-is-the-hosts.md`、gravity `docs/adr/0019-gravity-submits-a-job.md`。
 
 ## 背景
 
@@ -94,4 +94,4 @@ CLI 带 `std` 和它上面的一小层 `rand` 集合，没有 `recall`，所以 
 - [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)：设计与动机。
 - effector `docs/adr/0007-a-carrier-gets-a-table.md`：载体把宿主的层接上来。
 - aura `docs/adr/0055-the-table-is-the-hosts.md`：宿主把名字变成 booth 调用；查不查归 Job。
-- gravity `docs/adr/0019-schematic-becomes-score.md`：谁写这些程序。
+- gravity `docs/adr/0019-gravity-submits-a-job.md`：谁写这些程序。
