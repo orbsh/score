@@ -675,6 +675,20 @@ fn a_recursion_stops_because_the_other_arm_never_fires() {
         Some(&Value::Int(120))
     );
 
+    // Two defs may call each other: neither is "before" the other, because the
+    // headers of the whole file are read first. Each level still needs its own
+    // guard, since a merge takes whichever arm fired.
+    let g = build(include_str!("../../../examples/mutual.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("a".to_string(), "out".to_string())),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        run.values.get(&("b".to_string(), "out".to_string())),
+        Some(&Value::Bool(true))
+    );
+
     // `when` is a condition, not a port: a node that never holds simply never
     // fires, and nothing downstream is required to have a value.
     let g = build(

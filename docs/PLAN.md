@@ -16,7 +16,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：118 测试（smoke 109 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
+- **验收现状**：118 测试（smoke 109 + cli 6 + nonsense 3）、clippy `-D warnings` 0、39 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
 
 ## 语言表面
 
@@ -28,7 +28,7 @@
 - 环靠条件终止：回边是带条件的臂，条件不成立那一轮不投递；初值来自同端口的普通边（没有单独的 seed 节点）。无条件回边被 validate 拒。条件永不失败的环是 service run（[92](ideas/92-streams-and-batches.md)），未做；100 万次发火上限只是解释器的安全网。
 - 递归用 `when:` 收住：任何节点都能带 `when: <Bool>`（节点自己的一根入参，不是端口），不成立就整轮不发火。`select` 是选值（两条臂都算完），与 `when` 不是一回事。汇合点是「一个参数的一条入边」：两路接进同一端口，哪条臂发火就用哪个值（[89](ideas/89-edges.md) 的 OR 汇合）。
 - 入口是声明：`input name: Type` 造一个没有入边的源节点，一个程序只能有一个；值由 run 给（`--in`），不给拒、类型不合也拒。`--in` 的名字先查：给一个没声明的名字报「it takes `budget`」（什么都不收的程序直说 it declares none），所以名字写错与值没给是两个问题、先答名字那个；`--in` 同名两遍直接拒。它是 `ops` 表里的一行但 `apply` 到它是错误——它不是一步，值只能来自 run。入口是静态与动态的交界：声明成 `struct` 的值按形状查（`admits()`，逐字段递归，**不设深度上限**——走的深度由声明本身决定，有上限就会悄悄停止检查），list 逐元素递归（错点出 `xs[1]` 这样的下标），和类型过不了边界。
-- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析；值按读者写法印——文本带引号、引用带 `@`、记录印成 `{sku: "a"}`），`source` 是源码（38 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
+- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析；值按读者写法印——文本带引号、引用带 `@`、记录印成 `{sku: "a"}`），`source` 是源码（39 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
 - 属性只有 `@doc` / `@tag`；消费方是渲染与导出，不进指纹、不影响运行。能落的位置是声明（`def` / `enum` / `struct`）与一行里的第一个节点；字段上没有。
 - 声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行，两种写法指纹相同。同名声明一律拒（见「报错」）。
 
@@ -45,7 +45,7 @@
 - **不按类型拆名字**：`Ty::Union` 进类型代数——端口写 `Text | List<Any>`，值本身带 kind，运行期按 kind 分派；成员按 `name()` 排序去重（`Ty::union`），换个写法还是同一个类型。`accepts` 的两条规则：声明接受任一成员即可；一个和值送到只要一种类型的地方，除非那种类型接受它的每一个成员，否则拒（此处不收窄）。唯一的收窄在检查器里：`cat` 两边实际类型相同时输出就是那个类型。所以 `len(x: Text | List<Any>)` 取代 `len` + `count`，`cat` 取代 `concat` + `cat`。具名和（`enum`）仍是用户面唯一可声明的和，`match` 只吃它。
 - `struct` 是静态侧：名义的（`Person` 不是任何别的 record），字段带类型，读字段键要写出来并带出该字段的类型，键不在声明里是错误。`record` 是动态侧：形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`。动态算子 `put` / `keys` / `has` 只吃 `Record`，把 struct 值喂进去是类型错误——字典不能悄悄吞掉结构。
 - `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`，`lit(value: [1, 2])` 是 `List<Int>`——清单的类型取元素的联合，空表是 `List<Any>`），所以 `when:` 与端口类型读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）落到运行期。字面量可以取负（`-3`）；`i64::MIN` 没有写法。
-- 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，臂可以点任何声明在它之前的 def；`[*]: g` 是默认臂，不带参数（各变体字段不同，它看不到载荷），所以加一个变体不会打破已有的 match。臂的产出必须同一类型，记在 `node_tys`，`graph` 显示成 `.out: Text`。被 match 的值不必来自构造器：参数声明成和类型就够。
+- 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，臂可以点任何 def —— 写在下面也行，体在整份文件读完之后才克隆；`[*]: g` 是默认臂，不带参数（各变体字段不同，它看不到载荷），所以加一个变体不会打破已有的 match。臂的产出必须同一类型，记在 `node_tys`，`graph` 显示成 `.out: Text`。被 match 的值不必来自构造器：参数声明成和类型就够。
 - 动态侧还缺：没有单独的 null 类型（外部 JSON 的 `null` 读进来就是 `unit`，`input u: Unit` 接得住，所以「字段在」和「字段是 null」分得开，但 null 本身不是一个可判断的值）；也没有能装下所有动态数据的统一类型（`serde_json::Value` 那种）——删键是 `del(r, key)`（缺键报错，与 `get` 同一口径，两者都返回新值）。键序是 BTreeMap 的字典序。
 - JSON 只在边界进出：`to_json` 用日志那套编码把值写成文本（变体出成 `{"variant":…,"fields":{…}}` 并原样回来），进来只有 `--in` 与日志。读取器有界：嵌套超过 128 层拒绝，UTF-16 代理对拼成一个字符、半对被拒。
 
@@ -79,11 +79,10 @@
 
 ## 已知缺口
 
-- 前向引用（def）：整份文件的 def 表头在逐行解析前读完（`def_headers` 同时给行号表 `ahead` 和签名 `defs`），声明行到达时填体而不是报重名（`Decls.pre`）。于是调用、函数体内的调用、`map` 的 `f`、`match` 的臂都可以指向写在下面的 def：容器与臂的**签名检查**（元数、容器额外形参、臂类型一致、`map` 输出类型）全部用表头完成，只有**克隆体**（`subgraph_from`）排到整份文件读完之后（`Decls.pending_subs` → `resolve_pending`，按 `owner` 落回顶层图或某个体里）。运行期判「这是不是算子」问根图（`root.sigs`/`ctors`/`structs`、`ins_of(root,…)`），不问帧的图——帧的图是一个体或一个克隆，只带它被读到时可见的声明（这条同时修好了体内调用后声明 def 报「unknown operator」）。体内构造 struct 时字段取自形参也走 `types::known_ty`：形参类型在 `node_tys`，不在算子表，旧写法会报「`param` has no output `name`」。
+- 前向引用（def）：整份文件的声明在逐行解析前读完（`read_declarations` 给行号表 `ahead`、签名 `defs`、`struct` / `enum` 的表，以及 `const_lines` / `steps` 的行号），声明行到达时填体而不是报重名（`Decls.pre`）。于是调用、函数体内的调用、`map` 的 `f`、`match` 的臂都可以指向写在下面的 def：容器与臂的**签名检查**（元数、容器额外形参、臂类型一致、`map` 输出类型）全部用表头完成，只有**克隆体**（`subgraph_from`）排到整份文件读完之后（`Decls.pending_subs` → `resolve_pending`，按 `owner` 落回顶层图或某个体里）。运行期判「这是不是算子」问根图（`root.sigs`/`ctors`/`structs`、`ins_of(root,…)`），不问帧的图——帧的图是一个体或一个克隆，只带它被读到时可见的声明（这条同时修好了体内调用后声明 def 报「unknown operator」）。体内构造 struct 时字段取自形参也走 `types::known_ty`：形参类型在 `node_tys`，不在算子表，旧写法会报「`param` has no output `name`」。
 - 类型也前向了：`read_declarations` 预读 `struct` / `enum`（`read_struct` / `read_enum` 与主 pass 共用一份读取，主 pass 只做注册与重名检查），所以 `a = A(v: n)` 可以写在 `enum S {…}` 之前，`p = P(n: n)` 可以写在 `struct P` 之前。
 - 唯一剩下的顺序约束是值：`const` 与「步」都要写在读到它们的那一行之前。违反时不再是 `unknown node`——预读记下两者的行号（`const_lines` / `steps`），报文说「`n` is a step on line 2, and a step's value is read after it fires: the line that reads it goes below it」/「`K` is a const on line 6, and a const has to be written above the line that reads it」。
 - 一个 def 的表头若写错，预读跳过后调用点会报「`{name}` is on line N, but that line does not read as a def header」。
-- 值仍是从上往下流的：`m = double(x: n)` 写在 `n = lit(…)` 上面报「unknown node `n`」——这不是 def 的问题，是单遍前端和数据流方向的问题。
 - okm 查询层只是想法，先不做；okm 源汇与压实也未做。
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。

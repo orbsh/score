@@ -1,0 +1,42 @@
+# 互递归：两个 def 互相调用，谁写在前面都行——表头先读完，体后面再建
+# 每层只有一个臂发火：偶数走到 0 停，奇数走到 0 时由 not 翻转
+def same(b: Bool) -> (out: Bool) {
+  out = id(v: b)
+}
+
+def even(n: Int) -> (out: Bool) {
+  zero = lit(value: 0)
+  one = lit(value: 1)
+  stop = le(a: n, b: zero)
+  more = gt(a: n, b: zero)
+  less = sub(a: n, b: one)
+  # n > 0 时才问 odd(n - 1)；到 0 这一层它整轮不发火
+  rest = odd(n: less, when: more)
+  # n <= 0 时才吐出 true，同样挂在 guard 上
+  base = same(b: stop, when: stop)
+  merged = same()
+  base -[*]-> merged<b|>
+  rest -[*]-> merged<b|>
+  out = id(v: merged)
+}
+
+def odd(n: Int) -> (out: Bool) {
+  zero = lit(value: 0)
+  one = lit(value: 1)
+  stop = le(a: n, b: zero)
+  more = gt(a: n, b: zero)
+  less = sub(a: n, b: one)
+  rest = even(n: less, when: more)
+  base = not(b: stop, when: stop)
+  merged = same()
+  base -[*]-> merged<b|>
+  rest -[*]-> merged<b|>
+  out = id(v: merged)
+}
+
+four = lit(value: 4)
+three = lit(value: 3)
+a = even(n: four)
+b = odd(n: three)
+print(value: a)
+print(value: b)
