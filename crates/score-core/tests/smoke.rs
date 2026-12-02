@@ -3509,6 +3509,60 @@ fn a_def_has_one_exit() {
 }
 
 #[test]
+fn a_type_is_checked_on_what_it_names() {
+    // What a type carries is what a reader can check before the run: a list's
+    // element type, a struct's fields. `Record` carries none — it stands for a
+    // record of anything — so a record's shape is settled by the value it is
+    // given, and that is the one shape question that waits for the run. The
+    // README says all three; this follows each to where it is answered.
+    let list = "def count(rs: List<Int>) -> (out: Int) {\n  out = len(x: rs)\n}\n\
+                t = lit(value: [\"a\", \"b\"])\nn = count(rs: t)\nprint(value: n)\n";
+    let e = parser::parse(list).expect_err("a list of texts is not a list of ints");
+    assert!(
+        e.contains("`count.rs` wants List<Int>, got List<Text>"),
+        "the element is part of the type: {e}"
+    );
+
+    // One `Record` parameter, two shapes: the extra field is not a mistake.
+    let any = "def field(r: Record) -> (out: Text) {\n  out = get(r: r, key: \"a\")\n}\n\
+               p = lit(value: {a: \"x\"})\nq = lit(value: {a: \"y\", b: 1})\n\
+               r1 = field(r: p)\nr2 = field(r: q)\nprint(value: r1)\nprint(value: r2)\n";
+    let g = build(any);
+    let run = exec::run(&g, false).expect("a record of anything takes both shapes");
+    // The calls are the root frame's firings; the body's own firings are the
+    // trace's, one level down.
+    for (call, want) in [("r1", "x"), ("r2", "y")] {
+        assert_eq!(
+            run.values.get(&(call.to_string(), "out".to_string())),
+            Some(&Value::Text(want.to_string())),
+            "`{call}` read the field out of its own shape"
+        );
+    }
+
+    // And a field a `Record` does not have is a run-time refusal, because the
+    // type never said which fields there are.
+    let missing = "def field(r: Record) -> (out: Text) {\n  out = get(r: r, key: \"a\")\n}\n\
+                   q = lit(value: {b: 1})\nr2 = field(r: q)\nprint(value: r2)\n";
+    let g = build(missing);
+    let e = exec::run(&g, false).expect_err("the field is not there");
+    assert!(
+        e.contains("`out` (line 2): `get`: the record has no field `a`"),
+        "{e}"
+    );
+
+    // A struct names its fields, so the same read is refused before the run —
+    // and the refusal lists what the struct does have.
+    let named = "struct Point {\n  x: Int\n  y: Int\n}\np = Point(x: 1, y: 2)\n\
+                 g = get(r: p, key: \"z\")\nprint(value: g)\n";
+    let g = parser::parse(named).expect("the file parses; the field is not a parse question");
+    let e = validate::validate(&g).expect_err("Point has no `z`");
+    assert!(
+        e.contains("line 6: `g` reads `z`, which `Point` does not have (it has x, y)"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_failure_names_the_line_the_node_is_written_on() {
     // The line number is the one thing a reader can grep: a name the parser
     // invented (`print_1`) or a clone's (`ys/out`) is not in the file. So the
