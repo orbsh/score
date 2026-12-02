@@ -170,6 +170,33 @@ fn the_source_is_the_canonical_form() {
 }
 
 #[test]
+fn a_command_that_does_not_run_takes_no_run_flags() {
+    // `graph --trace` used to be accepted and the flag quietly dropped, so the
+    // command looked like it had honoured it. A flag is refused where it does
+    // nothing, and the message says why: this command does not run the program.
+    let sum = example("sum.score");
+    for (cmd, flag) in [
+        ("graph", "--trace"),
+        ("source", "--journal=x.jsonl"),
+        ("validate", "--in=n=1"),
+        ("graph", "--resume=x.jsonl"),
+    ] {
+        let (code, out, err) = run(&[cmd, &sum, flag]);
+        assert_eq!(code, 2, "{cmd} {flag}: {err}");
+        assert!(out.is_empty(), "{cmd} {flag} printed anyway:\n{out}");
+        let named = flag.split('=').next().expect("flag");
+        assert_eq!(
+            err.trim_end(),
+            format!("`{cmd}` takes no `{named}`: it does not run the program")
+        );
+    }
+    // The same flags stay where they mean something.
+    let (code, out, _) = run(&["run", &sum, "--trace"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("total (add) -> 5"), "{out}");
+}
+
+#[test]
 fn a_path_given_twice_is_a_mistake() {
     // `--in` refuses the same name twice because the second value would win and
     // the run would not be the one either flag asked for. A path is the same

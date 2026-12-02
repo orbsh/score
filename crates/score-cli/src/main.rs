@@ -22,6 +22,8 @@ usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--j
   --resume <path>    replay a journal and carry on from where it stopped
   --trace            print each firing as it happens
 
+those four belong to `run`: a command that does not run the program refuses them.
+
 exit 0: it worked. exit 1: the file or the program. exit 2: the command line.
 
 the surface a program is written in is README.md, \"Running the slice\".
@@ -34,6 +36,11 @@ fn main() -> ExitCode {
     let mut resume: Option<String> = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
+    // The flags that only mean something to a run. Collected as they are read so
+    // that a command which does not run the program can say so afterwards: a
+    // flag accepted where it does nothing is a run that looks like it did what
+    // was asked.
+    let mut run_flags: Vec<&'static str> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         // `--flag=value` and `--flag value` both work. Anything else that looks
@@ -49,7 +56,12 @@ fn main() -> ExitCode {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;
             }
-            "--trace" if inline.is_none() => trace = true,
+            "--trace" if inline.is_none() => {
+                trace = true;
+                if !run_flags.contains(&"--trace") {
+                    run_flags.push("--trace");
+                }
+            }
             "--trace" => {
                 eprintln!("`--trace` takes no value");
                 return ExitCode::from(2);
@@ -62,7 +74,10 @@ fn main() -> ExitCode {
                     eprintln!("--journal is given twice");
                     return ExitCode::from(2);
                 }
-                Some(p) => journal_out = Some(p),
+                Some(p) => {
+                    journal_out = Some(p);
+                    run_flags.push("--journal");
+                }
                 None => return ExitCode::from(2),
             },
             "--resume" => match take_path(&args, &mut i, "--resume", inline) {
@@ -70,7 +85,10 @@ fn main() -> ExitCode {
                     eprintln!("--resume is given twice");
                     return ExitCode::from(2);
                 }
-                Some(p) => resume = Some(p),
+                Some(p) => {
+                    resume = Some(p);
+                    run_flags.push("--resume");
+                }
                 None => return ExitCode::from(2),
             },
             // The program's entry, one value: `--in total=42`.
@@ -89,6 +107,7 @@ fn main() -> ExitCode {
                                 return ExitCode::from(2);
                             }
                             inputs.insert(name.to_string(), v);
+                            run_flags.push("--in");
                         }
                         Err(e) => {
                             eprintln!("--in {name}: {e}");
@@ -116,6 +135,12 @@ fn main() -> ExitCode {
     }
     let cmd = &positional[0];
     let path = &positional[1];
+    if cmd != "run"
+        && let Some(flag) = run_flags.first()
+    {
+        eprintln!("`{cmd}` takes no `{flag}`: it does not run the program");
+        return ExitCode::from(2);
+    }
 
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
