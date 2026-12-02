@@ -1004,6 +1004,23 @@ fn a_text_blob_is_split_into_rows_and_summed() {
 }
 
 #[test]
+fn division_truncates_toward_zero_and_the_remainder_keeps_the_dividend_sign() {
+    // Written down because the other rule is the one a hand expects: `-7 % 3` is
+    // -1 here, not 2, and a policy that counted on 2 would be quietly off.
+    let g = build(
+        "a = lit(value: -7)\nb = lit(value: 3)\nc = lit(value: 7)\nd = lit(value: -3)\nq = div(a: a, b: b)\nr = mod(a: a, b: b)\ns = div(a: c, b: d)\nt = mod(a: c, b: d)\nprint(value: q)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    for (node, want) in [("q", -2), ("r", -1), ("s", -2), ("t", 1)] {
+        assert_eq!(
+            run.values.get(&(node.to_string(), "out".to_string())),
+            Some(&Value::Int(want)),
+            "{node}"
+        );
+    }
+}
+
+#[test]
 fn the_smallest_integer_has_a_spelling() {
     // `-9223372036854775808` is the one integer whose magnitude does not fit in
     // a positive literal, so the sign has to be read with the digits; negating
