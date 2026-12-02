@@ -774,6 +774,78 @@ fn sort_by_orders_a_list_with_a_key_the_body_computes() {
 }
 
 #[test]
+fn a_slot_that_goes_past_its_limit_names_itself() {
+    // A producer that outruns its consumer stops the run instead of dropping
+    // values, and the refusal names the slot: the queue is bounded at 1024, so
+    // one more arrival is the one that is told about.
+    let program = |feeder: usize| {
+        let mut src = String::new();
+        for i in 0..feeder {
+            src.push_str(&format!("a{i} = lit(value: {i})\n"));
+        }
+        src.push_str("b = lit(value: 9)\nz = zip()\n");
+        for i in 0..feeder {
+            src.push_str(&format!("a{i} -> z<a|>\n"));
+        }
+        src.push_str("b -> z<b|>\nprint(value: z)\n");
+        src
+    };
+
+    // 1025 arrivals, one of them consumed: the queue stops exactly at its limit.
+    let at_the_limit = build(&program(1025));
+    let run = exec::run(&at_the_limit, false).expect("a queue of 1024 is allowed");
+    assert_eq!(
+        run.values.get(&("z".to_string(), "out".to_string())),
+        Some(&Value::Record(
+            [
+                ("a".to_string(), Value::Int(0)),
+                ("b".to_string(), Value::Int(9))
+            ]
+            .into_iter()
+            .collect()
+        ))
+    );
+
+    let past = build(&program(1026));
+    // `Run` has no `Debug`, so `expect_err` is not available; the match says the
+    // same thing in the form clippy accepts.
+    let e = match exec::run(&past, false) {
+        Ok(_) => panic!("must refuse"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        e,
+        "`z.a` already holds 1024 values its node has not used (limit 1024): the producer runs ahead of its consumer"
+    );
+}
+
+#[test]
+fn a_collect_lifts_the_limit_to_its_own_n() {
+    // A batch that asks for 1100 values cannot be served by a queue of 1024, so
+    // `n` raises the ceiling for the slot it counts on.
+    let mut src = String::new();
+    for i in 0..1100 {
+        src.push_str(&format!("a{i} = lit(value: {i})\n"));
+    }
+    src.push_str("c = collect(n: 1100)\n");
+    for i in 0..1100 {
+        src.push_str(&format!("a{i} -> c<x|>\n"));
+    }
+    src.push_str("p = print()\nc -> p<value|>\n");
+
+    let g = build(&src);
+    let run = exec::run(&g, false).expect("the ceiling lifts to n");
+    let Value::List(values) = run
+        .values
+        .get(&("c".to_string(), "out".to_string()))
+        .expect("the batch")
+    else {
+        panic!("a collect gives a list");
+    };
+    assert_eq!(values.len(), 1100);
+}
+
+#[test]
 fn collect_waits_for_n_then_fires_once() {
     let g = build(include_str!("../../../examples/batch.score"));
     let run = exec::run(&g, false).expect("run");

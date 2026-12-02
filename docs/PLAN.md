@@ -18,13 +18,14 @@
 - **入口的名字被一步占用时说清是谁**：`input a: Int` 后面写 `a = lit(value: 5)`，原来报 `` `a` is bound twice ``——把入口当成一次普通绑定。现在是 `` `a` is this program's input; a step cannot take that name ``，绑定两次仍报「bound twice」，`a_name_declared_twice_is_refused_not_overwritten` 里多了这一条。
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
+- **队列上限有名有姓**：一个槽位最多压 1024 个没被用掉的值，第 1025 个到就停下并点名——`` `z.a` already holds 1024 values its node has not used (limit 1024): the producer runs ahead of its consumer ``；`collect(n:)` 把自己的 n 抬成该槽位的上限（1100 个值的批次可以攒，`a_collect_lifts_the_limit_to_its_own_n`）。两个测试都程序化生成 1025/1026/1100 条边：恰好压到 1024 仍算通过，多一个才拒（`a_slot_that_goes_past_its_limit_names_itself`）。README 早就写了这条，代码里也一直是这么做的，只是没人钉过。
 - **每个算子都在某个 example 里露过面**：`every_operator_appears_in_an_example` 扫 `examples/` 全文，要求表里每个算子（除 `input`/`param` 两个节点种类）与 `match` 都在某处被调用。加 `examples/sundry.score` 补上原本没人用的八个——`min`、`max`、`abs`、`ge`、`eq`、`ne`、`upper`、`tag`（`tag` 取变体名：`High(n: 3)` → `High`）。加一个算子不配 example 会红。
 - **排版不进指纹**：声明写成一行或摊成多行、链写成 `x -> y<v|> -> z<v|>` 或拆成两行，指纹都一样（`layout_does_not_change_the_graph`）。这是日志能在程序被重新排版后仍然有效的原因——行号不进指纹，布局也不进。
 - **端口把值交给一支臂**：端口上只要有守卫，几条臂是一起判的——第一条成立的守卫拿走值，`[*]` 只在都不成立时拿（`exec::deliver` 的 `exclusive`），所以带守卫的环用 `[*]` 打印只得收尾一次；没有守卫时值送到每条边（扇出）。同一端口上第二条 `[*]` 现在 validate 期拒（以前静默跳过，`skipped` 里多一个节点），报文说清「第一条拿走守卫没拿的全部，其余永远不发火」。
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：147 测试（smoke 132 + cli 12 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：149 测试（smoke 134 + cli 12 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
