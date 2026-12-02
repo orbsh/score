@@ -1213,6 +1213,172 @@ fn a_deep_shape_is_checked_to_the_bottom() {
 }
 
 #[test]
+fn a_sum_can_come_in_through_the_entry() {
+    // A variant crosses the way `to_json` writes it, so an object can carry a
+    // sum field. The tag has to belong to that sum and the fields have to be
+    // the ones it declares — the entry is where a promise is made.
+    let g = build(include_str!("../../../examples/policy.score"));
+    let given = |json: &str| {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "order".to_string(),
+            score_core::journal::value_text(json).expect("value"),
+        );
+        m
+    };
+    let run = exec::run_with(
+        &g,
+        false,
+        &given(r#"{"id":"o1","tier":{"variant":"Gold","fields":{}},"lines":[{"sku":"a","qty":2,"unit":500}]}"#),
+    )
+    .expect("run");
+    assert_eq!(
+        run.values.get(&("total".to_string(), "out".to_string())),
+        Some(&Value::Int(880))
+    );
+    assert_eq!(
+        run.values.get(&("verdict".to_string(), "out".to_string())),
+        Some(&Value::Text("auto approved".to_string()))
+    );
+
+    // The tag has to be a variant of the declared sum.
+    let e = exec::run_with(
+        &g,
+        false,
+        &given(r#"{"id":"o1","tier":{"variant":"Diamond","fields":{}},"lines":[]}"#),
+    )
+    .expect_err("no such variant");
+    assert!(
+        e.contains("`order.tier` is the sum `Tier`, and no variant is called `Diamond`"),
+        "{e}"
+    );
+
+    // And the fields have to be that variant's.
+    let e = exec::run_with(
+        &g,
+        false,
+        &given(r#"{"id":"o1","tier":{"variant":"Gold","fields":{"x":1}},"lines":[]}"#),
+    )
+    .expect_err("not a field");
+    assert!(
+        e.contains("`order.tier.x` is not a field of `Tier.Gold`"),
+        "{e}"
+    );
+
+    // A variant with fields is checked field by field, at the entry.
+    let g = build(
+        "enum Shape { Circle { r: Int } Rect { w: Int } }\nstruct Box { s: Shape }\ninput b: Box\n",
+    );
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "b".to_string(),
+        score_core::journal::value_text(r#"{"s":{"variant":"Circle","fields":{"r":"big"}}}"#)
+            .expect("value"),
+    );
+    let e = exec::run_with(&g, false, &inputs).expect_err("must be refused");
+    assert!(
+        e.contains("`b.s.r` is Int here, and this run gives it Text"),
+        "{e}"
+    );
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "b".to_string(),
+        score_core::journal::value_text(r#"{"s":{"variant":"Rect","fields":{}}}"#).expect("value"),
+    );
+    let e = exec::run_with(&g, false, &inputs).expect_err("must be refused");
+    assert!(
+        e.contains("`b.s.w` is missing: `Shape.Rect` declares it as Int"),
+        "{e}"
+    );
+
+    // A variant of a different sum is not this sum's variant.
+    let g = build("enum A { One }\nenum B { Two }\nstruct P { x: A }\ninput p: P\n");
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "p".to_string(),
+        score_core::journal::value_text(r#"{"x":{"variant":"Two","fields":{}}}"#).expect("value"),
+    );
+    let e = exec::run_with(&g, false, &inputs).expect_err("belongs elsewhere");
+    assert!(
+        e.contains(
+            "`p.x` is the sum `A`, and this run gives the variant `Two`, which belongs to `B`"
+        ),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_variant_leaves_on_the_nodes_own_port() {
+    // The slot a value goes out on is the node's own port. It used to be
+    // renamed to the variant's tag for every node that produced one, so a
+    // `get` returning a variant put it on a port no edge named: the node fired
+    // and nothing downstream did, with no error to say so.
+    let g = build(
+        "enum Tier { Plain Gold }\nstruct Order { tier: Tier }\ninput o: Order\nt = get(r: o, key: \"tier\")\nprint(value: t)\n",
+    );
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "o".to_string(),
+        score_core::journal::value_text(r#"{"tier":{"variant":"Gold","fields":{}}}"#)
+            .expect("value"),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert!(
+        run.entries.iter().any(|e| e.node == "print_1"),
+        "the print fired: {:?}",
+        run.entries.iter().map(|e| &e.node).collect::<Vec<_>>()
+    );
+
+    // And a variant read out of a struct is a value `match` can consume: this
+    // is the shape the misnamed slot broke.
+    let g = build(
+        "enum Tier { Plain Gold }\nstruct Order { tier: Tier }\ndef zero() -> (out: Int) {\n  out = lit(value: 0)\n}\ndef twelve() -> (out: Int) {\n  out = lit(value: 12)\n}\ndef rate(t: Tier) -> (out: Int) {\n  out = match(on: t, Plain: zero, Gold: twelve)\n}\ninput o: Order\nt = get(r: o, key: \"tier\")\nr = rate(t: t)\nprint(value: r)\n",
+    );
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "o".to_string(),
+        score_core::journal::value_text(r#"{"tier":{"variant":"Gold","fields":{}}}"#)
+            .expect("value"),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Int(12))
+    );
+
+    // The same through a call: a def that hands its parameter back leaves the
+    // variant on the port the def declares.
+    let g = build(
+        "enum Tier { Plain Gold }\ndef same(v: Tier) -> (out: Tier) {\n  out = id(v: v)\n}\nstruct Order { tier: Tier }\ninput o: Order\nt = get(r: o, key: \"tier\")\nw = same(v: t)\nprint(value: w)\n",
+    );
+    let mut inputs = BTreeMap::new();
+    inputs.insert(
+        "o".to_string(),
+        score_core::journal::value_text(r#"{"tier":{"variant":"Gold","fields":{}}}"#)
+            .expect("value"),
+    );
+    let run = exec::run_with(&g, false, &inputs).expect("run");
+    assert_eq!(
+        run.values.get(&("w".to_string(), "out".to_string())),
+        Some(&Value::Variant {
+            tag: "Gold".to_string(),
+            fields: BTreeMap::new(),
+        })
+    );
+
+    // And the journal carries the port the graph has, so the run still
+    // resumes: the entry comes back from the header, not from an entry.
+    let text = score_core::journal::write(g.fingerprint(), &run.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let slots: BTreeMap<(String, String), Value> = inputs
+        .iter()
+        .map(|(k, v)| ((k.clone(), "out".to_string()), v.clone()))
+        .collect();
+    let again = exec::resume(&g, false, &back.entries, &slots, back.entries.len()).expect("resume");
+    assert!(again.entries.is_empty(), "{:?}", again.entries);
+}
+
+#[test]
 fn a_shape_the_language_does_not_have_says_what_to_write_instead() {
     // Nesting is an edge here, so a call inside an argument is refused with the
     // node the reader meant to make.
@@ -1465,7 +1631,7 @@ fn an_entry_of_a_declared_shape_is_checked_where_it_crosses() {
         "{e}"
     );
 
-    // A sum cannot come in: its tag does not survive the crossing.
+    // A sum crosses as a variant, and anything else is refused at the entry.
     let g =
         parser::parse("enum Shape {\n  Circle { r: Int }\n}\ninput s: Shape\nprint(value: s)\n")
             .expect("parse");
@@ -1473,9 +1639,18 @@ fn an_entry_of_a_declared_shape_is_checked_where_it_crosses() {
     sum.insert("s".to_string(), Value::Int(1));
     let e = exec::run_with(&g, false, &sum).expect_err("must be refused");
     assert!(
-        e.contains("is the sum `Shape`, and a sum cannot come in through the entry"),
+        e.contains("`s` is the sum `Shape` here, and this run gives it Int"),
         "{e}"
     );
+    let mut sum = BTreeMap::new();
+    sum.insert(
+        "s".to_string(),
+        Value::Variant {
+            tag: "Circle".to_string(),
+            fields: BTreeMap::from([("r".to_string(), Value::Int(2))]),
+        },
+    );
+    exec::run_with(&g, false, &sum).expect("a variant is what a sum is");
 }
 
 #[test]

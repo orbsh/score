@@ -166,8 +166,49 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
             }
             Ok(())
         }
+        // A variant crosses the way the journal writes it — `{"variant":…,
+        // "fields":{…}}` — so the tag does survive, which is what the refusal
+        // here used to claim it could not. The tag has to belong to this sum and
+        // the fields have to be the ones that variant declares.
+        Ty::Named(name) if g.ctors.values().any(|c| c.sum == *name) => {
+            let Value::Variant { tag, fields } = v else {
+                return Err(format!(
+                    "`{path}` is the sum `{name}` here, and this run gives it {}",
+                    type_of(v).name()
+                ));
+            };
+            let ctor = match g.ctors.get(tag) {
+                Some(c) if c.sum == *name => c,
+                Some(other) => {
+                    return Err(format!(
+                        "`{path}` is the sum `{name}`, and this run gives the variant `{tag}`, which belongs to `{}`",
+                        other.sum
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "`{path}` is the sum `{name}`, and no variant is called `{tag}`"
+                    ));
+                }
+            };
+            for (f, ft) in &ctor.fields {
+                let Some(fv) = fields.get(f) else {
+                    return Err(format!(
+                        "`{path}.{f}` is missing: `{name}.{tag}` declares it as {}",
+                        ft.name()
+                    ));
+                };
+                admits(g, ft, fv, &format!("{path}.{f}"))?;
+            }
+            for f in fields.keys() {
+                if !ctor.fields.iter().any(|(d, _)| d == f) {
+                    return Err(format!("`{path}.{f}` is not a field of `{name}.{tag}`"));
+                }
+            }
+            Ok(())
+        }
         Ty::Named(name) => Err(format!(
-            "`{path}` is the sum `{name}`, and a sum cannot come in through the entry; pass a record or a struct"
+            "`{path}` is `{name}`, which this program does not declare"
         )),
         other if crate::value::accepts(other, &type_of(v)) => Ok(()),
         other => Err(format!(
@@ -457,10 +498,11 @@ fn next_action<'a>(
                 }
             })?
         };
-        let slot = match &out {
-            Value::Variant { tag, .. } => (node.name.clone(), tag.clone()),
-            _ => (node.name.clone(), node.out_port.clone()),
-        };
+        // A node's value goes out on its own port, whatever the value is. The
+        // slot used to be renamed to the variant's tag for every node, which is
+        // the constructor's own port name and nobody else's: a `get` that
+        // returned a variant then delivered on a port no edge named.
+        let slot = (node.name.clone(), node.out_port.clone());
         return Ok(Some((
             i,
             Action::Fire {
@@ -606,7 +648,7 @@ fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
             e.node
         )
     })?;
-    if node.out_port != e.port && !matches!(e.value, Value::Variant { .. }) {
+    if node.out_port != e.port {
         return Err(format!(
             "the journal has `{}.{}`, but this graph has `{}.{}`",
             e.node, e.port, e.node, node.out_port
@@ -822,10 +864,9 @@ fn drive<'a>(
                 parent.fired.insert(call_node.clone(), pending.1);
                 parent.order.push(call_node.clone());
                 for (out_name, v) in landed {
-                    let slot = match &v {
-                        Value::Variant { tag, .. } => (call_node.clone(), tag.clone()),
-                        _ => (call_node.clone(), out_name),
-                    };
+                    // The call node's port is the def's declared output, and a
+                    // variant coming back through it is still that output.
+                    let slot = (call_node.clone(), out_name);
                     // Only the root frame is journaled: a body's own firings
                     // are the call's business, and a journal entry naming a
                     // node that is not in the program could never be resumed.

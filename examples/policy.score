@@ -1,0 +1,52 @@
+# 定价策略：订单按会员档位打折，折后超过上限就送去审批
+# 订单从入口进来：struct 带着一个 enum 字段，JSON 里就是 {"variant":"Gold","fields":{}}
+enum Tier { Plain Bronze Gold }
+struct Line { sku: Text, qty: Int, unit: Int }
+struct Order { id: Text, tier: Tier, lines: List<Line> }
+
+input order: Order
+
+# 一行多少钱
+def amount(l: Line) -> (out: Int) {
+  q = get(r: l, key: "qty")
+  u = get(r: l, key: "unit")
+  out = mul(a: q, b: u)
+}
+
+# 档位的折扣百分比：无字段的变体，臂也就不带形参
+def half() -> (out: Int) {
+  out = lit(value: 0)
+}
+
+def five() -> (out: Int) {
+  out = lit(value: 5)
+}
+
+def twelve() -> (out: Int) {
+  out = lit(value: 12)
+}
+
+def rate(t: Tier) -> (out: Int) {
+  out = match(on: t, Plain: half, Bronze: five, Gold: twelve)
+}
+
+lines = get(r: order, key: "lines")
+amounts = map(xs: lines, f: amount)
+subtotal = sum(xs: amounts)
+
+tier = get(r: order, key: "tier")
+pct = rate(t: tier)
+hundred = lit(value: 100)
+cut = mul(a: subtotal, b: pct)
+discount = div(a: cut, b: hundred)
+total = sub(a: subtotal, b: discount)
+
+# 超过 1000 的订单要人看；两条路都算完，select 只挑一个交出去
+cap = lit(value: 1000)
+over = gt(a: total, b: cap)
+review = lit(value: "needs approval")
+auto = lit(value: "auto approved")
+verdict = select(cond: over, then: review, else: auto)
+
+print(value: total)
+print(value: verdict)
