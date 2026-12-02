@@ -1,0 +1,11 @@
+# 分叉：--> 另起一行，回到这一组的头
+# 同样的两行写成 -> aa 就接在 enrich 后面——两种都合法，区别在回头部还是接续
+v = lit(value: 1)
+enrich = id()
+aa = id()
+v -> enrich<v|>
+--> aa<v|>
+p = print()
+q = print()
+enrich -[*]-> p<value|>
+aa -[*]-> q<value|>

@@ -150,6 +150,41 @@ fn an_input_name_the_program_does_not_declare_is_answered_with_the_ones_it_does(
 }
 
 #[test]
+fn an_input_value_is_asked_for_once_and_in_its_own_type() {
+    // The entry is the one thing a run cannot invent, so it is the one flag a
+    // person gets wrong quietly.
+    let needs = tmp("needs.score");
+    std::fs::write(&needs, "input n: Int\np = print()\nn -> p<value|>\n").expect("write");
+    let path = needs.to_str().expect("path");
+
+    let (code, out, err) = run(&["run", path]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "the run started without its entry:\n{out}");
+    assert_eq!(
+        err.trim_end(),
+        "run failed: `n` is this program's input; this run gives it no value"
+    );
+
+    // Twice is a mistake about the command line, not about the program, so it
+    // keeps the command line's exit code.
+    let (code, _, err) = run(&["run", path, "--in", "n=1", "--in", "n=2"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(err.trim_end(), "--in `n` is given twice");
+
+    let (code, out, err) = run(&["run", path, "--in", "n=\"x\""]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert_eq!(
+        err.trim_end(),
+        "run failed: `n` is Int here, and this run gives it Text"
+    );
+
+    let (code, out, err) = run(&["run", path, "--in", "n=2"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "print: 2\nok (1 steps, 0 skipped)\n");
+}
+
+#[test]
 fn a_journal_from_another_program_is_refused() {
     let path = tmp("other.j");
     let _ = std::fs::remove_file(&path);

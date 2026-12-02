@@ -870,6 +870,14 @@ fn run_steps(
         }
         match rest[0] {
             Tok::Arrow => rest = &rest[1..],
+            // `-->` is a line's first token: it forks from the group's head, and
+            // a step is not the place to go back to the head from.
+            Tok::Branch => {
+                return Err(
+                    "`-->` begins a line: it goes back to the head of the group, and cannot continue a step — write the fork on its own line"
+                        .to_string(),
+                );
+            }
             ref other => {
                 return Err(format!(
                     "unexpected token after a step: {}",

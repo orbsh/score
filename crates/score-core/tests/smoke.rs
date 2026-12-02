@@ -1107,6 +1107,31 @@ fn a_journal_from_another_version_is_not_replayed() {
 }
 
 #[test]
+fn a_line_that_begins_with_the_long_arrow_forks_from_the_head() {
+    // `v -> enrich` continues from v; `--> aa` on the next line goes back to the
+    // head of the group, so aa is v's other branch and not enrich's downstream.
+    let forked =
+        build("v = lit(value: 1)\nenrich = id()\naa = id()\nv -> enrich<v|>\n--> aa<v|>\n");
+    let kept = build("v = lit(value: 1)\nenrich = id()\naa = id()\nv -> enrich<v|>\n-> aa<v|>\n");
+    let branch_of = |g: &Graph| {
+        g.edges
+            .iter()
+            .find(|e| e.to == ("aa".to_string(), "v".to_string()))
+            .map(|e| e.from.0.clone())
+            .expect("an edge into aa")
+    };
+    assert_eq!(branch_of(&forked), "v", "`-->` went back to the head");
+    assert_eq!(branch_of(&kept), "enrich", "`->` continued the path");
+
+    // And it begins a line: a step is not a place to go back to the head from.
+    assert_eq!(
+        parser::parse("v = lit(value: 1)\nenrich = id()\naa = id()\nv -> enrich<v|> --> aa<v|>\n")
+            .expect_err("must refuse"),
+        "line 4: `-->` begins a line: it goes back to the head of the group, and cannot continue a step — write the fork on its own line"
+    );
+}
+
+#[test]
 fn a_port_hands_one_value_to_one_arm_unless_no_arm_is_guarded() {
     // No guard on the port is not a decision: the value goes to every edge, and
     // that is how fan-out is written.
