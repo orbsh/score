@@ -221,6 +221,18 @@ fn main() -> ExitCode {
                 run.order.len(),
                 run.skipped.len()
             );
+            // A run ends when nothing fires; what is still holding an arrival is
+            // the reason a program with no output had none.
+            if !run.waiting.is_empty() {
+                println!(
+                    "waiting: {}",
+                    run.waiting
+                        .iter()
+                        .map(|(n, why)| format!("`{n}` ({why})"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             if let Some(path) = &journal_out {
                 println!("journal: {} entries -> {path}", all.len());
             }

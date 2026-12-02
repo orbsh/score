@@ -1605,6 +1605,48 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
 }
 
 #[test]
+fn a_run_says_what_it_left_waiting() {
+    // A run ends when nothing fires, so a program that printed nothing is not
+    // an error — but what each node is still holding is the reason, and the
+    // difference between "short of a batch" and "one side never came".
+    let g = build(
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\nc = collect(n: 5)\na1 -> c<x|>\na2 -> c<x|>\nprint(value: c)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.waiting,
+        vec![("c".to_string(), "`collect` has 2 of 5".to_string())]
+    );
+    assert!(
+        run.order.len() == 2 && run.skipped.len() == 2,
+        "nothing printed"
+    );
+
+    let g = build(include_str!("../../../examples/batch.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.waiting,
+        vec![("batch".to_string(), "`collect` has 1 of 2".to_string())],
+        "the fifth value waits for a partner"
+    );
+
+    let g = build(
+        "one = lit(value: 1)\ntwo = lit(value: 2)\nz = zip()\none -[out > 0]-> z<a|>\none -[*]-> print\ntwo -[out > 100]-> z<b|>\ntwo -[*]-> print\nprint(value: z)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.waiting,
+        vec![("z".to_string(), "waiting on `b`".to_string())]
+    );
+
+    // An arm a branch did not take holds nothing, so it is skipped, not waiting.
+    let g = build(include_str!("../../../examples/branch.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.skipped.len(), 1);
+    assert!(run.waiting.is_empty(), "{:?}", run.waiting);
+}
+
+#[test]
 fn a_def_written_below_its_call_says_where_it_is() {
     // The file is read front to back, so a def has to be above its first call.
     // The def is on the screen either way, so the message says which line to

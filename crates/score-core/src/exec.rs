@@ -12,6 +12,11 @@ pub struct Run {
     pub order: Vec<String>,
     /// Nodes that never became ready: an arm a branch did not select, or a dead path.
     pub skipped: Vec<String>,
+    /// Nodes still holding an arrival they could not use when the run settled —
+    /// a `collect` short of its `n`, a `zip` with one side, a step with some
+    /// ports fed and one empty. Not an error (a run ends when nothing fires),
+    /// but the reason a program that printed nothing printed nothing.
+    pub waiting: Vec<(String, String)>,
     /// One entry per firing, in the order the nodes fired.
     pub entries: Vec<Entry>,
 }
@@ -685,6 +690,55 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
     }
 }
 
+/// What each node is still holding, and for what: counted in arrivals, since an
+/// arrival the node already took is gone. A node holding nothing is not
+/// waiting — it simply never came up.
+fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for node in &g.nodes {
+        let ports = ports_of(g, node);
+        let mut held = 0usize;
+        let mut empty: Vec<String> = Vec::new();
+        for port in &ports {
+            let slot = (node.name.clone(), port.clone());
+            let queued = f.backlog.get(&slot).map_or(0, |q| q.len());
+            let on_slot = usize::from(
+                f.values.contains_key(&slot)
+                    && f.consumed.get(&slot).copied().unwrap_or(0)
+                        != f.stamps.get(&slot).copied().unwrap_or(0),
+            );
+            held += queued + on_slot;
+            // A port that takes its value from an argument is not waited for.
+            if queued + on_slot == 0 && !node.args.contains_key(port.as_str()) {
+                empty.push(port.clone());
+            }
+        }
+        if held == 0 {
+            continue;
+        }
+        let reason = if node.op == "collect" {
+            let n = match node.args.get("n") {
+                Some(Arg::Lit(Value::Int(n))) if *n > 0 => (*n as usize).to_string(),
+                _ => "?".to_string(),
+            };
+            format!("`collect` has {held} of {n}")
+        } else if !empty.is_empty() {
+            format!(
+                "waiting on {}",
+                empty
+                    .iter()
+                    .map(|p| format!("`{p}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            "holding an arrival".to_string()
+        };
+        out.push((node.name.clone(), reason));
+    }
+    out
+}
+
 /// Run until nothing more can fire, handing each def body's outputs back to the
 /// call that is waiting for them.
 fn drive<'a>(
@@ -884,10 +938,12 @@ fn drive<'a>(
         .filter(|n| !root.fired.contains_key(&n.name) && !root.seeded.contains(&n.name))
         .map(|n| n.name.clone())
         .collect();
+    let waiting = waiting(root.g, &root);
     Ok(Run {
         values: root.values,
         order: root.order,
         skipped,
+        waiting,
         entries,
     })
 }
