@@ -123,6 +123,54 @@ fn two_lists_of_different_element_types_make_one_list() {
 }
 
 #[test]
+fn what_a_value_or_a_shape_is_wrong_about_says_which() {
+    // Every complaint here is reachable from an ordinary program and none of them
+    // was in a test: a field that is not there, a `get` on something that is not
+    // a record, a list that cannot be ordered, a count of zero. A message nobody
+    // asserts is a message that can rot, and these are the ones a reader meets
+    // when their program is nearly right.
+    for (src, want) in [
+        (
+            "r = record(a: 1)\nv = get(r: r, key: \"b\")\n",
+            "`v` (line 2): `get`: the record has no field `b`",
+        ),
+        (
+            "xs = lit(value: [1])\nv = get(r: xs, key: \"a\")\n",
+            "`v` (line 2): `get.r` wants Record, got List<Int>",
+        ),
+        (
+            "xs = lit(value: [1, \"b\"])\ns = sort(xs: xs)\n",
+            "`s` (line 2): `sort` orders a list of Int or of Text, not a mix",
+        ),
+        (
+            "r = rand(sides: 0)\n",
+            "`r` (line 1): `rand.sides` wants a positive Int, got Int(0)",
+        ),
+        (
+            "r = range(n: 3, step: 0)\n",
+            "`r` (line 1): `range` wants a step that is not zero",
+        ),
+        (
+            "r = record(a: 1)\nd = del(r: r, key: \"b\")\n",
+            "`d` (line 2): `del`: the record has no field `b`",
+        ),
+    ] {
+        let e = exec::run(&build(src), false).expect_err("must refuse");
+        assert_eq!(e, want);
+    }
+
+    // The same for a shape the validator can see before anything runs.
+    let g = parser::parse(
+        "a = lit(value: 1)\np = print()\nq = print()\na -[out < 2]-> p<value|>\na -> q<value|>\n",
+    )
+    .expect("parse");
+    assert_eq!(
+        validate::validate(&g).expect_err("must refuse"),
+        "line 4: `a.out` mixes conditional and unconditional edges"
+    );
+}
+
+#[test]
 fn a_node_that_never_fires_is_skipped_even_when_it_waits() {
     // The two numbers a run reports are not exclusive, and the reader who takes
     // them for exclusive will read `2 skipped` and go looking for two nodes that

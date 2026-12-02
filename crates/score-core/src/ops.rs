@@ -655,11 +655,10 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let v = get("sides")?;
             let sides = match v {
                 Value::Int(n) if n > 0 => n as u64,
+                // The value, not its type: `got Int` says nothing a reader did
+                // not already know, and `0` is the thing to look at.
                 other => {
-                    return Err(format!(
-                        "`rand.sides` wants a positive Int, got {}",
-                        type_of(&other).name()
-                    ));
+                    return Err(format!("`rand.sides` wants a positive Int, got {other:?}"));
                 }
             };
             Ok(Value::Int((next_u64() % sides) as i64 + 1))
