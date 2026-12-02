@@ -2352,7 +2352,7 @@ fn a_name_from_another_scope_says_which_scope() {
     // enforced, but all three refusals came back as "move the line down", advice
     // that cannot work for a name that is outside the body at all, and the entry
     // made it as far as validation, which could only say the node was unknown.
-    let cases: [(&str, &str); 5] = [
+    let cases: [(&str, &str); 7] = [
         (
             "a = lit(value: 1)\ndef f(x: Int) -> (out: Int) {\n  out = add(a: a, b: x)\n}\n\
              r = f(x: 2)\nprint(value: r)\n",
@@ -2382,6 +2382,21 @@ fn a_name_from_another_scope_says_which_scope() {
              r = f(x: 2)\nprint(value: r)\n",
             "`y` is a step on line 3, and a step's value is read after it fires",
         ),
+        // A parameter is a name inside its own body, and a body that reads
+        // somebody else's used to be taken as a reference: validation said the
+        // node was unknown, and a container's clone said `x` is not a node of
+        // `out`. Both were about the wrong thing.
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+             def tall(y: Int) -> (out: Int) {\n  out = add(a: x, b: y)\n}\n\
+             r = tall(y: 2)\nprint(value: r)\n",
+            "`x` is a parameter of `f`, not of `tall`: a body reads its own parameters, and the rest are bound at the call site",
+        ),
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+             r = f(x: 2)\nprint(value: x)\n",
+            "`x` is a parameter of `f`: a parameter is a name inside its body, and the program around it cannot read one",
+        ),
     ];
     for (src, want) in cases {
         let e = match parser::parse(src) {
@@ -2391,6 +2406,19 @@ fn a_name_from_another_scope_says_which_scope() {
         assert!(e.contains(want), "{src}\n{e}");
         assert!(e.contains("line "), "the refusal says where: {src}\n{e}");
     }
+
+    // A body's own extra parameter, bound at the call site, still reads.
+    let bound = build(
+        "def tall(y: Int, x: Int) -> (out: Int) {\n  out = add(a: x, b: y)\n}\n\
+         xs = lit(value: [1, 2])\nn = lit(value: 3)\nr = map(f: tall, xs: xs, x: n)\n\
+         print(value: r)\n",
+    );
+    let run = exec::run(&bound, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Int(4), Value::Int(5)])),
+        "the parameter bound at the call site is what the body reads"
+    );
 }
 
 #[test]

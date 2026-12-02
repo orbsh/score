@@ -1047,6 +1047,19 @@ fn held(g: &Graph, defs: &Decls, consts: &BTreeMap<String, Value>, name: &str) -
     }
 }
 
+/// The def that declares `name` as a parameter, if one does. A parameter is a
+/// name inside its own body only, so a name that is not a node here but is
+/// somebody's parameter is a scope question rather than an unknown name — and
+/// saying so beats the two things that used to happen: validation's `unknown
+/// node`, and a container's clone failing with a message about prefixes.
+fn param_owner<'a>(decls: &'a Decls, name: &str) -> Option<&'a str> {
+    decls
+        .defs
+        .iter()
+        .find(|(_, d)| d.params.iter().any(|(p, _)| p == name))
+        .map(|(n, _)| n.as_str())
+}
+
 /// The sentence a declaration gets when the name it wants is taken. `kind`
 /// carries its own article, because `an enum` is not `a enum`.
 fn taken(name: &str, held: &Held, kind: &str) -> String {
@@ -2134,6 +2147,22 @@ fn arg_value(g: &Graph, toks: &[Tok], i: usize, walk: &Walk) -> Result<(Arg, usi
                         return Err(format!(
                             "`{n}` is this program's input (line {line}): a body reads its parameters, not the entry"
                         ));
+                    }
+                    // A parameter of some other def: a name inside that body and
+                    // nowhere else. It used to be taken as a reference and fail
+                    // later — `unknown node` from validation, or a container's
+                    // clone saying `x` is not a node of `out`.
+                    if let Some(owner) = param_owner(walk.defs, n)
+                        && walk.scope != Some(owner)
+                    {
+                        return Err(match walk.scope {
+                            Some(inner) => format!(
+                                "`{n}` is a parameter of `{owner}`, not of `{inner}`: a body reads its own parameters, and the rest are bound at the call site"
+                            ),
+                            None => format!(
+                                "`{n}` is a parameter of `{owner}`: a parameter is a name inside its body, and the program around it cannot read one"
+                            ),
+                        });
                     }
                 }
                 Ok((Arg::Ref(n.clone()), i + 1))
