@@ -19,6 +19,7 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **一百万次发火是最后一道网**：守卫恒真的环靠 `fires > 1_000_000` 收住，报文 `` the run passed 1,000,000 firings and nothing settled ``。这条路径以前没有测试——一百万次发火在 debug 下要 11 秒，所以测试是 `#[ignore]`（`a_run_that_never_settles_stops_at_a_million_firings`），`cargo test -- --ignored` 才跑；release 下这个测试 2.6 秒。
+- **「答案能被 `--in` 读回去」只是句子，没人跑过那一对程序**：README 把 `to_json` 称作出口并断言「一个程序的答案能被 `--in` 或续跑读回来，变体写成 `{"variant":"Circle","fields":{"r":2}}`」。值层面有测试，跨进程这一层没有——`an_answer_written_as_json_is_read_back_by_the_command_line` 现在写两个程序：一个造 `Circle` 印 `to_json`，另一个拿 `input s: Shape` 读回去再印一次，两次输出逐字相同（一个编码两个方向），并钉住缺字段时 `--in` 的报文（`` `s.r` is missing: `Shape.Circle` declares it as Int ``）。
 - **`--in` 的十种写法只靠人手试过**：一条命令能给的值的形状（负数、末尾空格、空值、半截列表、`5x` 这种「值后面还有字」、`null` 落到 Unit）此前没有测试；`trailing text after the value` 这句只在 `journal.rs` 里活着，没人读过它。`a_value_on_the_command_line_is_read_the_way_a_value_is_written` 把六种形状钉住，顺带钉住分界：读不出值算命令行错（退出码 2）、读出来了但类型不对算程序的错（退出码 1）。
 - **日志文件的形状没人看过**：README 把日志写成「每次发火一行 `seq`、`node`、`op`、`port`、`value`，前面一行头带版本、图指纹、入口值」，但没有任何测试打开过那个文件——写和读是同一个人，字段改名或顺序变化两边一起变，测试全绿。`the_journal_is_the_lines_the_readme_describes` 现在逐字节比对 `sum.score` 的五行（含 `"value":null` 这个 `print` 的落点）与 `entry.score --in budget=5` 的头（`"in":{"budget":5}`，也是续跑比对入口值的那份数据），顺带钉住 `journal: N entries -> <path>` 这一行。
 - **两个「跑到尽头」的上限：帧上限有测试了，发火上限只进了文档**：`a_recursion_with_no_arm_that_stops_is_stopped_by_its_frames` 钉住 `` `down` went more than 1000 frames deep; the recursion is not terminating ``（0.02 秒）；README 早就写了帧有上限（1000）。另一个 `the run passed 1,000,000 firings and nothing settled` 之前**文档里没有、测试里也没有**——一个一直发火停不下来的环要 12 秒（debug）才撞到，太慢，所以只把这句话写进 README 中英（「一直发火、始终停不下来，会在第一百万次发火处停下」），测试不跑。trace 的缩进也第一次被钉：`a_call_body_follows_its_call_one_frame_deeper` 用 `recursion.score` 断言调用没有自己的行、每深一层两格、最深 12 格（6 层：5,4,3,2,1,0），而 `ok (3 steps)` 只数根帧。
@@ -46,7 +47,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：168 测试（smoke 143 + cli 22 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：169 测试（smoke 143 + cli 23 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 

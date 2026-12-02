@@ -277,6 +277,59 @@ fn a_run_is_the_same_run_twice() {
 }
 
 #[test]
+fn an_answer_written_as_json_is_read_back_by_the_command_line() {
+    // `to_json` is called the way out: the README says a program's answer can be
+    // read back by `--in`, and a variant comes out as
+    // `{"variant":"Circle","fields":{"r":2}}`. That is a claim about two programs
+    // and the command line between them, and nothing ran the pair.
+    let make = tmp("json_out.score");
+    std::fs::write(
+        &make,
+        "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\n\n\
+         c = Circle(r: 2)\nt = to_json(v: c)\nprint(value: t)\n",
+    )
+    .expect("write");
+    let (code, out, err) = run(&["run", make.to_str().expect("path")]);
+    assert_eq!(code, 0, "{err}");
+    let json = out
+        .lines()
+        .find_map(|l| l.strip_prefix("print: "))
+        .expect("a printed answer");
+    assert_eq!(json, "{\"variant\":\"Circle\",\"fields\":{\"r\":2}}");
+
+    // The answer goes back in, and comes back out unchanged: one encoding, both
+    // directions.
+    let read = tmp("json_in.score");
+    std::fs::write(
+        &read,
+        "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\n\n\
+         input s: Shape\nt = to_json(v: s)\nprint(value: t)\n",
+    )
+    .expect("write");
+    let (code, out, err) = run(&[
+        "run",
+        read.to_str().expect("path"),
+        "--in",
+        &format!("s={json}"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, format!("print: {json}\nok (2 steps, 0 skipped)\n"));
+
+    // The fields are checked on the way in, so a variant with a hole is named.
+    let (code, _, err) = run(&[
+        "run",
+        read.to_str().expect("path"),
+        "--in",
+        "s={\"variant\":\"Circle\",\"fields\":{}}",
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err.trim_end(),
+        "run failed: `s.r` is missing: `Shape.Circle` declares it as Int"
+    );
+}
+
+#[test]
 fn a_value_on_the_command_line_is_read_the_way_a_value_is_written() {
     // `--in` takes a value in the language's own notation, and the tool explains
     // that notation when it cannot read one. The shapes a person actually types —
