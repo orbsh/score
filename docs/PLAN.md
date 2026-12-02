@@ -16,11 +16,12 @@
 - **解析期报文的措辞**：拒绝时说读者写的那一行原文，不印内部表示——`lexer::spelled` 把 token 还原成 `->`、`0`、`x`、the text `abc`，行尾说成 `the end of the line`（原来 28 处 `{other:?}` 会印出 `Some(Int(0))`、`Some(Tok::RBrace)`）。测试 `a_parse_refusal_says_what_the_reader_wrote` 钉住六条措辞，并断言拒绝里不出现 `Some(`、`None`、`Tok::`。
 - **`-->` 只起一行**（已裁决）：行首的 `-->` 从本组的头另起一支——`v -> enrich<v|>` 之后接 `--> aa<v|>` 得 `v.out -> enrich.v` 与 `v.out -> aa.v`，换成 `-> aa` 则是 `enrich.out -> aa.v`；组头跨续行保留。行中写法（`v -> enrich --> archive`）**不是本语言**：`run_steps` 只认 `->`，现在给它一条专门的报文 `` `-->` begins a line: it goes back to the head of the group, and cannot continue a step — write the fork on its own line ``，`docs/ideas/96-syntax-v0.md` 的链一节同步改成行首例子。`examples/fork.score` 与测试 `a_line_that_begins_with_the_long_arrow_forks_from_the_head` 钉住两种写法的边。
 - **入口的名字被一步占用时说清是谁**：`input a: Int` 后面写 `a = lit(value: 5)`，原来报 `` `a` is bound twice ``——把入口当成一次普通绑定。现在是 `` `a` is this program's input; a step cannot take that name ``，绑定两次仍报「bound twice」，`a_name_declared_twice_is_refused_not_overwritten` 里多了这一条。
+- **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **端口把值交给一支臂**：端口上只要有守卫，几条臂是一起判的——第一条成立的守卫拿走值，`[*]` 只在都不成立时拿（`exec::deliver` 的 `exclusive`），所以带守卫的环用 `[*]` 打印只得收尾一次；没有守卫时值送到每条边（扇出）。同一端口上第二条 `[*]` 现在 validate 期拒（以前静默跳过，`skipped` 里多一个节点），报文说清「第一条拿走守卫没拿的全部，其余永远不发火」。
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：143 测试（smoke 129 + cli 11 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：144 测试（smoke 130 + cli 11 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 

@@ -1107,6 +1107,100 @@ fn a_journal_from_another_version_is_not_replayed() {
 }
 
 #[test]
+fn the_operator_list_in_the_readme_is_the_table() {
+    // A list written out in prose drifts from the table in silence, and the prose
+    // is the half a reader trusts. The count is in words, so it is checked too.
+    let readme = include_str!("../../../README.md");
+    let line = readme
+        .lines()
+        .find(|l| l.starts_with("Implemented today"))
+        .expect("the surface line");
+    let start = line.find("(`lit`").expect("the operator list") + 1;
+    let body = &line[start..];
+    let mut depth = 1usize;
+    let mut end = body.len();
+    for (i, c) in body.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut said: Vec<&str> = body[..end]
+        .split(", ")
+        .map(|n| n.trim().trim_matches('`'))
+        .collect();
+
+    // `input` and `param` are node kinds the table declares but no step
+    // computes, and `match` is spoken about separately on the same line.
+    let mut table: Vec<&str> = score_core::ops::names()
+        .into_iter()
+        .filter(|n| *n != "input" && *n != "param")
+        .collect();
+    said.sort_unstable();
+    table.sort_unstable();
+    assert_eq!(said, table, "the README lists what the table holds");
+
+    // The other half of the pair lists the same ones, in the same words.
+    let zh = include_str!("../../../README.zh-CN.md");
+    let zh_line = zh
+        .lines()
+        .find(|l| l.starts_with("今天已实现"))
+        .expect("the surface line");
+    let zh_start = zh_line.find("`lit`").expect("the operator list");
+    let zh_end = zh_line[zh_start..].find('）').expect("a closing mark") + zh_start;
+    let mut zh_said: Vec<&str> = zh_line[zh_start..zh_end]
+        .split(", ")
+        .map(|n| n.trim().trim_matches('`'))
+        .collect();
+    zh_said.sort_unstable();
+    assert_eq!(zh_said, said, "both halves list the same operators");
+
+    // And the number said in words is the number listed.
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let n = said.len();
+    let word = match n {
+        0..=19 => ONES[n].to_string(),
+        _ if n.is_multiple_of(10) => TENS[n / 10].to_string(),
+        _ => format!("{}-{}", TENS[n / 10], ONES[n % 10]),
+    };
+    assert!(
+        line.contains(&word),
+        "{n} operators, so the line says `{word}`"
+    );
+}
+
+#[test]
 fn a_line_that_begins_with_the_long_arrow_forks_from_the_head() {
     // `v -> enrich` continues from v; `--> aa` on the next line goes back to the
     // head of the group, so aa is v's other branch and not enrich's downstream.
