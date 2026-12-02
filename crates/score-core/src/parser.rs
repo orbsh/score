@@ -72,6 +72,9 @@ pub fn parse(src: &str) -> Result<Graph, String> {
     // can be built — with the whole table in hand, which is also the table a
     // clone inside a body wants.
     resolve_pending(&mut g, decls.pending_subs)?;
+    // What the checker worked out goes on the graph, so the listing shows the
+    // same types the checks used.
+    crate::types::record_derived(&mut g);
     Ok(g)
 }
 

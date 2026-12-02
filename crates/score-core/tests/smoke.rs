@@ -870,6 +870,37 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn the_listing_shows_the_types_the_checker_worked_out() {
+    // A field read is typed by the declaration, and the listing now says so
+    // instead of leaving the reader to work it out from the operator table —
+    // which for `get` only ever says `Any`.
+    let g = build(
+        "struct Order { id: Text, qty: Int }\ninput o: Order\nq = get(r: o, key: \"qty\")\nd = mul(a: q, b: 2)\nprint(value: d)\n",
+    );
+    let text = score_core::render::graph_text(&g);
+    assert!(
+        text.contains("q  get  .out: Int  (key=\"qty\", r=@o)"),
+        "{text}"
+    );
+    // The operator table already says `mul` is an `Int`; saying it again on the
+    // line is noise, so the annotation is only where the program decided.
+    assert!(text.contains("d  mul  .out  (a=@q, b=2)"), "{text}");
+
+    // A record's field is not known until the run, and the listing does not
+    // pretend: no annotation on that `get`.
+    let g = build("r = record(a: 1)\nv = get(r: r, key: \"a\")\n");
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("v  get  .out  (key=\"a\", r=@r)"), "{text}");
+
+    // Inside a body as well, and a call carries the def's declared output.
+    let g = build(include_str!("../../../examples/policy.score"));
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("tier  get  .out: Tier"), "{text}");
+    assert!(text.contains("pct  rate  .out: Int"), "{text}");
+    assert!(text.contains("amounts  map  .out: List<Int>"), "{text}");
+}
+
+#[test]
 fn a_container_shows_which_def_it_runs() {
     let g = build(include_str!("../../../examples/containers.score"));
     let text = score_core::render::graph_text(&g);

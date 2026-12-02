@@ -46,6 +46,41 @@ pub fn field_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         .map(|(_, t)| t.clone())
 }
 
+/// Record the types the checker derived, so the listing can show them. Only the
+/// ones the operator table does not already say: `add` is an `Int` by its
+/// signature, and printing that on every line is noise — but a field read off a
+/// struct, a list index, a pushed element or a container's result is something
+/// the program decided, and a reader should not have to run `known_ty` in their
+/// head to see it.
+pub fn record_derived(g: &mut Graph) {
+    let mut found: Vec<(String, Ty)> = Vec::new();
+    {
+        let by_name: BTreeMap<&str, &Node> = g.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
+        for n in &g.nodes {
+            let from_table = ops::signature(&n.op).and_then(|sig| {
+                sig.outs
+                    .iter()
+                    .find(|(p, _)| *p == n.out_port)
+                    .map(|(_, t)| t.clone())
+            });
+            let derived = known_ty(g, &by_name, n, 0);
+            if from_table.as_ref() != Some(&derived) {
+                found.push((n.name.clone(), derived));
+            }
+        }
+    }
+    for (name, ty) in found {
+        g.node_tys.insert(name, ty);
+    }
+    // A body is a graph of its own and answers from its own tables.
+    let names: Vec<String> = g.defs.keys().cloned().collect();
+    for name in names {
+        if let Some(body) = g.defs.get_mut(&name) {
+            record_derived(&mut body.graph);
+        }
+    }
+}
+
 /// What a node's output carries, as far as this graph can tell: a port type, a
 /// constructor's sum, a struct, or a field read off one of those.
 pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usize) -> Ty {
