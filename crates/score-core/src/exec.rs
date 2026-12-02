@@ -293,16 +293,21 @@ fn next_action<'a>(
         {
             continue;
         }
+        // What an operator is, is a question about the program, not about the
+        // body it was written in: a frame's graph is a def body or a clone, and
+        // carries the declarations that were above it when it was read. A body
+        // that calls a def written below it — mutual recursion — is a call to a
+        // def the run knows perfectly well.
         if ops::signature(&node.op).is_none()
-            && !f.g.ctors.contains_key(&node.op)
-            && !f.g.structs.contains_key(&node.op)
-            && !f.g.sigs.contains_key(&node.op)
+            && !root.ctors.contains_key(&node.op)
+            && !root.structs.contains_key(&node.op)
+            && !root.sigs.contains_key(&node.op)
             && node.op != "match"
         {
             return Err(format!("unknown operator `{}`", node.op));
         }
         let mut ports: Vec<String> =
-            ins_of(f.g, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
+            ins_of(root, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
         // A container's arguments past its own ports are parameters of its
         // def: they are awaited like any other input.
         for k in node.args.keys() {

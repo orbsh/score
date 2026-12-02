@@ -1780,16 +1780,61 @@ fn a_run_says_what_it_left_waiting() {
 }
 
 #[test]
-fn a_def_written_below_its_call_says_where_it_is() {
-    // The file is read front to back, so a def has to be above its first call.
-    // The def is on the screen either way, so the message says which line to
-    // move the call below — once for a call, once for an arm, once for a
-    // container's `f`.
-    let e = parser::parse("m = double(x: n)\nn = lit(value: 3)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n")
-        .expect_err("declared below");
+fn a_def_may_be_called_before_it_is_written() {
+    // Every def header in the file is read before a line is walked, so a call
+    // may name a def written below it — and so may a body, which is what a pair
+    // of defs that call each other needs. What a call still cannot have is an
+    // input the file has not built yet: values flow front to back, and that is
+    // not a question about defs at all.
+    let g = build(
+        "n = lit(value: 3)\nm = double(x: n)\nprint(value: m)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n",
+    );
+    let run = exec::run(&g, false).expect("run");
     assert_eq!(
-        e,
-        "line 1: unknown operator or def `double` — `double` is declared on line 4, and a def is read before it is used: move this line below it"
+        run.values.get(&("m".to_string(), "result".to_string())),
+        Some(&Value::Int(6))
+    );
+
+    // A body calling a def written below it: a body's frame carries the defs
+    // that were above it when it was read, so "is this an operator" has to be
+    // asked of the program rather than of the frame.
+    let g = build(
+        "def outer(n: Int) -> (out: Int) {\n  m = inner(x: n)\n  out = add(a: m, b: 1)\n}\ndef inner(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\nr = outer(n: 4)\nprint(value: r)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Int(9))
+    );
+
+    // A value still has to exist before the step that reads it.
+    let e = parser::parse("m = double(x: n)\nn = lit(value: 3)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n")
+        .expect_err("the input is not built yet");
+    assert_eq!(e, "line 1: unknown node `n`");
+
+    // A struct built inside a body takes its fields from parameters, whose
+    // types are the def's declaration and not an entry in the operator table.
+    let g = build(
+        "struct P { n: Text, a: Int }\ndef make(name: Text) -> (out: P) {\n  num = lit(value: 7)\n  out = P(n: name, a: num)\n}\nr = make(name: \"ada\")\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Record(BTreeMap::from([
+            ("a".to_string(), Value::Int(7)),
+            ("n".to_string(), Value::Text("ada".to_string())),
+        ])))
+    );
+
+    // A container and an arm clone the body, so the body has to be above them;
+    // the message names the line to move the use below.
+    let e = parser::parse(
+        "xs = range(n: 3)\nys = map(xs: xs, f: dbl)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n",
+    )
+    .expect_err("container def declared below");
+    assert!(
+        e.contains("`map` needs a def as `f`; `dbl` is not one — `dbl` is declared on line 4"),
+        "{e}"
     );
 
     let e = parser::parse(
@@ -1798,15 +1843,6 @@ fn a_def_written_below_its_call_says_where_it_is() {
     .expect_err("arm declared below");
     assert!(
         e.contains("`match.A`: `arm` is not a def — `arm` is declared on line 6"),
-        "{e}"
-    );
-
-    let e = parser::parse(
-        "xs = range(n: 3)\nys = map(xs: xs, f: dbl)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n",
-    )
-    .expect_err("container def declared below");
-    assert!(
-        e.contains("`map` needs a def as `f`; `dbl` is not one — `dbl` is declared on line 4"),
         "{e}"
     );
 
@@ -1823,6 +1859,11 @@ fn a_def_written_below_its_call_says_where_it_is() {
         e,
         "line 2: `dbl` is a def, and a def is not a value — call it (`x = dbl(…)`) and pass `x`"
     );
+
+    // And two declarations of one name are still refused by the second line.
+    let e = parser::parse("def a() -> (out: Int) {\n  out = lit(value: 1)\n}\ndef a() -> (out: Int) {\n  out = lit(value: 2)\n}\n")
+        .expect_err("declared twice");
+    assert_eq!(e, "line 4: `def a` is declared twice");
 }
 
 #[test]

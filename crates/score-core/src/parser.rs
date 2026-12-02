@@ -6,7 +6,7 @@
 //! `def` bodies are parsed into their own graph and inlined at the call site, so the
 //! graph that leaves this module has no subgraphs in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Arg, Attrs, BinOp, Body, Ctor, Edge, Expr, Graph, Guard, Node, Signature};
 use crate::lexer::{Tok, lex};
@@ -43,8 +43,12 @@ pub fn parse(src: &str) -> Result<Graph, String> {
         where_.push(cur_line);
     }
 
+    let (ahead, headers) = def_headers(&lines, &where_);
+    let pre = headers.keys().cloned().collect();
     let mut decls = Decls {
-        ahead: def_lines(&lines, &where_),
+        ahead,
+        defs: headers,
+        pre,
         ..Decls::default()
     };
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
@@ -78,6 +82,10 @@ struct Decls {
     /// error about a name that is a def declared further down can say so
     /// instead of denying the def exists.
     ahead: BTreeMap<String, usize>,
+    /// The defs whose header the pre-read put in `defs`, so the line that
+    /// declares one fills in the body instead of reporting it as a second
+    /// declaration.
+    pre: BTreeSet<String>,
     ctors: BTreeMap<String, Ctor>,
     structs: BTreeMap<String, Vec<(String, Ty)>>,
     attrs: BTreeMap<String, Attrs>,
@@ -146,8 +154,12 @@ fn merge_attrs(into: &mut Attrs, from: Attrs) -> Result<(), String> {
 /// The `def` headers of a whole file, by name: (line). Only names and lines are
 /// read here — a malformed header is left for the pass that parses it, so this
 /// can never turn a good program into a bad one.
-fn def_lines(lines: &[Vec<Tok>], where_: &[usize]) -> BTreeMap<String, usize> {
+fn def_headers(
+    lines: &[Vec<Tok>],
+    where_: &[usize],
+) -> (BTreeMap<String, usize>, BTreeMap<String, Def>) {
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sigs: BTreeMap<String, Def> = BTreeMap::new();
     let mut depth = 0usize;
     for (i, line) in lines.iter().enumerate() {
         if depth == 0
@@ -155,6 +167,11 @@ fn def_lines(lines: &[Vec<Tok>], where_: &[usize]) -> BTreeMap<String, usize> {
             && let Some(Tok::Ident(name)) = line.get(1)
         {
             out.entry(name.clone()).or_insert(where_[i]);
+            // A header that does not read is left to the line that declares
+            // it: that pass knows which line to blame and what else is wrong.
+            if let Ok((name, params, outs)) = parse_def_header(&line[1..]) {
+                sigs.entry(name).or_insert(Def { params, outs });
+            }
         }
         for t in line {
             match t {
@@ -164,7 +181,7 @@ fn def_lines(lines: &[Vec<Tok>], where_: &[usize]) -> BTreeMap<String, usize> {
             }
         }
     }
-    out
+    (out, sigs)
 }
 
 /// A def is read before it is used: the file is walked front to back, so a call
@@ -309,7 +326,10 @@ fn parse_lines(
                     // Two declarations of one name, or a def wearing a step's
                     // name, makes every use of that name a guess — and the
                     // second declaration used to win without a word.
-                    if defs.defs.contains_key(&name) {
+                    // The pre-read put this name's signature in, so the check
+                    // for a second declaration is whether the pre-read is still
+                    // holding it.
+                    if defs.defs.contains_key(&name) && !defs.pre.remove(&name) {
                         return Err(format!("`def {name}` is declared twice"));
                     }
                     if g.node(&name).is_some()
@@ -1392,17 +1412,15 @@ fn check_fields(
         let got = match arg {
             Arg::Lit(v) => type_of(v),
             Arg::Sub(_) => Ty::Any,
+            // What a value is worth is the question `types::known_ty` answers,
+            // and asking it any other way gets a different answer: a struct
+            // built inside a body names a `param`, whose port is not in the
+            // operator table — its type is the def's declaration.
             Arg::Ref(r) => {
                 let rn = g.node(r).ok_or_else(|| format!("unknown node `{r}`"))?;
-                match ops::signature(&rn.op) {
-                    Some(sig) => sig
-                        .outs
-                        .iter()
-                        .find(|(p, _)| *p == rn.out_port)
-                        .map(|(_, t)| t.clone())
-                        .ok_or_else(|| format!("`{}` has no output `{}`", rn.op, rn.out_port))?,
-                    None => Ty::Any,
-                }
+                let by_name: BTreeMap<&str, &Node> =
+                    g.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
+                crate::types::known_ty(g, &by_name, rn, 0)
             }
         };
         if !accepts(ty, &got) {
