@@ -143,7 +143,9 @@ fn args(n: &Node) -> String {
         .args
         .iter()
         .map(|(k, a)| match a {
-            Arg::Lit(v) => format!("{k}={v}"),
+            // A value is spelled the way the reader spells it, so a text is
+            // not mistaken for a name: `v="a"` against a `@ref`.
+            Arg::Lit(v) => format!("{k}={}", literal(v)),
             Arg::Ref(r) => format!("{k}=@{r}"),
             Arg::Sub(sub) => format!("{k}=@{}", sub.def),
         })
@@ -165,7 +167,7 @@ fn edge(e: &Edge) -> String {
 
 fn expr(x: &Expr) -> String {
     match x {
-        Expr::Lit(v) => format!("{v}"),
+        Expr::Lit(v) => literal(v),
         Expr::Local(n) => n.clone(),
         Expr::Not(inner) => format!("!{}", expr(inner)),
         Expr::Bin(op, l, r) => {

@@ -259,10 +259,25 @@ fn a_graph_renders_back_to_text() {
     );
     assert!(text.contains("c.Circle -> print_1.value"), "{text}");
 
+    // A value is spelled the way the reader spells it, so a text cannot be
+    // read as a name: the listing has `@` for a reference and nothing else.
+    assert!(text.contains("name=\"ada\""), "{text}");
+    assert!(
+        text.contains("value=\"a shape\""),
+        "a text in a body: {text}"
+    );
+
     let ring = build(include_str!("../../../examples/ring.score"));
     assert!(
         score_core::render::graph_text(&ring).contains("acc.out -> acc.a when out < 5"),
         "the back edge keeps its condition"
+    );
+
+    let lists = build(include_str!("../../../examples/literal_value.score"));
+    let text = score_core::render::graph_text(&lists);
+    assert!(
+        text.contains("(value={gift: true, qty: 3, sku: \"a\"})"),
+        "a record prints the way it is written: {text}"
     );
 }
 
