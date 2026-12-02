@@ -295,6 +295,34 @@ fn every_example_runs() {
             out.contains("ok (") || out.contains("waiting: "),
             "{name} ran but said nothing about how it ended: {out}"
         );
+
+        // And what the journal is for: a finished run replayed is no firings at
+        // all. Anything else means the journal dropped something and the second
+        // run silently did the work again.
+        let stamp = name.trim_end_matches(".score");
+        let first = tmp(&format!("resume_{stamp}.jsonl"));
+        let journal = format!("--journal={}", first.display());
+        let (code, _, err) = run(&[refs.clone(), vec![&journal]].concat());
+        assert_eq!(code, 0, "{name} did not write its journal: {err}");
+        let flag = format!("--resume={}", first.display());
+        let (code, out, err) = run(&[refs, vec![&flag]].concat());
+        assert_eq!(code, 0, "{name} did not resume: {err}{out}");
+        let replayed = out
+            .lines()
+            .find(|l| l.starts_with("ok ("))
+            .unwrap_or_else(|| panic!("{name}: a resumed run said nothing about steps: {out}"));
+        // Skipped may differ: a replay walks the arrivals again, and an edge
+        // whose guard says no is counted as skipped a second time without
+        // firing anything. What must not happen is a firing — and a `print` is
+        // the visible half of one, so a finished journal must not print again.
+        assert!(
+            replayed.starts_with("ok (0 steps,"),
+            "{name}: a finished journal replayed fired something:\n{out}"
+        );
+        assert!(
+            !out.lines().any(|l| l.starts_with("print: ")),
+            "{name}: a finished journal printed a second time:\n{out}"
+        );
     }
 }
 
