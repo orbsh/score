@@ -614,6 +614,32 @@ fn a_container_body_is_one_line_in_the_trace() {
 }
 
 #[test]
+fn the_count_is_the_program_s_own_graph_not_its_bodies() {
+    // `validate` answers with two numbers, and a program that is mostly defs reads
+    // as a lie unless the reader knows what is counted: `recursion.score` is three
+    // nodes at the top and thirteen inside its two bodies (ten in `fact`, three in
+    // `same`), and its only two edges live in a body. The listing shows where they
+    // went, which is the useful answer.
+    let src = example("recursion.score");
+    let (code, out, err) = run(&["validate", &src]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "ok (3 nodes, 0 edges)\n");
+
+    let (code, listing, err) = run(&["graph", &src]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        listing.contains("body of fact\n"),
+        "the body is listed, so its nodes are not lost:\n{listing}"
+    );
+    for edge in ["base.out -> merged.x [*]", "rest.out -> merged.x [*]"] {
+        assert!(
+            listing.contains(edge),
+            "the body's edges are in the listing: {edge}\n{listing}"
+        );
+    }
+}
+
+#[test]
 fn the_graph_listing_is_the_graph() {
     // A listing a person reads: the fingerprint, the nodes with their ports and
     // arguments (`@name` is another node's output, not a literal), the edges.
