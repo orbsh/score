@@ -30,6 +30,8 @@ cargo run -p score-cli -- graph examples/sum.score    # the graph as a listing
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 ```
 
+An example that declares an entry carries the value to run it with, in a comment — `# in budget = 5` inside `examples/entry.score` is what fills the `--in` above. A test runs every file in `examples/`, each with the values it carries, so the corpus is exercised rather than merely listed.
+
 `graph` prints the graph itself rather than a summary of it: the fingerprint first — the same number a journal carries, so a journal can be matched to the program it belongs to — then a signature for each def, then the nodes as `name op .port: Type (arg=@name)`, where `@` marks an argument that is another node's output rather than a literal, then the edges with their guards. A def's body is listed once, under `body of <name>`, with a `param` node standing for each parameter: the body is stored once and run for every call.
 
 `source` prints the canonical form: every node bound once with the arguments it was given, then one line per edge carrying its guard. A program written as a chain comes back flattened that way, so what it prints is the same graph said the long way — reading it back gives the same fingerprint — and a fan-out written with `-->` comes back as two edge lines, because that is all it was.

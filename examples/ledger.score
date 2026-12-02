@@ -1,4 +1,5 @@
 # 从一段文本读一张账单：每行 `sku:qty:unit`，冒号分列，空行跳过
+# 跑它：`# in raw = "a:2:3\n\nb:1:4"`
 input raw: Text
 
 def not_blank(s: Text) -> (out: Bool) {

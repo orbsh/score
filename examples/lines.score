@@ -2,6 +2,7 @@
 # 容器逐元素跑，def 的形参带着类型，所以体里读字段不用再查。
 struct Line { sku: Text, qty: Int }
 
+# 跑它：`# in lines = [{"sku":"a","qty":2},{"sku":"b","qty":3}]`
 input lines: List<Line>
 
 def qty(l: Line) -> (out: Int) {

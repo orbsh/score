@@ -4,6 +4,7 @@ enum Tier { Plain Bronze Gold }
 struct Line { sku: Text, qty: Int, unit: Int }
 struct Order { id: Text, tier: Tier, lines: List<Line> }
 
+# 跑它：`# in order = {"id":"o1","tier":{"variant":"Gold","fields":{}},"lines":[{"sku":"a","qty":2,"unit":30}]}`
 input order: Order
 
 # 一行多少钱

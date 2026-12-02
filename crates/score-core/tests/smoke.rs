@@ -1166,7 +1166,7 @@ fn a_text_blob_is_split_into_rows_and_summed() {
     let e = exec::run_from(&g, false, &entry, 0).expect_err("must fail");
     assert_eq!(
         e,
-        "`totals` (line 22): `map` on `xs[1]`: `totals/n` (line 15): `to_int` cannot read `x` as an integer"
+        "`totals` (line 23): `map` on `xs[1]`: `totals/n` (line 16): `to_int` cannot read `x` as an integer"
     );
 }
 

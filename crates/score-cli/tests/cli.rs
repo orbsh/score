@@ -170,6 +170,54 @@ fn the_source_is_the_canonical_form() {
 }
 
 #[test]
+fn every_example_runs() {
+    // The examples are the language's worked answers, so each one has to run. A
+    // program that declares an entry carries the value to run it with, in a
+    // comment: `# in raw = "a:2:3"`. The directory is iterated rather than listed
+    // here, so a new example cannot arrive unrunnable or unnoticed.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("examples directory")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".score"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names.len(),
+        43,
+        "the corpus changed size, which is fine — change this number: {names:?}"
+    );
+
+    for name in &names {
+        let path = format!("{dir}/{name}");
+        let src = std::fs::read_to_string(&path).expect("read the example");
+        let mut args: Vec<String> = vec!["run".to_string(), path.clone()];
+        for line in src.lines() {
+            let Some(start) = line.find("`# in ") else {
+                continue;
+            };
+            let rest = &line[start + 1..];
+            let inside = rest.strip_suffix('`').unwrap_or_else(|| {
+                panic!("{name}: `# in` line does not end at a backtick: {line}")
+            });
+            let (who, value) = inside
+                .strip_prefix("# in ")
+                .and_then(|r| r.split_once(" = "))
+                .unwrap_or_else(|| panic!("{name}: `# in <name> = <value>` expected: {line}"));
+            args.push("--in".to_string());
+            args.push(format!("{who}={value}"));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, out, err) = run(&refs);
+        assert_eq!(code, 0, "{name} did not run: {err}{out}");
+        assert!(
+            out.contains("ok (") || out.contains("waiting: "),
+            "{name} ran but said nothing about how it ended: {out}"
+        );
+    }
+}
+
+#[test]
 fn a_container_body_is_one_line_in_the_trace() {
     // A def call shows its body indented; a container does not. `map` runs its
     // body once per element inside a templated sub-run whose firings are thrown

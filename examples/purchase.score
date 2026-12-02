@@ -2,6 +2,7 @@
 struct Buyer { name: Text, vip: Bool }
 struct Purchase { sku: Text, qty: Int, buyer: Buyer }
 
+# 跑它：`# in purchase = {"sku":"a","qty":3,"buyer":{"name":"ann","vip":true}}`
 input purchase: Purchase
 
 qty = get(r: purchase, key: "qty")
