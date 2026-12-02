@@ -19,6 +19,7 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **一百万次发火是最后一道网**：守卫恒真的环靠 `fires > 1_000_000` 收住，报文 `` the run passed 1,000,000 firings and nothing settled ``。这条路径以前没有测试——一百万次发火在 debug 下要 11 秒，所以测试是 `#[ignore]`（`a_run_that_never_settles_stops_at_a_million_firings`），`cargo test -- --ignored` 才跑；release 下这个测试 2.6 秒。
+- **容器体的额外形参此前一条断言都没有**：README 说「元素之后（`fold` 是累加器之后）的参数在调用处按名字给，体里当普通参数读」，`examples/capture.score` 也在用（`filter(f: over, xs: xs, limit: limit)`），但 `cap:`/`limit:` 在测试里一次都没出现，三条相关报文（缺参数、名字既不是容器的也不是体的）也没人钉。`a_body_may_take_more_than_the_element` 现在把 filter/map 的额外参数跑出值、`fold` 的第三个参数（累加器之后）跑出 406、并把两条报文逐字钉住。
 - **`--help` 从「查几个词」改成逐字**：原来只断言输出里含 `validate`/`--in`/`exit 0` 等九个词——删掉一整行（比如刚加的那句「这四个属于 `run`」）不会有任何东西变红。现在整段逐字比对（`the_help_is_the_help`），并断言裸命令得到的 usage 恰是 help 的第一行，两份描述不会走散。
 - **解析期的十句老话也没人钉过**：`a_line_that_does_not_parse_says_what_is_missing` 收八条（def 体里声明 `input`、第二个入口、列表/记录在行尾没闭、`List<…>` 少了 `>`、调用后还有尾巴、箭头后面没步骤、`const` 不是字面量），表格里逐字；`what_a_value_or_a_shape_is_wrong_about_says_which` 又补两条运行期的（`sort_by` 键混装、`sort_by` 键是列表）。这些原都是「写了但没人验」的报文，改坏了不会有任何东西变红。
 - **说不清话的报文：`rand.sides` 印类型不印值**：`rand(sides: 0)` 报 `` `rand.sides` wants a positive Int, got Int ``——「got Int」等于没说，`0` 才是要看的东西（同一个算子族里 `as_int` 用的是 `{other:?}`）。改成 `got Int(0)`。顺带扫了「哪些报文没有任何测试钉住」：有六条用户真能碰到的（`get` 缺字段、`get` 拿到非记录、`sort` 混装、`rand.sides` 零、`range` 步长零、`del` 缺字段）加一条 validate 的（条件边与无条件边混用）此前全无断言，一并进 `what_a_value_or_a_shape_is_wrong_about_says_which`。另有一批是防御性的（容器只该由运行时驱动、`param` 永不发火、帧内部不变量），程式里走不到，不追。
@@ -42,7 +43,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：163 测试（smoke 141 + cli 19 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：164 测试（smoke 142 + cli 19 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 

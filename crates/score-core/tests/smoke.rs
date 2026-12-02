@@ -123,6 +123,68 @@ fn two_lists_of_different_element_types_make_one_list() {
 }
 
 #[test]
+fn a_body_may_take_more_than_the_element() {
+    // A container hands the element to the body's first parameter (the
+    // accumulator's second), and everything after that is named at the call site
+    // and read as an ordinary parameter. The README has said so for a while; no
+    // test did, so neither the binding nor the three complaints about getting it
+    // wrong were held to anything.
+    let g = build(
+        "xs = lit(value: [1, 2, 3, 4])\nlimit = lit(value: 2)\n\
+         def under(x: Int, cap: Int) -> (out: Bool) {\n  out = lt(a: x, b: cap)\n}\n\
+         def times(x: Int, k: Int) -> (out: Int) {\n  out = mul(a: x, b: k)\n}\n\
+         small = filter(xs: xs, f: under, cap: limit)\nk = lit(value: 10)\n\
+         big = map(xs: xs, f: times, k: k)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let at = |name: &str| {
+        run.values
+            .get(&(name.to_string(), "out".to_string()))
+            .cloned()
+    };
+    assert_eq!(at("small"), Some(Value::List(vec![Value::Int(1)])));
+    assert_eq!(
+        at("big"),
+        Some(Value::List(vec![
+            Value::Int(10),
+            Value::Int(20),
+            Value::Int(30),
+            Value::Int(40)
+        ]))
+    );
+
+    // `fold` threads its accumulator through the second parameter, so a body's own
+    // extra parameter is the third.
+    let g = build(
+        "xs = lit(value: [1, 2, 3])\nbase = lit(value: 100)\n\
+         def shift(acc: Int, x: Int, b: Int) -> (out: Int) {\n  t = add(a: acc, b: x)\n  \
+         out = add(a: t, b: b)\n}\n\
+         s = fold(xs: xs, f: shift, acc: base, b: base)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(406))
+    );
+
+    // Leaving one out is refused while the program is read, naming the parameter.
+    let body = "xs = lit(value: [1, 2])\n\ndef under(x: Int, cap: Int) -> (out: Bool) {\n  \
+                out = lt(a: x, b: cap)\n}\n\n";
+    assert_eq!(
+        parser::parse(&format!("{body}small = filter(xs: xs, f: under)\n")).expect_err("refuse"),
+        "line 7: `filter` needs `cap: <value>` for a parameter of `f`"
+    );
+    // And a name that is neither the container's nor the body's says which are.
+    assert_eq!(
+        parser::parse(&format!(
+            "{body}small = filter(xs: xs, f: under, zzz: xs)\n"
+        ))
+        .expect_err("refuse"),
+        "line 7: `filter` has no port `zzz`; it takes `f`, `xs`, plus `f`'s own (cap)"
+    );
+}
+
+#[test]
 fn a_line_that_does_not_parse_says_what_is_missing() {
     // The parser meets the same handful of mistakes over and over — a body that
     // declares an entry, a second entry, a bracket left open, a const that is not
