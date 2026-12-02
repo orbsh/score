@@ -112,10 +112,27 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             arg_ty(g, by_name, n, "a", depth),
             arg_ty(g, by_name, n, "b", depth),
         )
-        && a == b
-        && a != Ty::Any
     {
-        return a;
+        if a == b && a != Ty::Any {
+            return a;
+        }
+        // Two lists of different element types still make one list, and the
+        // elements widen to what either side holds — the same list a literal
+        // written `[1, "x"]` is. Falling through to the table would answer the
+        // union of the two whole types (`List<Any> | Text`), which says the
+        // result might be a text: the checker would then refuse to hand it to
+        // any list port, when the only thing that can fail is what the list
+        // holds, and it fails there with the element named.
+        if let (Ty::List(x), Ty::List(y)) = (&a, &b) {
+            return Ty::List(Box::new(Ty::union(vec![(**x).clone(), (**y).clone()])));
+        }
+        // One text and one list stay the union of what they are, which is what
+        // the table says only in outline (`List<Any> | Text`): naming the list
+        // the program actually has is the difference between a reader seeing
+        // `List<Int> | Text` and wondering where an unknown list came from.
+        if a != Ty::Any && b != Ty::Any {
+            return Ty::union(vec![a, b]);
+        }
     }
     // A list in, the same list out: these cut or reorder, they do not reshape.
     // `filter` takes a def, so its element type cannot come from an input; it

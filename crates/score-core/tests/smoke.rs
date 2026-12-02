@@ -74,6 +74,55 @@ fn a_list_grows() {
 }
 
 #[test]
+fn two_lists_of_different_element_types_make_one_list() {
+    // `cat` narrows to what both sides are. When the sides are both lists but
+    // not the same list, the result is still a list — what widens is the
+    // element, to what either side holds, exactly as `[1, "x"]` written by hand
+    // reads. Answering the union of the two whole types instead said the result
+    // might not be a list at all, and refused to hand it to any list port.
+    let g = build(
+        "a = lit(value: [1])\nb = lit(value: [\"x\"])\nc = cat(a: a, b: b)\n\
+         d = lit(value: [1, \"x\"])\n",
+    );
+    let at = |name: &str| g.node_tys.get(name).cloned();
+    assert_eq!(
+        at("c"),
+        at("d"),
+        "the joined list and the written one differ"
+    );
+    assert_eq!(
+        at("c").map(|t| t.name()),
+        Some("List<Int | Text>".to_string())
+    );
+
+    // A mixed list is a list of things, not a list of ints: the port takes it,
+    // and what fails is the element, with the element named.
+    let g = build(
+        "a = lit(value: [1])\nb = lit(value: [\"x\"])\nc = cat(a: a, b: b)\ns = sum(xs: c)\n",
+    );
+    let e = match exec::run(&g, false) {
+        Ok(_) => panic!("`sum` must not add a text"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        e,
+        "`s` (line 4): `sum.xs element` wants Int, got Text(\"x\")"
+    );
+
+    // A text joined to a list is not a list at all, so that one is still refused
+    // while the program is read.
+    let g = parser::parse(
+        "a = lit(value: [1])\nb = lit(value: \"x\")\nc = cat(a: a, b: b)\ns = sum(xs: c)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(
+        e.contains("`s.xs` wants List<Any>, got List<Int> | Text"),
+        "{e}"
+    );
+}
+
+#[test]
 fn push_refuses_a_non_list() {
     // A literal carries its own type, so this is refused while the program is
     // read rather than when `push` is about to run.
