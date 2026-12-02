@@ -277,6 +277,57 @@ fn a_run_is_the_same_run_twice() {
 }
 
 #[test]
+fn the_journal_is_the_lines_the_readme_describes() {
+    // A journal is a file that outlives the run: it is read back by `--resume`,
+    // carried to another machine, and read by whoever is looking. The README says
+    // one JSON line per firing with `seq`, `node`, `op`, `port`, `value`, in that
+    // order, behind a header carrying the format version, the graph fingerprint and
+    // the entry's values — and no test had ever looked at the file.
+    let path = tmp("journal_shape.jsonl");
+    let (code, out, err) = run(&[
+        "run",
+        &example("sum.score"),
+        "--journal",
+        path.to_str().expect("path"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        format!(
+            "print: 5\nok (4 steps, 0 skipped)\njournal: 4 entries -> {}\n",
+            path.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("journal"),
+        "{\"version\":3,\"graph\":\"fd2afd355b41f0df\",\"in\":{}}\n\
+         {\"seq\":1,\"node\":\"a\",\"op\":\"lit\",\"port\":\"out\",\"value\":2}\n\
+         {\"seq\":2,\"node\":\"b\",\"op\":\"lit\",\"port\":\"out\",\"value\":3}\n\
+         {\"seq\":3,\"node\":\"total\",\"op\":\"add\",\"port\":\"out\",\"value\":5}\n\
+         {\"seq\":4,\"node\":\"print_1\",\"op\":\"print\",\"port\":\"out\",\"value\":null}\n"
+    );
+
+    // A program with an entry writes the value it was given into the header, which
+    // is what a resume compares against to refuse a different entry.
+    let path = tmp("journal_entry.jsonl");
+    let (code, _, err) = run(&[
+        "run",
+        &example("entry.score"),
+        "--in",
+        "budget=5",
+        "--journal",
+        path.to_str().expect("path"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let text = std::fs::read_to_string(&path).expect("journal");
+    assert_eq!(
+        text.lines().next(),
+        Some("{\"version\":3,\"graph\":\"830c27f070339616\",\"in\":{\"budget\":5}}")
+    );
+    assert_eq!(text.lines().count(), 6, "one header and five firings");
+}
+
+#[test]
 fn a_call_body_follows_its_call_one_frame_deeper() {
     // The trace of a recursion is the run as it nests: the call has no line of its
     // own, its body's firings follow indented two spaces a frame, and the same
