@@ -870,6 +870,38 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_body_that_wants_a_clone_is_finished_before_it_is_copied() {
+    // A container copies a body, so the body has to be whole — including the
+    // copies its own lines asked for. The outer `map` here clones `outer`,
+    // whose `map` names a def written below the file: before the copies were
+    // ordered, the clone carried an empty body and the run failed inside it
+    // with a message about a list.
+    let g = build(
+        "def outer(x: Int) -> (out: List<Int>) {\n  xs = range(n: x)\n  ys = map(xs: xs, f: inc)\n  out = id(v: ys)\n}\nxs = range(n: 3)\nr = map(xs: xs, f: outer)\nprint(value: r)\n\ndef inc(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::List(vec![]),
+            Value::List(vec![Value::Int(1)]),
+            Value::List(vec![Value::Int(1), Value::Int(2)]),
+        ]))
+    );
+
+    // A body that asks for a copy of itself has no bottom, and is refused as a
+    // program rather than run as a clone with nothing in it.
+    let e = parser::parse(
+        "def f(xs: List<Int>) -> (out: List<Int>) {\n  ys = map(xs: xs, f: f)\n  out = id(v: ys)\n}\nxs = range(n: 3)\nr = f(xs: xs)\nprint(value: r)\n",
+    )
+    .expect_err("a body cannot copy itself");
+    assert_eq!(
+        e,
+        "`map` in `ys` copies `f`, and `f` is a body that asks for a copy of itself: a container copies its body, so that has no bottom"
+    );
+}
+
+#[test]
 fn the_listing_shows_the_types_the_checker_worked_out() {
     // A field read is typed by the declaration, and the listing now says so
     // instead of leaving the reader to work it out from the operator table —

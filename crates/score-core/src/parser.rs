@@ -81,35 +81,55 @@ pub fn parse(src: &str) -> Result<Graph, String> {
 /// Build the `map` bodies and `match` arms that named a def written below them,
 /// and put each clone on the node that asked for it: in the program, or in the
 /// body the node belongs to.
+///
+/// A clone copies a body, so the body has to be finished before it is copied —
+/// including the copies it wants itself. The jobs go in rounds: one whose body
+/// still has a copy waiting is left for the next round. What no round can
+/// finish is a body that wants a copy of itself, and that is refused here
+/// rather than run as an empty clone.
 fn resolve_pending(g: &mut Graph, jobs: Vec<PendingSub>) -> Result<(), String> {
-    let mut built: Vec<(PendingSub, SubGraph)> = Vec::new();
-    for job in jobs {
-        let body = g.defs.get(&job.def).ok_or_else(|| {
-            format!(
-                "`{}` names `{}` as a def, but that name has no body",
-                job.op, job.def
-            )
-        })?;
-        let sub = subgraph_from(body, &g.defs, &g.sigs, &job.prefix, &job.op, &job.def)?;
-        built.push((job, sub));
+    let mut waiting = jobs;
+    loop {
+        let unfinished: BTreeSet<String> = waiting.iter().filter_map(|j| j.owner.clone()).collect();
+        let (ready, rest): (Vec<PendingSub>, Vec<PendingSub>) = waiting
+            .into_iter()
+            .partition(|j| !unfinished.contains(&j.def));
+        if ready.is_empty() {
+            waiting = rest;
+            break;
+        }
+        for job in ready {
+            let body = g.defs.get(&job.def).ok_or_else(|| {
+                format!(
+                    "`{}` names `{}` as a def, but that name has no body",
+                    job.op, job.def
+                )
+            })?;
+            let sub = subgraph_from(body, &g.defs, &g.sigs, &job.prefix, &job.op, &job.def)?;
+            let graph = match &job.owner {
+                None => &mut *g,
+                Some(owner) => {
+                    &mut g
+                        .defs
+                        .get_mut(owner)
+                        .ok_or_else(|| format!("`{}` names a body that is not there", job.op))?
+                        .graph
+                }
+            };
+            let node = graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.name == job.node)
+                .ok_or_else(|| format!("`{}` is not a node of `{}`", job.node, job.prefix))?;
+            node.args.insert(job.port, Arg::Sub(Box::new(sub)));
+        }
+        waiting = rest;
     }
-    for (job, sub) in built {
-        let graph = match &job.owner {
-            None => &mut *g,
-            Some(owner) => {
-                &mut g
-                    .defs
-                    .get_mut(owner)
-                    .ok_or_else(|| format!("`{}` names a body that is not there", job.op))?
-                    .graph
-            }
-        };
-        let node = graph
-            .nodes
-            .iter_mut()
-            .find(|n| n.name == job.node)
-            .ok_or_else(|| format!("`{}` is not a node of `{}`", job.node, job.prefix))?;
-        node.args.insert(job.port, Arg::Sub(Box::new(sub)));
+    if let Some(job) = waiting.first() {
+        return Err(format!(
+            "`{}` in `{}` copies `{}`, and `{}` is a body that asks for a copy of itself: a container copies its body, so that has no bottom",
+            job.op, job.prefix, job.def, job.def
+        ));
     }
     Ok(())
 }
@@ -1176,7 +1196,6 @@ fn parse_step(
         };
         let mut arms: BTreeMap<String, Arg> = BTreeMap::new();
         let mut arm_ty: Option<(String, Ty)> = None;
-        let bodies = g.defs.clone();
         for (k, a) in &args {
             if k == "on" {
                 continue;
@@ -1208,30 +1227,22 @@ fn parse_step(
             }
             let label = if k == "*" { "default" } else { k.as_str() };
             let prefix = format!("{name}.{label}");
-            let sub = match bodies.get(&target) {
-                Some(body) => {
-                    let sigs = g.sigs.clone();
-                    subgraph_from(body, &bodies, &sigs, &prefix, &op, &target)?
-                }
-                // The arm's body is written below this line. The signature was
-                // enough to check that the arms agree; the clone waits for the
-                // body to be read.
-                None => {
-                    defs.pending_subs.push(PendingSub {
-                        owner: None,
-                        node: name.clone(),
-                        port: k.clone(),
-                        prefix,
-                        op: op.clone(),
-                        def: target.clone(),
-                    });
-                    SubGraph {
-                        def: target.clone(),
-                        graph: Graph::default(),
-                        inputs: Vec::new(),
-                        output: (String::new(), String::new()),
-                    }
-                }
+            // The signature is enough to check that the arms agree; the copy
+            // waits until the file has been read, so that a body which is still
+            // being filled in is never copied half-made.
+            defs.pending_subs.push(PendingSub {
+                owner: None,
+                node: name.clone(),
+                port: k.clone(),
+                prefix,
+                op: op.clone(),
+                def: target.clone(),
+            });
+            let sub = SubGraph {
+                def: target.clone(),
+                graph: Graph::default(),
+                inputs: Vec::new(),
+                output: (String::new(), String::new()),
             };
             arms.insert(k.clone(), Arg::Sub(Box::new(sub)));
         }
@@ -1291,28 +1302,22 @@ fn parse_step(
                     .skip(want)
                     .map(|(n, _)| n.clone())
                     .collect();
-                match g.defs.get(target) {
-                    Some(body) => {
-                        let bodies = g.defs.clone();
-                        let sigs = g.sigs.clone();
-                        subgraph_from(body, &bodies, &sigs, &name, &op, target)?
-                    }
-                    None => {
-                        defs.pending_subs.push(PendingSub {
-                            owner: None,
-                            node: name.clone(),
-                            port: "f".to_string(),
-                            prefix: name.clone(),
-                            op: op.clone(),
-                            def: target.clone(),
-                        });
-                        SubGraph {
-                            def: target.clone(),
-                            graph: Graph::default(),
-                            inputs: Vec::new(),
-                            output: (String::new(), String::new()),
-                        }
-                    }
+                // The body is copied once the whole file has been read: a
+                // body that is still being filled in — one that names a def
+                // written below it — would be copied half-made.
+                defs.pending_subs.push(PendingSub {
+                    owner: None,
+                    node: name.clone(),
+                    port: "f".to_string(),
+                    prefix: name.clone(),
+                    op: op.clone(),
+                    def: target.clone(),
+                });
+                SubGraph {
+                    def: target.clone(),
+                    graph: Graph::default(),
+                    inputs: Vec::new(),
+                    output: (String::new(), String::new()),
                 }
             }
             _ => return Err(format!("`{op}` needs `f: <def>`")),
