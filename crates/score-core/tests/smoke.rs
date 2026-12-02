@@ -1055,6 +1055,48 @@ fn the_smallest_integer_has_a_spelling() {
 }
 
 #[test]
+fn a_parse_refusal_says_what_the_reader_wrote() {
+    // The parser's own types are not words in this language: a refusal that read
+    // `got Some(Int(0))` was describing the tool to the person who wrote `0`.
+    for (src, want) in [
+        ("x = 0\n", "line 1: expected an operator, got `0`"),
+        (
+            "x = add(a: 1, b: 2\n",
+            "line 1: expected `,` or `)`, got the end of the line",
+        ),
+        (
+            "x = lit(value: [1, 2)\n",
+            "line 1: expected `,` or `]` in a list, got `)`",
+        ),
+        (
+            "enum S { A { n Int } }\n",
+            "line 1: field `n` needs `: Type`",
+        ),
+        ("const = 5\n", "line 1: `const` needs a name"),
+        (
+            "def f(x: Int -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n",
+            "line 1: `def f`: expected `,` or `)`, got `->`",
+        ),
+    ] {
+        assert_eq!(parser::parse(src).expect_err("must refuse"), want, "{src}");
+    }
+
+    // And no refusal of any kind quotes the tool's own shape at a reader.
+    for src in [
+        "x = 0\n",
+        "x = add(a: 1, b: 2\n",
+        "x = add(a: 1, b: 2))\n",
+        "x = lit(value: {a: 1)\n",
+        "zero = lit(value: 0)\ni = add(b: zero)\nzero -> i<a|>\ni -[out < ]-> i<a|>\n",
+    ] {
+        let e = parser::parse(src).expect_err("must refuse");
+        for leak in ["Some(", "None", "Tok::"] {
+            assert!(!e.contains(leak), "{leak} in a refusal: {e}");
+        }
+    }
+}
+
+#[test]
 fn a_number_past_either_end_says_which_end() {
     for (src, want) in [
         (

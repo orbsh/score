@@ -13,10 +13,11 @@
 
 - **Phase 0 骨架**：workspace 分为 `crates/score-core`（值、前端、模型、validate、执行）与 `crates/score-cli`（二进制 `score`）；edition 2024，`unsafe_code = "forbid"`，clippy `all`。
 - **Phase 1 文本 → 图**：lexer 认标识符、整数、字符串、`->`、`-->`、`-[`、`]->`、`<`、`|`、`>`、`(`、`)`、`{`、`}`、`,`、`:`、`=`、`@`、算术与逻辑符号、`#` 注释；parser 按行分组，行首 `->` 接续、`-->` 从头分叉、`-[expr]->` 条件分叉；调用 = 名字 + `<in|out>` + `(args)`；模型是 `Node { name, op, args, out_port, line }` 与 `Edge { from, to, guard, line }`。
+- **解析期报文的措辞**：拒绝时说读者写的那一行原文，不印内部表示——`lexer::spelled` 把 token 还原成 `->`、`0`、`x`、the text `abc`，行尾说成 `the end of the line`（原来 28 处 `{other:?}` 会印出 `Some(Int(0))`、`Some(Tok::RBrace)`）。测试 `a_parse_refusal_says_what_the_reader_wrote` 钉住六条措辞，并断言拒绝里不出现 `Some(`、`None`、`Tok::`。
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：135 测试（smoke 124 + cli 8 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：136 测试（smoke 125 + cli 8 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 

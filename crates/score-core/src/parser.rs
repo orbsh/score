@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{
     Arg, Attrs, BinOp, Body, Ctor, Edge, Expr, Graph, Guard, Node, Signature, SubGraph,
 };
-use crate::lexer::{Tok, lex};
+use crate::lexer::{Tok, lex, spelled};
 use crate::ops;
 use crate::types::known_ty;
 use crate::value::{Ty, Value, accepts, type_of};
@@ -187,7 +187,7 @@ fn parse_attrs(toks: &[Tok]) -> Result<(Attrs, usize), String> {
         i += 1;
         let name = match toks.get(i) {
             Some(Tok::Ident(n)) => n.clone(),
-            other => return Err(format!("`@` needs a name, got {other:?}")),
+            other => return Err(format!("`@` needs a name, got {}", spelled(other))),
         };
         i += 1;
         let mut value = None;
@@ -204,7 +204,7 @@ fn parse_attrs(toks: &[Tok]) -> Result<(Attrs, usize), String> {
                 }
                 Some(Tok::RParen) => {}
                 other => {
-                    return Err(format!("`@{name}` takes one value, got {other:?}"));
+                    return Err(format!("`@{name}` takes one value, got {}", spelled(other)));
                 }
             }
             if !matches!(toks.get(i), Some(Tok::RParen)) {
@@ -432,8 +432,8 @@ fn parse_lines(
                     let (ty, next) = parse_ty(line, 3)?;
                     if next != line.len() {
                         return Err(format!(
-                            "`input {name}`: unexpected {other:?}",
-                            other = line[next]
+                            "`input {name}`: unexpected {}",
+                            spelled(line.get(next))
                         ));
                     }
                     g.node_tys.insert(name.clone(), ty);
@@ -685,9 +685,19 @@ fn parse_lines(
                         head = Some(pair.clone());
                         current = Some(pair);
                     }
-                    other => return Err(format!("unexpected token after `{name}`: {other:?}")),
+                    other => {
+                        return Err(format!(
+                            "unexpected token after `{name}`: {}",
+                            spelled(other)
+                        ));
+                    }
                 },
-                other => return Err(format!("unexpected start of line: {other:?}")),
+                other => {
+                    return Err(format!(
+                        "unexpected start of line: {}",
+                        spelled(Some(&other))
+                    ));
+                }
             }
             if !attrs.is_empty() {
                 if g.nodes.len() == first_node {
@@ -783,7 +793,7 @@ fn apply_arrow(
                 FirstEdge { guard },
             )?);
         }
-        other => return Err(format!("expected an arrow, got {other:?}")),
+        other => return Err(format!("expected an arrow, got {}", spelled(other))),
     }
     Ok(())
 }
@@ -860,7 +870,12 @@ fn run_steps(
         }
         match rest[0] {
             Tok::Arrow => rest = &rest[1..],
-            ref other => return Err(format!("unexpected token after a step: {other:?}")),
+            ref other => {
+                return Err(format!(
+                    "unexpected token after a step: {}",
+                    spelled(Some(other))
+                ));
+            }
         }
     }
     Ok(src)
@@ -908,7 +923,7 @@ fn parse_step(
     }
     let op = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
-        other => return Err(format!("expected an operator, got {other:?}")),
+        other => return Err(format!("expected an operator, got {}", spelled(other))),
     };
     i += 1;
     let name = match binding.take() {
@@ -931,11 +946,16 @@ fn parse_step(
                     spec_in = Some(n.clone());
                     i += 1;
                 }
-                other => return Err(format!("expected an input port, got {other:?}")),
+                other => return Err(format!("expected an input port, got {}", spelled(other))),
             }
             match toks.get(i) {
                 Some(Tok::Pipe) => i += 1,
-                other => return Err(format!("expected `|` in the port spec, got {other:?}")),
+                other => {
+                    return Err(format!(
+                        "expected `|` in the port spec, got {}",
+                        spelled(other)
+                    ));
+                }
             }
         }
         if !matches!(toks.get(i), Some(Tok::Gt)) {
@@ -944,14 +964,15 @@ fn parse_step(
                     spec_out = Some(n.clone());
                     i += 1;
                 }
-                other => return Err(format!("expected an output port, got {other:?}")),
+                other => return Err(format!("expected an output port, got {}", spelled(other))),
             }
         }
         match toks.get(i) {
             Some(Tok::Gt) => i += 1,
             other => {
                 return Err(format!(
-                    "expected `>` to close the port spec, got {other:?}"
+                    "expected `>` to close the port spec, got {}",
+                    spelled(other)
                 ));
             }
         }
@@ -969,7 +990,7 @@ fn parse_step(
                 Some(Tok::Ident(n)) => n.clone(),
                 // `[*]: f` — the default arm of a `match`.
                 Some(Tok::StarArm) => "*".to_string(),
-                other => return Err(format!("expected an argument name, got {other:?}")),
+                other => return Err(format!("expected an argument name, got {}", spelled(other))),
             };
             if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
                 return Err(format!("expected `:` after `{port}`"));
@@ -1022,7 +1043,7 @@ fn parse_step(
                         )
                     });
                 }
-                other => return Err(format!("expected `,` or `)`, got {other:?}")),
+                other => return Err(format!("expected `,` or `)`, got {}", spelled(other))),
             }
         }
     }
@@ -1515,7 +1536,10 @@ fn read_enum(lines: &[Vec<Tok>], i: usize) -> Result<(String, Vec<Variant>, usiz
         let tag = match &body[k] {
             Tok::Ident(t) => t.clone(),
             other => {
-                return Err(format!("`enum {name}`: expected a variant, got {other:?}"));
+                return Err(format!(
+                    "`enum {name}`: expected a variant, got {}",
+                    spelled(Some(other))
+                ));
             }
         };
         k += 1;
@@ -1557,7 +1581,7 @@ fn parse_fields(toks: &[Tok]) -> Result<Vec<(String, Ty)>, String> {
     while i < toks.len() {
         let name = match toks.get(i) {
             Some(Tok::Ident(n)) => n.clone(),
-            other => return Err(format!("expected a field name, got {other:?}")),
+            other => return Err(format!("expected a field name, got {}", spelled(other))),
         };
         if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
             return Err(format!("field `{name}` needs `: Type`"));
@@ -1571,7 +1595,12 @@ fn parse_fields(toks: &[Tok]) -> Result<Vec<(String, Ty)>, String> {
         match toks.get(i) {
             Some(Tok::Comma) => i += 1,
             None => break,
-            Some(other) => return Err(format!("expected `,` after a field, got {other:?}")),
+            Some(other) => {
+                return Err(format!(
+                    "expected `,` after a field, got {}",
+                    spelled(Some(other))
+                ));
+            }
         }
     }
     Ok(out)
@@ -1711,7 +1740,7 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
     let mut i = 0usize;
     let name = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
-        other => return Err(format!("expected a def name, got {other:?}")),
+        other => return Err(format!("expected a def name, got {}", spelled(other))),
     };
     i += 1;
     if !matches!(toks.get(i), Some(Tok::LParen)) {
@@ -1743,11 +1772,19 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                         break;
                     }
                     other => {
-                        return Err(format!("`def {name}`: expected `,` or `)`, got {other:?}"));
+                        return Err(format!(
+                            "`def {name}`: expected `,` or `)`, got {}",
+                            spelled(other)
+                        ));
                     }
                 }
             }
-            other => return Err(format!("`def {name}`: expected a parameter, got {other:?}")),
+            other => {
+                return Err(format!(
+                    "`def {name}`: expected a parameter, got {}",
+                    spelled(other)
+                ));
+            }
         }
     }
     if !matches!(toks.get(i), Some(Tok::Arrow)) {
@@ -1782,13 +1819,17 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                     Some(Tok::Comma) => i += 1,
                     Some(Tok::RParen) => break,
                     other => {
-                        return Err(format!("`def {name}`: expected `,` or `)`, got {other:?}"));
+                        return Err(format!(
+                            "`def {name}`: expected `,` or `)`, got {}",
+                            spelled(other)
+                        ));
                     }
                 }
             }
             other => {
                 return Err(format!(
-                    "`def {name}`: expected an output name, got {other:?}"
+                    "`def {name}`: expected an output name, got {}",
+                    spelled(other)
                 ));
             }
         }
@@ -1834,7 +1875,7 @@ fn parse_ty(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
 fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
     let name = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
-        other => return Err(format!("expected a type, got {other:?}")),
+        other => return Err(format!("expected a type, got {}", spelled(other))),
     };
     if name == "List" && matches!(toks.get(i + 1), Some(Tok::Lt)) {
         let (elem, next) = parse_ty(toks, i + 2)?;
@@ -1890,7 +1931,7 @@ fn arg_value(
         Tok::Minus | Tok::Int(_) | Tok::IntOutOfRange(_) => match number_at(toks, i) {
             Some(Ok((n, next))) => Ok((Arg::Lit(Value::Int(n)), next)),
             Some(Err(e)) => Err(e),
-            None => Err(format!("bad argument value {:?}", toks.get(i + 1))),
+            None => Err(format!("bad argument value {}", spelled(toks.get(i + 1)))),
         },
         Tok::Str(s) => Ok((Arg::Lit(Value::Text(s.clone())), i + 1)),
         Tok::Ident(n) if n == "true" => Ok((Arg::Lit(Value::Bool(true)), i + 1)),
@@ -1916,7 +1957,7 @@ fn arg_value(
                 Ok((Arg::Ref(n.clone()), i + 1))
             }
         },
-        other => Err(format!("bad argument value {other:?}")),
+        other => Err(format!("bad argument value {}", spelled(Some(other)))),
     }
 }
 
@@ -1944,7 +1985,10 @@ fn list_literal(
             Some(Tok::Comma) => i += 1,
             Some(Tok::RBracket) => return Ok((Value::List(items), i + 1)),
             other => {
-                return Err(format!("expected `,` or `]` in a list, got {other:?}"));
+                return Err(format!(
+                    "expected `,` or `]` in a list, got {}",
+                    spelled(other)
+                ));
             }
         }
     }
@@ -1976,7 +2020,8 @@ fn record_literal(
             }
             other => {
                 return Err(format!(
-                    "a record is `{{name: value}}`; expected a field name, got {other:?}"
+                    "a record is `{{name: value}}`; expected a field name, got {}",
+                    spelled(other)
                 ));
             }
         }
@@ -1984,7 +2029,10 @@ fn record_literal(
             Some(Tok::Comma) => i += 1,
             Some(Tok::RBrace) => return Ok((Value::Record(fields), i + 1)),
             other => {
-                return Err(format!("expected `,` or `}}` in a record, got {other:?}"));
+                return Err(format!(
+                    "expected `,` or `}}` in a record, got {}",
+                    spelled(other)
+                ));
             }
         }
     }
@@ -2035,7 +2083,7 @@ fn literal_at(
             match number_at(toks, i) {
                 Some(Ok((n, next))) => Ok((Value::Int(n), next)),
                 Some(Err(e)) => Err(e),
-                None => Err(format!("bad value {:?}", toks.get(i + 1))),
+                None => Err(format!("bad value {}", spelled(toks.get(i + 1)))),
             }
         }
         Some(Tok::Str(s)) => Ok((Value::Text(s.clone()), i + 1)),
@@ -2047,7 +2095,7 @@ fn literal_at(
                 "`{n}` is not a value here: a name is not a literal"
             )),
         },
-        other => Err(format!("bad value {other:?}")),
+        other => Err(format!("bad value {}", spelled(other))),
     }
 }
 
@@ -2069,7 +2117,10 @@ fn parse_expr(toks: &[Tok], consts: &BTreeMap<String, Value>) -> Result<Expr, St
     };
     let e = p.or()?;
     if p.i != toks.len() {
-        return Err(format!("unexpected token in a condition: {:?}", toks[p.i]));
+        return Err(format!(
+            "unexpected token in a condition: {}",
+            spelled(toks.get(p.i))
+        ));
     }
     Ok(e)
 }
@@ -2211,7 +2262,7 @@ impl ExprParser<'_> {
                 Err("a condition ends early: an operator needs a value on both sides".to_string())
             }
             Some(Tok::RParen) => Err("a condition has a `)` with no value before it".to_string()),
-            other => Err(format!("bad expression at {other:?}")),
+            other => Err(format!("bad expression at {}", spelled(other.as_ref()))),
         }
     }
 }

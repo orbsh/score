@@ -45,6 +45,54 @@ pub enum Tok {
     Input,
 }
 
+/// A token as the reader wrote it, for a message that says what it found.
+///
+/// `Debug` is for tests and structs: a refusal that reads `got Some(Int(0))` is
+/// talking about the program's own types to someone who wrote `0`.
+pub fn spelled(tok: Option<&Tok>) -> String {
+    let Some(tok) = tok else {
+        return "the end of the line".to_string();
+    };
+    match tok {
+        Tok::Ident(n) => format!("`{n}`"),
+        Tok::Int(n) => format!("`{n}`"),
+        Tok::IntOutOfRange(t) => format!("`{t}`"),
+        Tok::Str(s) => format!("the text `{s}`"),
+        Tok::Arrow => "`->`".to_string(),
+        Tok::Branch => "`-->`".to_string(),
+        Tok::CondOpen => "`-[`".to_string(),
+        Tok::CondClose => "`]->`".to_string(),
+        Tok::StarArm => "`[*]`".to_string(),
+        Tok::LBracket => "`[`".to_string(),
+        Tok::RBracket => "`]`".to_string(),
+        Tok::Lt => "`<`".to_string(),
+        Tok::Gt => "`>`".to_string(),
+        Tok::Le => "`<=`".to_string(),
+        Tok::Ge => "`>=`".to_string(),
+        Tok::Pipe => "`|`".to_string(),
+        Tok::LParen => "`(`".to_string(),
+        Tok::RParen => "`)`".to_string(),
+        Tok::LBrace => "`{`".to_string(),
+        Tok::RBrace => "`}`".to_string(),
+        Tok::Comma => "`,`".to_string(),
+        Tok::Colon => "`:`".to_string(),
+        Tok::Eq => "`=`".to_string(),
+        Tok::EqEq => "`==`".to_string(),
+        Tok::Ne => "`!=`".to_string(),
+        Tok::Bang => "`!`".to_string(),
+        Tok::And => "`and`".to_string(),
+        Tok::Or => "`or`".to_string(),
+        Tok::Plus => "`+`".to_string(),
+        Tok::Minus => "`-`".to_string(),
+        Tok::Star => "`*`".to_string(),
+        Tok::Slash => "`/`".to_string(),
+        Tok::At => "`@`".to_string(),
+        Tok::Const => "`const`".to_string(),
+        Tok::Def => "`def`".to_string(),
+        Tok::Input => "`input`".to_string(),
+    }
+}
+
 pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
     let b = src.as_bytes();
     let mut i = 0usize;
