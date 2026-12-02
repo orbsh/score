@@ -226,6 +226,57 @@ fn a_resume_takes_the_entry_from_the_journal() {
 }
 
 #[test]
+fn a_run_is_the_same_run_twice() {
+    // Same program, same entry, same run: not only the answer but the order of
+    // the firings, which is what `--trace` exposes. `rand` is the one operator
+    // that cannot promise this, and the set of examples that use it is asserted
+    // so a second one cannot appear unnoticed.
+    let dir = format!("{}/../../examples", env!("CARGO_MANIFEST_DIR"));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("examples directory")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".score"))
+        .collect();
+    names.sort();
+    let mut unruly: Vec<String> = Vec::new();
+    let mut compared = 0;
+    for name in &names {
+        let path = format!("{dir}/{name}");
+        let src = std::fs::read_to_string(&path).expect("read the example");
+        let mut args: Vec<String> = vec!["run".to_string(), path.clone(), "--trace".to_string()];
+        for line in src.lines() {
+            if let Some(start) = line.find("`# in ") {
+                let inside = &line[start + 1..];
+                let inside = inside.strip_suffix('`').expect("a backtick");
+                let (who, value) = inside
+                    .strip_prefix("# in ")
+                    .and_then(|r| r.split_once(" = "))
+                    .expect("`# in <name> = <value>`");
+                args.push("--in".to_string());
+                args.push(format!("{who}={value}"));
+            }
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, once, err) = run(&refs);
+        assert_eq!(code, 0, "{name}: {err}");
+        if src.contains("rand(") {
+            unruly.push(name.clone());
+            continue;
+        }
+        let (code, twice, err) = run(&refs);
+        assert_eq!(code, 0, "{name}: {err}");
+        assert_eq!(once, twice, "{name}: two runs of one program differ");
+        compared += 1;
+    }
+    assert_eq!(compared, 42, "the corpus changed size: {compared} compared");
+    assert_eq!(
+        unruly,
+        vec!["roll.score".to_string()],
+        "who rolls dice moved"
+    );
+}
+
+#[test]
 fn a_path_given_twice_is_a_mistake() {
     // `--in` refuses the same name twice because the second value would win and
     // the run would not be the one either flag asked for. A path is the same
