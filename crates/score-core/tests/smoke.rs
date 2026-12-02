@@ -785,6 +785,43 @@ fn a_def_may_match_on_the_sum_it_was_given() {
 }
 
 #[test]
+fn a_journal_cut_mid_line_says_where_it_stopped() {
+    // A journal is one line per firing and every line ends with a newline. A file
+    // cut in the middle of one used to be reported as `line 5: unterminated
+    // string` — a fact about the JSON reader, not about the run being picked up.
+    let g = build("a = lit(value: 1)\nprint(value: a)\n");
+    let run = exec::run(&g, false).expect("run");
+    let text = score_core::journal::write(g.fingerprint(), &run.entries);
+    let cut = &text[..text.len() - 10];
+    assert!(!cut.ends_with('\n'), "the cut is inside the last line");
+    let e = match score_core::journal::read(cut) {
+        Ok(_) => panic!("a cut journal must be refused"),
+        Err(e) => e,
+    };
+    assert!(e.contains("stops in the middle of its last line"), "{e}");
+    assert!(
+        e.starts_with(&format!("line {}: ", cut.lines().count())),
+        "the refusal names the line the file stops on: {e}"
+    );
+
+    // Cutting on a line boundary is a journal with fewer firings, and that is a
+    // journal: it reads, and it holds one firing less.
+    let mut lines: Vec<&str> = text.lines().collect();
+    let last = lines.pop().expect("a last line");
+    let whole = format!("{}\n", lines.join("\n"));
+    let back = score_core::journal::read(&whole).expect("a journal cut on a boundary reads");
+    assert_eq!(
+        back.entries.len() + 1,
+        score_core::journal::read(&text)
+            .expect("read")
+            .entries
+            .len(),
+        "one firing went with the cut line"
+    );
+    assert!(last.contains("\"seq\":"), "{last}");
+}
+
+#[test]
 fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
     // The condition does not hold, so the `[*]` arm is the one that delivers.
     let g = build("n = lit(value: 3)\nn -[out >= 5]-> print\nn -[*]-> print\n");

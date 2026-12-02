@@ -88,6 +88,27 @@ pub const VERSION: i64 = 3;
 pub const OLDEST: i64 = 2;
 
 pub fn read(src: &str) -> Result<Journal, String> {
+    match read_lines(src) {
+        Ok(j) => Ok(j),
+        // A journal is one line per firing and every line ends with one, so a
+        // last line that does not is a file that was cut. Saying the JSON string
+        // was unterminated describes the reader's parser; the reader's problem is
+        // that the file stops in the middle of a firing.
+        Err(e) if !src.is_empty() && !src.ends_with('\n') => {
+            let last = src.lines().count();
+            if e.starts_with(&format!("line {last}: ")) {
+                Err(format!(
+                    "line {last}: this journal stops in the middle of its last line — a line is one firing, and the rest of that one was never written"
+                ))
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn read_lines(src: &str) -> Result<Journal, String> {
     let mut graph = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut entries = Vec::new();

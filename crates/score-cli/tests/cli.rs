@@ -29,6 +29,31 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
+fn a_resume_may_write_the_journal_it_read() {
+    // `--resume j --journal j` is one file doing both jobs. The entries have to be
+    // read before the file is rewritten, and the path has to be checked without
+    // truncating it: writing first would lose the run it was asked to continue,
+    // and no other test would notice, because every other test uses two paths.
+    let sum = example("sum.score");
+    let path = tmp("same-path.jsonl");
+    let flag = format!("--journal={}", path.display());
+    let (code, _, err) = run(&["run", &sum, &flag]);
+    assert_eq!(code, 0, "{err}");
+    let before = std::fs::read_to_string(&path).expect("read");
+
+    let again = format!("--resume={}", path.display());
+    let (code, out, err) = run(&["run", &sum, &again, &flag]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("resume: 4 entries already done"), "{out}");
+    assert!(out.contains("ok (0 steps"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read"),
+        before,
+        "a finished journal written back to itself is the same journal"
+    );
+}
+
+#[test]
 fn a_mistake_about_the_command_line_is_answered_before_the_file() {
     // The command used to be dispatched after the file was read and parsed, so a
     // typo in the command came back as an error about the program — and with a
