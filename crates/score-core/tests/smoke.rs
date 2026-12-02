@@ -97,6 +97,54 @@ fn a_value_goes_to_text_and_back() {
 }
 
 #[test]
+fn a_value_prints_as_text_and_that_is_not_json() {
+    // `to_text` renders the way `print` does, so what `print` writes is checked
+    // here: containers in brackets, fields in name order, a variant as its name
+    // and its fields, and text as itself — no quotes, no escapes.
+    let rendered = |src: &str, node: &str| {
+        let g = build(src);
+        let run = exec::run(&g, false).expect("run");
+        match run.values.get(&(node.to_string(), "out".to_string())) {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(rendered("t = to_text(v: [])\n", "t"), "[]");
+    assert_eq!(rendered("t = to_text(v: {})\n", "t"), "{}");
+    assert_eq!(rendered("t = to_text(v: true)\n", "t"), "true");
+    assert_eq!(
+        rendered("t = to_text(v: [1, \"b\", {k: 1}])\n", "t"),
+        "[1, b, {k: 1}]"
+    );
+    assert_eq!(
+        rendered("t = to_text(v: {sku: \"a\", qty: 2})\n", "t"),
+        "{qty: 2, sku: a}",
+        "fields come out in name order, not the order they were written"
+    );
+    assert_eq!(
+        rendered(
+            "enum B { Full { v: Int } }\nf = Full(v: 7)\nt = to_text(v: f)\n",
+            "t"
+        ),
+        "Full {v: 7}"
+    );
+
+    // The consequence: text is written as itself, so the number 3 and the text
+    // `3` read the same. `to_json` is the rendering that keeps them apart, and
+    // the one that comes back through `--in`.
+    let three = build("t = to_text(v: 3)\nu = to_text(v: \"3\")\n");
+    let run = exec::run(&three, false).expect("run");
+    let of = |n: &str| run.values.get(&(n.to_string(), "out".to_string())).cloned();
+    assert_eq!(of("t"), of("u"), "the number and the text read the same");
+
+    let json = build("a = to_json(v: 3)\nb = to_json(v: \"3\")\n");
+    let run = exec::run(&json, false).expect("run");
+    let of = |n: &str| run.values.get(&(n.to_string(), "out".to_string())).cloned();
+    assert_eq!(of("a"), Some(Value::Text("3".to_string())));
+    assert_eq!(of("b"), Some(Value::Text("\"3\"".to_string())));
+}
+
+#[test]
 fn to_int_refuses_what_it_cannot_read() {
     let g = build("t = lit(value: \"4x\")\nn = to_int(text: t)\n");
     let e = exec::run(&g, false).expect_err("run");
