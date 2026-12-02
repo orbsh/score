@@ -2100,6 +2100,76 @@ fn an_unnamed_step_takes_the_next_number() {
 }
 
 #[test]
+fn a_checker_refusal_is_pinned_where_a_program_can_reach_it() {
+    // The parser's sentences have a table; the checker's did not, so a rule
+    // could be reworded — or lose the fact that it is a rule — without a test
+    // going red. Every line here is a program a person can write, and the
+    // message is what they get back. Placement is part of it: a check error
+    // carries the line of the thing it is about.
+    let cases: [(&str, &str); 9] = [
+        // a step that names an output the operator does not have
+        (
+            "x = add<|bad>(a: 1, b: 2)\nprint(value: x)\n",
+            "`add` has no output port `bad`; it leaves through `out`",
+        ),
+        // one port fed twice: an argument and an edge
+        (
+            "n = lit(value: 1)\nx = add(a: n, b: 2)\nn -> x<a|>\nprint(value: x)\n",
+            "input `x.a` has both an argument and an edge",
+        ),
+        // `match` wants a node to dispatch on, not a literal
+        (
+            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
+             def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
+             m = match(on: 5, Circle: f, Rect: f, [*]: f)\nprint(value: m)\n",
+            "`m.on` must be a node, not a literal",
+        ),
+        // nor a name that is not there
+        (
+            "def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
+             m = match(on: nope, A: f)\nprint(value: m)\n",
+            "`m.on` names unknown node `nope`",
+        ),
+        // an arm named after something that is not a variant of the sum
+        (
+            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
+             def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
+             s = Circle(r: 1)\nm = match(on: s, Nope: f, Rect: f)\nprint(value: m)\n",
+            "`m` has an arm `Nope`, which is not a variant of `Shape`",
+        ),
+        // an arm whose parameters are not the variant's fields — the payload is
+        // sown into the arm by name, so the two lists have to be the same list
+        (
+            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
+             def wrong(w: Int, h: Int) -> (out: Int) {\n  out = add(a: w, b: h)\n}\n\
+             def zero() -> (out: Int) {\n  one = lit(value: 0)\n  out = id(v: one)\n}\n\
+             s = Circle(r: 1)\nm = match(on: s, Circle: wrong, Rect: wrong, [*]: zero)\n\
+             print(value: m)\n",
+            "`m.Circle` takes (w, h) but `Circle` carries (r)",
+        ),
+        // `get` on a named type asks for a field that type declares
+        (
+            "struct P { a: Int }\np = P(a: 1)\nv = get(r: p, key: \"nope\")\nprint(value: v)\n",
+            "`v` reads `nope`, which `P` does not have (it has a)",
+        ),
+        // a name no step makes
+        ("print(value: nope)\n", "unknown node `nope`"),
+        // a declared type has to exist — the entry used to be the one place
+        // where that was left to the run
+        (
+            "input p: Nope\nprint(value: p)\n",
+            "`p` names the type `Nope`, which this program does not declare",
+        ),
+    ];
+    for (src, want) in cases {
+        let g = parser::parse(src).expect(src);
+        let e = validate::validate(&g).expect_err(src);
+        assert!(e.contains(want), "{src}\n{e}");
+        assert!(e.starts_with("line "), "{src}\n{e}");
+    }
+}
+
+#[test]
 fn a_name_declared_twice_is_refused_not_overwritten() {
     // Every one of these used to keep the second declaration and say nothing,
     // so the file said two things and the machine quietly picked one.

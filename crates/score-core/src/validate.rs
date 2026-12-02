@@ -54,6 +54,14 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
             check_named(g, ty, &format!("{name}.{field}"))?;
         }
     }
+    // The entry's type is a declaration like the others: `input p: Nope` used to
+    // pass both of these checks and fail at the run — the one thing the two
+    // passes promise not to do.
+    for n in g.nodes.iter().filter(|n| n.op == "input") {
+        if let Some(ty) = g.node_tys.get(&n.name) {
+            check_named(g, ty, &n.name).map_err(|e| place(n.line, e))?;
+        }
+    }
 
     for n in &g.nodes {
         let at = n.line;
