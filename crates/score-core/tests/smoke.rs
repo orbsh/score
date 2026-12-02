@@ -1780,12 +1780,11 @@ fn a_run_says_what_it_left_waiting() {
 }
 
 #[test]
-fn a_def_may_be_called_before_it_is_written() {
-    // Every def header in the file is read before a line is walked, so a call
-    // may name a def written below it — and so may a body, which is what a pair
-    // of defs that call each other needs. What a call still cannot have is an
-    // input the file has not built yet: values flow front to back, and that is
-    // not a question about defs at all.
+fn a_declaration_is_read_before_the_lines_that_use_it() {
+    // Every def header in the file is read before a line is walked, and a body
+    // that a line needs cloned is built once the file has been read. So a call,
+    // a `map` body and a `match` arm may all name a def written below them —
+    // ordering is about values, not about declarations.
     let g = build(
         "n = lit(value: 3)\nm = double(x: n)\nprint(value: m)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n",
     );
@@ -1807,7 +1806,48 @@ fn a_def_may_be_called_before_it_is_written() {
         Some(&Value::Int(9))
     );
 
-    // A value still has to exist before the step that reads it.
+    // A `map` body below the line that names it, with a parameter the call site
+    // gives — the arity and the extras come from the header, which is why this
+    // can be checked before the body exists.
+    let g = build(
+        "xs = range(n: 3)\nk = lit(value: 10)\nys = map(xs: xs, f: plus, k: k)\nprint(value: ys)\n\ndef plus(x: Int, k: Int) -> (out: Int) {\n  out = add(a: x, b: k)\n}\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("ys".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(10),
+            Value::Int(11),
+            Value::Int(12)
+        ]))
+    );
+
+    // The same inside a body: the clone belongs to that body's graph.
+    let g = build(
+        "def outer(xs: List<Int>) -> (out: List<Int>) {\n  inner = map(xs: xs, f: dbl)\n  out = id(v: inner)\n}\nxs = range(n: 3)\nr = outer(xs: xs)\nprint(value: r)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(0),
+            Value::Int(2),
+            Value::Int(4)
+        ]))
+    );
+
+    // A `match` whose arms are written below it.
+    let g = build(
+        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = A(v: n)\nm = match(on: a, A: dbl, B: keep)\nprint(value: m)\n\ndef dbl(v: Int) -> (out: Int) {\n  out = mul(a: v, b: 2)\n}\ndef keep(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("m".to_string(), "out".to_string())),
+        Some(&Value::Int(4))
+    );
+
+    // A value still has to exist before the step that reads it: that is the
+    // data flow, and no amount of reading ahead changes it.
     let e = parser::parse("m = double(x: n)\nn = lit(value: 3)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n")
         .expect_err("the input is not built yet");
     assert_eq!(e, "line 1: unknown node `n`");
@@ -1826,29 +1866,22 @@ fn a_def_may_be_called_before_it_is_written() {
         ])))
     );
 
-    // A container and an arm clone the body, so the body has to be above them;
-    // the message names the line to move the use below.
+    // A def whose header does not read is the one case the pre-read cannot
+    // cover, so the name is reported with the line that failed.
     let e = parser::parse(
-        "xs = range(n: 3)\nys = map(xs: xs, f: dbl)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n",
+        "n = lit(value: 1)\nm = foo(x: n)\n\ndef foo(x Int) {\n  out = id(v: x)\n}\n",
     )
-    .expect_err("container def declared below");
-    assert!(
-        e.contains("`map` needs a def as `f`; `dbl` is not one — `dbl` is declared on line 4"),
-        "{e}"
-    );
-
-    let e = parser::parse(
-        "enum S { A { v: Int } }\nn = lit(value: 1)\na = A(v: n)\nr = match(on: a, A: arm)\n\ndef arm(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
-    )
-    .expect_err("arm declared below");
-    assert!(
-        e.contains("`match.A`: `arm` is not a def — `arm` is declared on line 6"),
-        "{e}"
+    .expect_err("a header that does not read");
+    assert_eq!(
+        e,
+        "line 2: unknown operator or def `foo` — `foo` is on line 4, but that line does not read as a def header; a call needs the parameters from it"
     );
 
     // A name that is not a def anywhere is a typo, and reads like one.
     let e = parser::parse("n = lit(value: 1)\nm = nosuch(x: n)\n").expect_err("a typo");
     assert_eq!(e, "line 2: unknown operator or def `nosuch`");
+    let e = parser::parse("xs = range(n: 2)\nys = map(xs: xs, f: nosuch)\n").expect_err("a typo");
+    assert_eq!(e, "line 2: `map` needs a def as `f`; `nosuch` is not one");
 
     // A def used where a value goes is a different mistake, and says how to
     // make a value out of it.

@@ -74,13 +74,13 @@
 - 运行期失败说清节点与行（`` `big` (line 2): `add` overflows ``），因为名字能 grep 而 `lit_3` 不能。端口名写错时列出它有哪些端口（`ops::port_names`，容器再补体的形参）——端口名错几乎总是笔误。
 - 守卫在 validate 里连类型一起查（`ty_of_expr`）：算术要 Int、`&&`/`||`/`!` 要 Bool、比较要同是 Int 或同是 Text，整条条件必须是 Bool；端口类型取 `known_ty` 的锐利版本（`lit` 是 Int，不是签名上的 `Any`），动态类型（`Any` / `Record` / 联合）不判、留给运行时。这两类以前要到运行期才炸，而且不带行号。
 - 形状不对时直接给写法：`a condition ends early` 取代 `bad expression at None`（把解析器内部端给读者看）；`p.name` 报「a path is not written with dots」，因为工具自己吐的值就带点路径。
-- 前向调用（2026-12 落地）：`def_headers` 先读全文件的 def 表头 → `decls.defs` 预置签名、`pre` 记住哪些名字是预读来的（所以声明行填体而不是报「declared twice」）；运行期判「这是不是一个算子」问的是根图（`root.sigs`/`ctors`/`structs`、`ins_of(root, …)`），不是当前帧的图——帧的图是一个体或一个克隆，只带它被读到时可见的声明。顺带修好：体内构造 struct 时字段取自形参（`check_fields` 改用 `types::known_ty`，形参类型在 `node_tys` 而不是算子表）。
 - 重名一律拒（以前是静默覆盖）：同名 `def` / `struct` / `enum` / `const` / 步骤、同 struct 里的同名字段、同 enum 里的同名变体、步骤占用 def 或类型的名字、同一实参给两遍（含 `match` 的同变体双臂）、签名里形参写两遍、形参与出口同名、`const` 与步骤共名、同一元素同一属性两遍。都在解析期带行号——`struct P { a: Int, a: Text }` 不再被读成「第二个字段赢」然后在调用点报一个看不懂的类型错。
 - CLI 的开关两种写法都支持（`--journal <p>` 与 `--journal=<p>`），不认识的开关拒掉而不是当位置参数收下（`--journal=/x` 曾被当成文件路径，日志根本没写），多出来的位置参数也拒；`tests/cli.rs` 用 `CARGO_BIN_EXE_score` 跑真二进制钉住这几条。
 
 ## 已知缺口
 
-- 前向引用只做到 def：整份文件的 def 表头在逐行解析前读完（`def_headers` 同时给行号表和签名表），所以调用可以写在一个 def 之前，函数体里也可以——互相调用的两个 def 因此可解析、可运行。仍要求「体在用处之前」的是 `match` 的臂和容器的 `f`：那两处会克隆体（`subgraph_from`），行读到时体必须已经存在，报文会点出 def 在第几行。`struct` / `enum` / `const` 用在后声明之前仍报错。要彻底解决得把前端拆成两遍（先收全部声明，再读体，并在按需 parsen 体时带环检测）。
+- 前向引用（def）：整份文件的 def 表头在逐行解析前读完（`def_headers` 同时给行号表 `ahead` 和签名 `defs`），声明行到达时填体而不是报重名（`Decls.pre`）。于是调用、函数体内的调用、`map` 的 `f`、`match` 的臂都可以指向写在下面的 def：容器与臂的**签名检查**（元数、容器额外形参、臂类型一致、`map` 输出类型）全部用表头完成，只有**克隆体**（`subgraph_from`）排到整份文件读完之后（`Decls.pending_subs` → `resolve_pending`，按 `owner` 落回顶层图或某个体里）。运行期判「这是不是算子」问根图（`root.sigs`/`ctors`/`structs`、`ins_of(root,…)`），不问帧的图——帧的图是一个体或一个克隆，只带它被读到时可见的声明（这条同时修好了体内调用后声明 def 报「unknown operator」）。体内构造 struct 时字段取自形参也走 `types::known_ty`：形参类型在 `node_tys`，不在算子表，旧写法会报「`param` has no output `name`」。
+- 仍有的顺序约束：`struct` / `enum` / `const` 用在后声明之前报错（值/类型还没读到）；一个 def 的表头若写错，预读跳过后调用点会报「`{name}` is on line N, but that line does not read as a def header」。
 - 值仍是从上往下流的：`m = double(x: n)` 写在 `n = lit(…)` 上面报「unknown node `n`」——这不是 def 的问题，是单遍前端和数据流方向的问题。
 - okm 查询层只是想法，先不做；okm 源汇与压实也未做。
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。

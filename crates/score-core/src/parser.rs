@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{Arg, Attrs, BinOp, Body, Ctor, Edge, Expr, Graph, Guard, Node, Signature};
+use crate::ast::{
+    Arg, Attrs, BinOp, Body, Ctor, Edge, Expr, Graph, Guard, Node, Signature, SubGraph,
+};
 use crate::lexer::{Tok, lex};
 use crate::ops;
 use crate::types::known_ty;
@@ -69,7 +71,47 @@ pub fn parse(src: &str) -> Result<Graph, String> {
         .iter()
         .map(|(name, d)| (name.clone(), (d.params.clone(), d.outs.clone())))
         .collect();
+    // Now that every body is in `g.defs`, the clones that were waiting for one
+    // can be built — with the whole table in hand, which is also the table a
+    // clone inside a body wants.
+    resolve_pending(&mut g, decls.pending_subs)?;
     Ok(g)
+}
+
+/// Build the `map` bodies and `match` arms that named a def written below them,
+/// and put each clone on the node that asked for it: in the program, or in the
+/// body the node belongs to.
+fn resolve_pending(g: &mut Graph, jobs: Vec<PendingSub>) -> Result<(), String> {
+    let mut built: Vec<(PendingSub, SubGraph)> = Vec::new();
+    for job in jobs {
+        let body = g.defs.get(&job.def).ok_or_else(|| {
+            format!(
+                "`{}` names `{}` as a def, but that name has no body",
+                job.op, job.def
+            )
+        })?;
+        let sub = subgraph_from(body, &g.defs, &g.sigs, &job.prefix, &job.op, &job.def)?;
+        built.push((job, sub));
+    }
+    for (job, sub) in built {
+        let graph = match &job.owner {
+            None => &mut *g,
+            Some(owner) => {
+                &mut g
+                    .defs
+                    .get_mut(owner)
+                    .ok_or_else(|| format!("`{}` names a body that is not there", job.op))?
+                    .graph
+            }
+        };
+        let node = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == job.node)
+            .ok_or_else(|| format!("`{}` is not a node of `{}`", job.node, job.prefix))?;
+        node.args.insert(job.port, Arg::Sub(Box::new(sub)));
+    }
+    Ok(())
 }
 
 /// Names a program declares before its graph: subgraphs, sum constructors and
@@ -86,9 +128,23 @@ struct Decls {
     /// declares one fills in the body instead of reporting it as a second
     /// declaration.
     pre: BTreeSet<String>,
+    /// A `map` body or a `match` arm whose def is written below the line that
+    /// names it. The body is cloned as the line is read, and a clone needs the
+    /// body, so the job waits until the file has been read and every body is
+    /// there. `owner` is the def body the node lives in; `None` is the program.
+    pending_subs: Vec<PendingSub>,
     ctors: BTreeMap<String, Ctor>,
     structs: BTreeMap<String, Vec<(String, Ty)>>,
     attrs: BTreeMap<String, Attrs>,
+}
+
+struct PendingSub {
+    owner: Option<String>,
+    node: String,
+    port: String,
+    prefix: String,
+    op: String,
+    def: String,
 }
 
 /// `@doc("…")` / `@tag(x)` written in front of an element. An attribute is a
@@ -190,7 +246,7 @@ fn def_headers(
 fn later(defs: &Decls, name: &str) -> String {
     match defs.ahead.get(name) {
         Some(line) => format!(
-            " — `{name}` is declared on line {line}, and a def is read before it is used: move this line below it"
+            " — `{name}` is on line {line}, but that line does not read as a def header; a call needs the parameters from it"
         ),
         None => String::new(),
     }
@@ -358,6 +414,7 @@ fn parse_lines(
                     if j == lines.len() {
                         return Err(format!("`def {name}` has no closing `}}`"));
                     }
+                    let mark = defs.pending_subs.len();
                     let body = parse_lines(
                         &lines[i + 1..j],
                         &where_[i + 1..j],
@@ -366,6 +423,11 @@ fn parse_lines(
                         Some(&def_params),
                         &g.defs,
                     )?;
+                    // Every deferred clone made while that body was read lives
+                    // in that body's graph, so it is the owner of them all.
+                    for job in &mut defs.pending_subs[mark..] {
+                        job.owner = Some(name.clone());
+                    }
                     let decorated = std::mem::take(&mut attrs);
                     if !decorated.is_empty() {
                         defs.attrs.insert(name.clone(), decorated);
@@ -664,7 +726,7 @@ fn apply_arrow(
     head: &Option<(String, String)>,
     current: &mut Option<(String, String)>,
     consts: &BTreeMap<String, Value>,
-    defs: &Decls,
+    defs: &mut Decls,
     auto: &mut usize,
 ) -> Result<(), String> {
     match toks.first() {
@@ -751,7 +813,7 @@ fn run_steps(
     toks: &[Tok],
     start: (String, String),
     consts: &BTreeMap<String, Value>,
-    defs: &Decls,
+    defs: &mut Decls,
     auto: &mut usize,
     first: FirstEdge,
 ) -> Result<(String, String), String> {
@@ -823,7 +885,7 @@ fn parse_step(
     g: &mut Graph,
     toks: &[Tok],
     consts: &BTreeMap<String, Value>,
-    defs: &Decls,
+    defs: &mut Decls,
     auto: &mut usize,
     hint: Option<String>,
     entry: Option<&(String, String)>,
@@ -1169,22 +1231,33 @@ fn parse_step(
                 }
                 _ => {}
             }
-            let body = bodies.get(&target).ok_or_else(|| {
-                format!(
-                    "`match.{k}`: `{target}` is not a def{}",
-                    later(defs, &target)
-                )
-            })?;
-            let sigs = g.sigs.clone();
             let label = if k == "*" { "default" } else { k.as_str() };
-            let sub = subgraph_from(
-                body,
-                &bodies,
-                &sigs,
-                &format!("{name}.{label}"),
-                &op,
-                &target,
-            )?;
+            let prefix = format!("{name}.{label}");
+            let sub = match bodies.get(&target) {
+                Some(body) => {
+                    let sigs = g.sigs.clone();
+                    subgraph_from(body, &bodies, &sigs, &prefix, &op, &target)?
+                }
+                // The arm's body is written below this line. The signature was
+                // enough to check that the arms agree; the clone waits for the
+                // body to be read.
+                None => {
+                    defs.pending_subs.push(PendingSub {
+                        owner: None,
+                        node: name.clone(),
+                        port: k.clone(),
+                        prefix,
+                        op: op.clone(),
+                        def: target.clone(),
+                    });
+                    SubGraph {
+                        def: target.clone(),
+                        graph: Graph::default(),
+                        inputs: Vec::new(),
+                        output: (String::new(), String::new()),
+                    }
+                }
+            };
             arms.insert(k.clone(), Arg::Sub(Box::new(sub)));
         }
         if let Some((_, ty)) = arm_ty {
@@ -1217,35 +1290,56 @@ fn parse_step(
     let mut container_extras: Vec<String> = Vec::new();
     if let Some(want) = container_arity {
         let sub = match args.get("f") {
-            Some(Arg::Ref(target)) => match g.defs.clone().get(target) {
-                Some(body) => {
-                    if body.params.len() < want {
-                        return Err(format!(
-                            "`{op}` wants a def of at least {want} parameter(s), `{target}` has {}",
-                            body.params.len()
-                        ));
-                    }
-                    // Parameters past the element (and the accumulator, for
-                    // `fold`) are bound at the call site, by name: the body
-                    // sees them as ordinary parameters, so nothing is captured
-                    // behind the graph's back (84).
-                    container_extras = body
-                        .params
-                        .iter()
-                        .skip(want)
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    let bodies = g.defs.clone();
-                    let sigs = g.sigs.clone();
-                    subgraph_from(body, &bodies, &sigs, &name, &op, target)?
-                }
-                None => {
-                    return Err(format!(
+            Some(Arg::Ref(target)) => {
+                // The arity and the extra parameters are in the header, which is
+                // read for the whole file before any line is walked — so a body
+                // written below the line that names it is still checkable here.
+                let decl = defs.defs.get(target).ok_or_else(|| {
+                    format!(
                         "`{op}` needs a def as `f`; `{target}` is not one{}",
                         later(defs, target)
+                    )
+                })?;
+                if decl.params.len() < want {
+                    return Err(format!(
+                        "`{op}` wants a def of at least {want} parameter(s), `{target}` has {}",
+                        decl.params.len()
                     ));
                 }
-            },
+                // Parameters past the element (and the accumulator, for `fold`)
+                // are bound at the call site, by name: the body sees them as
+                // ordinary parameters, so nothing is captured behind the
+                // graph's back (84).
+                container_extras = decl
+                    .params
+                    .iter()
+                    .skip(want)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                match g.defs.get(target) {
+                    Some(body) => {
+                        let bodies = g.defs.clone();
+                        let sigs = g.sigs.clone();
+                        subgraph_from(body, &bodies, &sigs, &name, &op, target)?
+                    }
+                    None => {
+                        defs.pending_subs.push(PendingSub {
+                            owner: None,
+                            node: name.clone(),
+                            port: "f".to_string(),
+                            prefix: name.clone(),
+                            op: op.clone(),
+                            def: target.clone(),
+                        });
+                        SubGraph {
+                            def: target.clone(),
+                            graph: Graph::default(),
+                            inputs: Vec::new(),
+                            output: (String::new(), String::new()),
+                        }
+                    }
+                }
+            }
             _ => return Err(format!("`{op}` needs `f: <def>`")),
         };
         let def_name = sub.def.clone();
