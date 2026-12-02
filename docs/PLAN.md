@@ -16,7 +16,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：117 测试（smoke 108 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
+- **验收现状**：118 测试（smoke 109 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
 
 ## 语言表面
 
@@ -70,6 +70,7 @@
 
 - 位置：解析错误带文件里的原行号（``line 4: expected `:` after `broken``）。行号不是分组下标——空行与纯注释行没有 token，所以 `parse` 并行维护一份 `where_`（每个 token 组的原始 1-based 行号）；`def` 体与容器副本拿的是同一段，体内错误报的是文件行号，外层不再套一层。`Node.line` / `Edge.line` 跟着节点和边走，不进指纹（挪一行不是改图）。
 - 运行结束时报出还压着到达的节点（`waiting:` 行，`Run.waiting`）：`collect` 缺几个（`` `collect` has 2 of 5 ``）、`zip` 缺哪一边（`` waiting on `b` ``）。`skipped` 只留给「根本没轮到输入」的节点（分支没走的那一支）——两种情况以前都混在 `skipped` 的计数里，于是「什么都没打印却报 ok」没有解释。
+- 实参里写比较（`when: n > 1`、`add(a: n > 1, …)`）报出「条件写在边上」并给出边写法；实参位置没有表达式，这是最常见的第一次误写。
 - 运行期失败说清节点与行（`` `big` (line 2): `add` overflows ``），因为名字能 grep 而 `lit_3` 不能。端口名写错时列出它有哪些端口（`ops::port_names`，容器再补体的形参）——端口名错几乎总是笔误。
 - 守卫在 validate 里连类型一起查（`ty_of_expr`）：算术要 Int、`&&`/`||`/`!` 要 Bool、比较要同是 Int 或同是 Text，整条条件必须是 Bool；端口类型取 `known_ty` 的锐利版本（`lit` 是 Int，不是签名上的 `Any`），动态类型（`Any` / `Record` / 联合）不判、留给运行时。这两类以前要到运行期才炸，而且不带行号。
 - 形状不对时直接给写法：`a condition ends early` 取代 `bad expression at None`（把解析器内部端给读者看）；`p.name` 报「a path is not written with dots」，因为工具自己吐的值就带点路径。

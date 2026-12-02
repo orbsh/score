@@ -1648,6 +1648,30 @@ fn a_value_can_be_written_out() {
 }
 
 #[test]
+fn a_comparison_in_an_argument_says_where_conditions_go() {
+    // `when: n > 1` is the shape everyone writes first. There are no
+    // expressions in an argument, and a condition is not an argument anyway —
+    // it goes on the edge, so the answer says that rather than "expected `,`".
+    let e = parser::parse("n = lit(value: 4)\nm = add(a: n, b: 2, when: n > 1)\n")
+        .expect_err("a comparison in `when`");
+    assert_eq!(
+        e,
+        "line 2: `when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out > 1]-> y`)"
+    );
+
+    let e = parser::parse("n = lit(value: 4)\nm = add(a: n > 1, b: 2)\n")
+        .expect_err("a comparison in a port");
+    assert_eq!(
+        e,
+        "line 2: an argument is a name or a literal, not a comparison: a condition is written on the edge (`x -[out > 1]-> y`)"
+    );
+
+    // The guard's own side is already a comparison, so it still parses.
+    let g = build("n = lit(value: 4)\nn -[out > 1]-> print\nn -[*]-> print\n");
+    assert!(exec::run(&g, false).is_ok());
+}
+
+#[test]
 fn a_record_can_be_written_out() {
     // The same door as a list: a field's value is a literal, so records and
     // lists nest without a second grammar.

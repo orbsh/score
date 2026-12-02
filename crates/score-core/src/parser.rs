@@ -910,6 +910,28 @@ fn parse_step(
                         "an argument is a name or a literal, not a call: give `{called}` a node of its own (`x = {called}(…)`) and pass `{port}: x`"
                     ));
                 }
+                // `when: n > 1` — a comparison written in an argument. The
+                // language has no expressions in this position, and a condition
+                // is not an argument anyway: it goes on the edge.
+                Some(op @ (Tok::Gt | Tok::Ge | Tok::Lt | Tok::Le | Tok::EqEq | Tok::Ne)) => {
+                    let compare = match op {
+                        Tok::Gt => ">",
+                        Tok::Ge => ">=",
+                        Tok::Lt => "<",
+                        Tok::Le => "<=",
+                        Tok::EqEq => "==",
+                        _ => "!=",
+                    };
+                    return Err(if port == "when" {
+                        format!(
+                            "`when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out {compare} 1]-> y`)"
+                        )
+                    } else {
+                        format!(
+                            "an argument is a name or a literal, not a comparison: a condition is written on the edge (`x -[out {compare} 1]-> y`)"
+                        )
+                    });
+                }
                 other => return Err(format!("expected `,` or `)`, got {other:?}")),
             }
         }
