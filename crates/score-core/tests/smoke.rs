@@ -1402,6 +1402,63 @@ fn every_operator_appears_in_an_example() {
 }
 
 #[test]
+fn a_name_reads_the_last_value_and_an_edge_queues_every_one() {
+    // Two producers, one consumer, and the same shape written twice. `p` fires
+    // twice — `1`, then `2` — and `r` cannot fire until `n` arrives, which is
+    // after the second one.
+    //
+    // Read by name, `r` fires once, with `2`: a name is the value its node last
+    // produced, so the first one is never delivered to it. Over edges, the same
+    // program fires twice — `3`, then `4` — because an arrival is queued for the
+    // port rather than read off the producer. Both are the model; the difference
+    // is that an edge is an arrival and a name is a look at what is there.
+    let name = build(
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\nc = collect(n: 1)\na1 -> c<x|>\na2 -> c<x|>\n\
+         p = at(xs: c, index: 0)\nq = collect(n: 2)\np -> q<x|>\nn = len(x: q)\n\
+         r = add(a: p, b: n)\nprint(value: r)\n",
+    );
+    let run = exec::run(&name, false).expect("run");
+    assert_eq!(
+        run.order.iter().filter(|n| *n == "p").count(),
+        2,
+        "the producer fires twice either way"
+    );
+    assert_eq!(
+        run.order.iter().filter(|n| *n == "r").count(),
+        1,
+        "read by name, the consumer fires once"
+    );
+    assert_eq!(
+        run.values.get(&("r".to_string(), "out".to_string())),
+        Some(&Value::Int(4)),
+        "and it reads the value the producer last produced, 2 + 2"
+    );
+
+    let edge = build(
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\nc = collect(n: 1)\na1 -> c<x|>\na2 -> c<x|>\n\
+         p = at(xs: c, index: 0)\nq = collect(n: 2)\nn = len(x: q)\nr = add()\n\
+         p -> q<x|>\np -> r<a|>\nn -> r<b|>\nprint(value: r)\n",
+    );
+    let run = exec::run(&edge, false).expect("run");
+    assert_eq!(
+        run.order.iter().filter(|n| *n == "r").count(),
+        2,
+        "an edge queues the arrival it never read"
+    );
+    let r_values: Vec<&Value> = run
+        .entries
+        .iter()
+        .filter(|e| e.node == "r")
+        .map(|e| &e.value)
+        .collect();
+    assert_eq!(
+        r_values,
+        vec![&Value::Int(3), &Value::Int(4)],
+        "the queued arrival is paired with `n` first, then the newer one"
+    );
+}
+
+#[test]
 fn every_prefix_of_a_journal_resumes_to_the_same_end() {
     // The claim a journal rests on: an interrupted run resumed from its journal
     // is the same run, not a different one wearing the file. Cut one point short
