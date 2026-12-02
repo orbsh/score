@@ -170,6 +170,31 @@ fn the_source_is_the_canonical_form() {
 }
 
 #[test]
+fn a_path_given_twice_is_a_mistake() {
+    // `--in` refuses the same name twice because the second value would win and
+    // the run would not be the one either flag asked for. A path is the same
+    // question: two journal paths are two different files, and taking the last
+    // one leaves the writer of the first believing it holds the run.
+    let sum = example("sum.score");
+    let one = tmp("twice_one.jsonl");
+    let two = tmp("twice_two.jsonl");
+    let a = format!("--journal={}", one.display());
+    let b = format!("--journal={}", two.display());
+    let (code, out, err) = run(&["run", &sum, &a, &b]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(err.trim_end(), "--journal is given twice");
+    assert!(out.is_empty(), "the run happened anyway:\n{out}");
+    assert!(!one.exists() && !two.exists(), "a journal was written");
+
+    let a = format!("--resume={}", one.display());
+    let b = format!("--resume={}", two.display());
+    let (code, out, err) = run(&["run", &sum, &a, &b]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(err.trim_end(), "--resume is given twice");
+    assert!(out.is_empty(), "the run happened anyway:\n{out}");
+}
+
+#[test]
 fn every_example_runs() {
     // The examples are the language's worked answers, so each one has to run. A
     // program that declares an entry carries the value to run it with, in a

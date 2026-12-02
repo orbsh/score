@@ -54,11 +54,22 @@ fn main() -> ExitCode {
                 eprintln!("`--trace` takes no value");
                 return ExitCode::from(2);
             }
+            // Two paths for one run: the second would win and the run would not
+            // be the one either flag asked for, which is the same reason `--in`
+            // refuses a name twice.
             "--journal" => match take_path(&args, &mut i, "--journal", inline) {
+                Some(_) if journal_out.is_some() => {
+                    eprintln!("--journal is given twice");
+                    return ExitCode::from(2);
+                }
                 Some(p) => journal_out = Some(p),
                 None => return ExitCode::from(2),
             },
             "--resume" => match take_path(&args, &mut i, "--resume", inline) {
+                Some(_) if resume.is_some() => {
+                    eprintln!("--resume is given twice");
+                    return ExitCode::from(2);
+                }
                 Some(p) => resume = Some(p),
                 None => return ExitCode::from(2),
             },
