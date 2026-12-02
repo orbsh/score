@@ -51,6 +51,7 @@
 - [73 不是通用语言，是协调语言](73-not-general-purpose.md)
 - [74 非对称收益：砍能力面，换每次操作](74-asymmetric-payoff.md)（判断「砍什么」的尺子）
 - [86 定名：score](86-name-score.md)
+- [101 一步走出图：`invoke` 与宿主接缝](101-a-step-out-of-the-graph.md)
 
 候选： [100 条件是一次依赖：保护条件可以读运行期的值](100-a-guard-is-a-dependency.md) · [71 KDL 当图的文本前端](71-kdl-surface-syntax.md) · [78 宿主是游戏逻辑扩展](78-game-logic-extension.md) · [72 名字：ψ（旧名）](72-name-psi.md)
 

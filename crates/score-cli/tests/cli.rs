@@ -411,18 +411,20 @@ fn a_value_on_the_command_line_is_read_the_way_a_value_is_written() {
         assert!(out.ends_with("ok (5 steps, 0 skipped)\n"), "{good}: {out}");
     }
 
-    // Not a value: the reader is told how a value is written.
+    // Nothing after the `=`: the value is missing, and that is what it says —
+    // it used to answer by quoting the empty text, `` `` is not a value: a text is
+    // written with quotes (`""`) ``, advice about a value that was never written.
     let (code, _, err) = run(&["run", &entry, "--in", "budget="]);
     assert_eq!(code, 2, "{err}");
     assert_eq!(
         err.trim_end(),
-        "--in budget: `` is not a value: a text is written with quotes (`\"\"`), a number as `5`, \
-         a list as `[1, 2]`, a record as `{\"a\": 1}`"
+        "--in budget: a value is missing: the text ends here"
     );
+    // A list that stops early is a list that is not closed, not a word to quote.
     let (code, _, err) = run(&["run", &entry, "--in", "budget=[1,"]);
     assert_eq!(code, 2, "{err}");
     assert!(
-        err.starts_with("--in budget: `[1,` is not a value:"),
+        err.starts_with("--in budget: a list is not closed: `]` is missing"),
         "an open list is not a value: {err}"
     );
 

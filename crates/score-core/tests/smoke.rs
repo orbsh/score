@@ -5088,3 +5088,44 @@ fn a_record_at_the_boundary_is_json_and_says_so() {
         Value::Record(fields)
     );
 }
+
+#[test]
+fn a_value_that_stops_early_says_what_is_missing() {
+    // The reader behind `--in` and the journal used to answer three of these with
+    // `expected `,` or `]`` and one — a record that lost its value — with advice
+    // to write the whole record as a text, quotes inside and all. Each says what
+    // is missing now, and the not-a-value sentence no longer lectures a record it
+    // had just failed to read.
+    let cases: [(&str, &str); 9] = [
+        ("[1, 2", "a list is not closed: `]` is missing"),
+        ("[", "a list is not closed: `]` is missing"),
+        (
+            "[1 2]",
+            "an item ends with `,` or `]`, and this one has `2`",
+        ),
+        ("[1,]", "a list does not end with `,`: remove it"),
+        (
+            "]",
+            "`]` starts no value: a value is `5`, `true`, `false`, `null`, a text in quotes, a list or a record",
+        ),
+        (
+            "{\"a\": }",
+            "`}` starts no value: a value is `5`, `true`, `false`, `null`, a text in quotes, a list or a record",
+        ),
+        ("{\"a\": 1", "a record is not closed: `}` is missing"),
+        ("{", "a record is not closed: `}` is missing"),
+        ("{\"a\": 1,}", "a record does not end with `,`: remove it"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(
+            journal::value_text(src).expect_err(src),
+            want,
+            "for {src:?}"
+        );
+    }
+    // The one that was quoted as advice is quoted, and escapes what it echoes.
+    assert_eq!(
+        journal::value_text("tru\"x").expect_err("not a value"),
+        "`tru\"x` is not a value: a text is written with quotes (`\"tru\\\"x\"`), a number as `5`, a list as `[1, 2]`, a record as `{\"a\": 1}`"
+    );
+}

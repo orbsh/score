@@ -51,8 +51,9 @@ pub fn value_text(src: &str) -> Result<Value, String> {
     // reader has written `--in name=ada` and the answer is how a text is
     // written. The rest of the parser's own words stay inside.
     let j = p.value().map_err(|e| match e.as_str() {
-        "bad number" | "bad literal" | "unexpected end of line" => format!(
-            "`{src}` is not a value: a text is written with quotes (`\"{src}\"`), a number as `5`, a list as `[1, 2]`, a record as `{{\"a\": 1}}`"
+        "bad number" | "bad literal" => format!(
+            "`{src}` is not a value: a text is written with quotes (`\"{e}\"`), a number as `5`, a list as `[1, 2]`, a record as `{{\"a\": 1}}`",
+            e = src.replace('\\', "\\\\").replace('"', "\\\"")
         ),
         _ => e,
     })?;
@@ -326,8 +327,19 @@ impl Parser<'_> {
                 self.word(b"null")?;
                 Ok(Json::Null)
             }
-            Some(_) => self.int(),
-            None => Err("unexpected end of line".to_string()),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.int(),
+            // A word that is not `true`, `false` or `null`: the caller maps this
+            // to the sentence that shows how the text was meant to be written.
+            Some(c) if c.is_ascii_alphabetic() => Err("bad literal".to_string()),
+            // Anything else starts no value. Which character it is, is the whole
+            // message: `{"a": }` used to reach `int()`, fail as `bad number`, and
+            // come back as "this is not a value, write it as a text" — advice to
+            // quote the record it had just failed to read.
+            Some(c) => Err(format!(
+                "`{}` starts no value: a value is `5`, `true`, `false`, `null`, a text in quotes, a list or a record",
+                c as char
+            )),
+            None => Err("a value is missing: the text ends here".to_string()),
         }
     }
 
@@ -340,6 +352,12 @@ impl Parser<'_> {
             return Ok(Json::Arr(items));
         }
         loop {
+            if self.peek() == Some(b']') {
+                return Err("a list does not end with `,`: remove it".to_string());
+            }
+            if self.peek().is_none() {
+                return Err("a list is not closed: `]` is missing".to_string());
+            }
             items.push(self.value()?);
             self.ws();
             match self.peek() {
@@ -348,7 +366,13 @@ impl Parser<'_> {
                     self.i += 1;
                     return Ok(Json::Arr(items));
                 }
-                _ => return Err("expected `,` or `]`".to_string()),
+                None => return Err("a list is not closed: `]` is missing".to_string()),
+                Some(c) => {
+                    return Err(format!(
+                        "an item ends with `,` or `]`, and this one has `{}`",
+                        c as char
+                    ));
+                }
             }
         }
     }
@@ -458,6 +482,13 @@ impl Parser<'_> {
         }
         loop {
             self.ws();
+            match self.peek() {
+                None => return Err("a record is not closed: `}` is missing".to_string()),
+                Some(b'}') => {
+                    return Err("a record does not end with `,`: remove it".to_string());
+                }
+                _ => {}
+            }
             // A key written the way program text writes it — `--in x={a: 1}`.
             // The boundary reads JSON, and the whole difference is the quotes, so
             // the sentence says that instead of `expected `"` at byte 1`, which
