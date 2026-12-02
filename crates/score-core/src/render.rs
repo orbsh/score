@@ -423,6 +423,21 @@ fn literal(v: &Value) -> String {
             out.push('"');
             out
         }
+        // A list or a record is written out the way the reader writes it, and
+        // its parts go back through this function: printing the value's own
+        // `Display` loses the quotes, and `{sku: a}` does not read back.
+        Value::List(items) => format!(
+            "[{}]",
+            items.iter().map(literal).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Record(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", literal(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         other => format!("{other}"),
     }
 }

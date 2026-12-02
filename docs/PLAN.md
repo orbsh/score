@@ -16,11 +16,11 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：116 测试（smoke 107 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
+- **验收现状**：117 测试（smoke 108 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
 
 ## 语言表面
 
-- 一行一个步；`name = op(...)` 造节点。字面量包括写出来的清单：`lit(value: [1, 2, 3])`、`[]` 是空表，元素只能是字面量（列表里写名字就是引用，引用是边的事），可以嵌套，`const` 也能装一个；类型取元素的联合（`[1, 2]` 是 `List<Int>`，`[1, "a"]` 是 `List<Int | Text>`，`[]` 是 `List<Any>`），所以 `def f(xs: List<Int>)` 接 `["a"]` 在读程序时就拒（`` `f.xs` wants List<Int>, got List<Text> ``）。实参只能是名字或字面量，不能是调用——嵌套在这门语言里就是边（图能显示、检查、续跑的东西），所以 `print(value: keys(r: x))` 报「give `keys` a node of its own」，`x = n -> double` 报「`x = ` takes one call」。名字不是步：`b = a` 与 `b = a<|out>` 被拒并给出改法 `b = id(v: a)`（`id` 也是 def 把形参原样交出去的唯一写法）。
+- 一行一个步；`name = op(...)` 造节点。字面量包括写出来的清单与记录：`lit(value: [1, 2, 3])`、`[]` 是空表、`{sku: "a", qty: 3}`、`{}` 是空记录，元素/字段的值只能是字面量（写名字就是引用，引用是边的事），两者可以互相嵌套，`const` 也能装；类型取元素的联合（`[1, 2]` 是 `List<Int>`，`[1, "a"]` 是 `List<Int | Text>`，`[]` 是 `List<Any>`），所以 `def f(xs: List<Int>)` 接 `["a"]` 在读程序时就拒（`` `f.xs` wants List<Int>, got List<Text> ``）。实参只能是名字或字面量，不能是调用——嵌套在这门语言里就是边（图能显示、检查、续跑的东西），所以 `print(value: keys(r: x))` 报「give `keys` a node of its own」，`x = n -> double` 报「`x = ` takes one call」。名字不是步：`b = a` 与 `b = a<|out>` 被拒并给出改法 `b = id(v: a)`（`id` 也是 def 把形参原样交出去的唯一写法）。
 - 端口写在调用上：`one -> pick<c|out>(a: 1, b: 2)`；端口 spec 必须在实参之前。从链上进多参数 def 时要写入口端口 `<p|>`。
 - 边：`->` 无条件、`-->` 从头分叉、`-[expr]->` 条件、`[*]` 兜底（兄弟条件都不成立才投递）。守卫保留表达式语言（`-[a < 3 && b > 0]->`），在声明门降级成 selector 节点——它不是第二套语义。
 - `def` 一入口一出口：多出口被 `parse_def_header` 拒（「declares several exits」），零出口也拒。要多给两样就装成一条 record / 一个 struct 从出口出去。调用是节点，`op` 就是 def 的名字；体只存一份（`Graph.defs`），运行期按帧跑，所以递归可行——签名在体之前注册，体内可以点自己，深过 1000 帧报「这次运行没有收敛」。

@@ -243,7 +243,7 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::Eq)) {
                         return Err(format!("`const {name}` needs `=`"));
                     }
-                    let value = if matches!(line.get(3), Some(Tok::LBracket)) {
+                    let value = if matches!(line.get(3), Some(Tok::LBracket) | Some(Tok::LBrace)) {
                         let (v, next) = literal_at(line, 3, consts)?;
                         if next != line.len() {
                             return Err(format!("`const {name}` takes one value"));
@@ -1654,6 +1654,10 @@ fn arg_value(
             let (v, next) = list_literal(toks, i, consts)?;
             Ok((Arg::Lit(v), next))
         }
+        Tok::LBrace => {
+            let (v, next) = record_literal(toks, i, consts)?;
+            Ok((Arg::Lit(v), next))
+        }
         // A negative literal is a minus and a number in this position: there
         // are no expressions here, so a leading `-` can only be the sign of the
         // value. `i64::MIN` still has no spelling — its magnitude does not fit
@@ -1704,6 +1708,46 @@ fn list_literal(
     }
 }
 
+/// `{sku: "a", qty: 3}`, and `{}`. A field's value is a literal like any other,
+/// so records and lists nest without a second grammar.
+fn record_literal(
+    toks: &[Tok],
+    at: usize,
+    consts: &BTreeMap<String, Value>,
+) -> Result<(Value, usize), String> {
+    let mut fields: BTreeMap<String, Value> = BTreeMap::new();
+    let mut i = at + 1;
+    loop {
+        match toks.get(i) {
+            Some(Tok::RBrace) => return Ok((Value::Record(fields), i + 1)),
+            None => return Err("a record is not closed: `}` is missing".to_string()),
+            Some(Tok::Ident(key)) => {
+                let key = key.clone();
+                if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
+                    return Err(format!("`{key}` needs `: <value>` in a record"));
+                }
+                let (v, next) = literal_at(toks, i + 2, consts)?;
+                if fields.insert(key.clone(), v).is_some() {
+                    return Err(format!("`{key}` is given twice in one record"));
+                }
+                i = next;
+            }
+            other => {
+                return Err(format!(
+                    "a record is `{{name: value}}`; expected a field name, got {other:?}"
+                ));
+            }
+        }
+        match toks.get(i) {
+            Some(Tok::Comma) => i += 1,
+            Some(Tok::RBrace) => return Ok((Value::Record(fields), i + 1)),
+            other => {
+                return Err(format!("expected `,` or `}}` in a record, got {other:?}"));
+            }
+        }
+    }
+}
+
 /// The value half of `arg_value`, for the places that want a value and not a
 /// name: a list's elements, and `const`.
 fn literal_at(
@@ -1713,6 +1757,7 @@ fn literal_at(
 ) -> Result<(Value, usize), String> {
     match toks.get(i) {
         Some(Tok::LBracket) => list_literal(toks, i, consts),
+        Some(Tok::LBrace) => record_literal(toks, i, consts),
         Some(Tok::Minus) => match toks.get(i + 1) {
             Some(Tok::Int(n)) => Ok((Value::Int(-n), i + 2)),
             other => Err(format!("bad value {other:?}")),

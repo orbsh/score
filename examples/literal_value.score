@@ -1,0 +1,15 @@
+# 字面量：清单和记录可以直接写在程序里，不必都从 --in 进来
+xs = lit(value: [1, 2, 3])
+s = sum(xs: xs)
+print(value: s)
+
+empty = lit(value: [])
+grown = push(xs: empty, v: "a")
+print(value: grown)
+
+order = lit(value: {sku: "a", qty: 3, gift: true})
+sku = get(r: order, key: "sku")
+print(value: sku)
+
+nested = lit(value: {lines: [{qty: 1}, {qty: 2}], note: "ok"})
+print(value: nested)

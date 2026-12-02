@@ -1605,10 +1605,10 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
 }
 
 #[test]
-fn a_list_can_be_written_out() {
+fn a_value_can_be_written_out() {
     // Data has to be writable in the program: a policy that can only get its
     // lists from `--in` is not a program, it is half of one.
-    let g = build(include_str!("../../../examples/literal_list.score"));
+    let g = build(include_str!("../../../examples/literal_value.score"));
     let run = exec::run(&g, false).expect("run");
     assert_eq!(
         run.values.get(&("s".to_string(), "out".to_string())),
@@ -1645,6 +1645,57 @@ fn a_list_can_be_written_out() {
         run.values.get(&("s".to_string(), "out".to_string())),
         Some(&Value::Int(30))
     );
+}
+
+#[test]
+fn a_record_can_be_written_out() {
+    // The same door as a list: a field's value is a literal, so records and
+    // lists nest without a second grammar.
+    let g = build(
+        "order = lit(value: {sku: \"a\", qty: 3})\nsku = get(r: order, key: \"sku\")\nprint(value: sku)\nd = del(r: order, key: \"qty\")\nprint(value: d)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("sku".to_string(), "out".to_string())),
+        Some(&Value::Text("a".to_string()))
+    );
+    assert_eq!(
+        run.values.get(&("d".to_string(), "out".to_string())),
+        Some(&Value::Record(BTreeMap::from([(
+            "sku".to_string(),
+            Value::Text("a".to_string()),
+        )])))
+    );
+
+    // Nested, and empty.
+    let g = build(
+        "r = lit(value: {lines: [{qty: 1}], note: \"ok\"})\nprint(value: r)\ne = lit(value: {})\nprint(value: e)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("e".to_string(), "out".to_string())),
+        Some(&Value::Record(BTreeMap::new()))
+    );
+
+    // A mistake in each direction, in the voice the rest of the reader uses.
+    let e = parser::parse("r = lit(value: {a: 1, a: 2})\n").expect_err("one field twice");
+    assert_eq!(e, "line 1: `a` is given twice in one record");
+    let e = parser::parse("r = lit(value: {a 1})\n").expect_err("no colon");
+    assert_eq!(e, "line 1: `a` needs `: <value>` in a record");
+    let e = parser::parse("r = lit(value: {a: 1)\n").expect_err("unclosed");
+    assert!(e.contains("expected `,` or `}` in a record"), "{e}");
+    let e = parser::parse("r = lit(value: {a: n})\n").expect_err("a name");
+    assert!(
+        e.contains("`n` is not a value here: a name is not a literal"),
+        "{e}"
+    );
+
+    // A record's type is `Record`, so a port that wants an Int refuses it.
+    let e = parser::parse(
+        "def twice(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\nr = lit(value: {a: 1})\nt = twice(x: r)\n",
+    )
+    .expect_err("a record is not an int");
+    assert_eq!(e, "line 5: `twice.x` wants Int, got Record");
 }
 
 #[test]
