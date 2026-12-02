@@ -893,6 +893,59 @@ fn a_const_survives_the_export() {
 }
 
 #[test]
+fn every_example_runs() {
+    // Each example is a claim that the surface can say something. Building them
+    // checks the text; running them checks the run. The five with an entry are
+    // given a value here, because a program with an entry is refused without
+    // one on purpose.
+    let entries: BTreeMap<&str, (&str, &str)> = BTreeMap::from([
+        ("entry.score", ("budget", "2")),
+        (
+            "purchase.score",
+            (
+                "purchase",
+                "{\"sku\":\"a\",\"qty\":3,\"buyer\":{\"name\":\"ada\",\"vip\":true}}",
+            ),
+        ),
+        ("lines.score", ("lines", "[{\"sku\":\"a\",\"qty\":2}]")),
+        (
+            "policy.score",
+            (
+                "order",
+                "{\"id\":\"o1\",\"tier\":{\"variant\":\"Gold\",\"fields\":{}},\"lines\":[{\"sku\":\"a\",\"qty\":2,\"unit\":500}]}",
+            ),
+        ),
+        ("ledger.score", ("raw", "\"a:2:100\nb:3:50\n\nc:1:25\"")),
+    ]);
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).expect("examples dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("score") {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+        let src = std::fs::read_to_string(&path).expect("read");
+        let g = build(&src);
+        let mut seed = BTreeMap::new();
+        if let Some((node, value)) = entries.get(name) {
+            let v = score_core::journal::value_text(value)
+                .unwrap_or_else(|e| panic!("{name}: the entry value: {e}"));
+            seed.insert((node.to_string(), "out".to_string()), v);
+        }
+        let run = exec::run_from(&g, false, &seed, 0)
+            .unwrap_or_else(|e| panic!("{name} does not run: {e}"));
+        assert!(
+            !run.entries.is_empty(),
+            "{name} parsed, validated and ran without firing anything"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 18, "only {seen} examples in {}", dir.display());
+}
+
+#[test]
 fn every_example_round_trips_through_source() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut seen = 0;
