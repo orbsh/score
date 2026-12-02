@@ -2262,6 +2262,94 @@ fn a_runtime_refusal_says_which_node_and_which_line() {
 }
 
 #[test]
+fn a_node_s_move_down_the_file_is_not_a_change() {
+    // README: "The line is not part of what a node is: moving a node down the
+    // file leaves the fingerprint alone, so a journal still resumes the program."
+    // The other half of what the fingerprint covers is that it does cover the
+    // graph: a changed literal and a reordered file are different programs, and
+    // a journal must not be carried across those.
+    let plain =
+        build("a = lit(value: 1)\nb = lit(value: 2)\nt = add(a: a, b: b)\nprint(value: t)\n");
+    let shifted = build(
+        "# a comment\n\na = lit(value: 1)\n\n# another\nb = lit(value: 2)\n\
+         t = add(a: a, b: b)\nprint(value: t)\n",
+    );
+    let relit =
+        build("a = lit(value: 1)\nb = lit(value: 3)\nt = add(a: a, b: b)\nprint(value: t)\n");
+    let reordered =
+        build("b = lit(value: 2)\na = lit(value: 1)\nt = add(a: a, b: b)\nprint(value: t)\n");
+
+    assert_eq!(
+        plain.fingerprint(),
+        shifted.fingerprint(),
+        "a blank line and a comment are not the program"
+    );
+    assert_ne!(plain.fingerprint(), relit.fingerprint(), "a literal is");
+    assert_ne!(
+        plain.fingerprint(),
+        reordered.fingerprint(),
+        "and so is the order the nodes are written in"
+    );
+
+    // Which is the point of the number: the journal written before the comment
+    // was added still describes this program, so it resumes to nothing.
+    let run = exec::run(&plain, false).expect("run");
+    let again = exec::resume(
+        &shifted,
+        false,
+        &run.entries,
+        &BTreeMap::new(),
+        run.entries.len(),
+    )
+    .expect("resume");
+    assert!(
+        again.entries.is_empty(),
+        "nothing was left to do: {:?}",
+        again.entries.len()
+    );
+}
+
+#[test]
+fn an_attribute_renders_but_stays_out_of_the_graph() {
+    // README: "An attribute never becomes a value and never changes what a run
+    // does, so it stays out of the graph fingerprint." That sentence carries
+    // weight — a journal is matched to its program by that number — so editing a
+    // comment must not invalidate a journal written before it. Nothing asserted
+    // it, and `@tag` had no test at all.
+    let plain = build(
+        "def f(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+         struct P { a: Int }\np = P(a: 1)\nq = f(x: 1)\nprint(value: q)\n",
+    );
+    let dressed = build(
+        "@doc(\"why it exists\")\ndef f(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+         @tag(v2)\nstruct P { a: Int }\np = P(a: 1)\n@doc(\"the call\")\nq = f(x: 1)\nprint(value: q)\n",
+    );
+    assert_eq!(
+        plain.fingerprint(),
+        dressed.fingerprint(),
+        "an attribute is not part of what the graph is"
+    );
+
+    // It is still carried, and it renders where it was written — on the def, on
+    // the declaration, on the node.
+    let text = score_core::render::graph_text(&dressed);
+    assert!(text.contains("@doc(\"why it exists\")"), "{text}");
+    // A `@tag` name comes back quoted: the listing spells a value the way the
+    // reader does, so `@tag(v2)` and `@tag("v2")` are the same tag.
+    assert!(text.contains("@tag(\"v2\")"), "{text}");
+    assert!(text.contains("@doc(\"the call\")"), "{text}");
+    assert!(
+        !score_core::render::graph_text(&plain).contains("@doc"),
+        "and nowhere else"
+    );
+
+    // And a run cannot tell: the same values, from the same nodes.
+    let a = exec::run(&plain, false).expect("run");
+    let b = exec::run(&dressed, false).expect("run");
+    assert_eq!(a.values, b.values, "a run does not read attributes");
+}
+
+#[test]
 fn a_name_declared_twice_is_refused_not_overwritten() {
     // Every one of these used to keep the second declaration and say nothing,
     // so the file said two things and the machine quietly picked one.
