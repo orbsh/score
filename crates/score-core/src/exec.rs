@@ -790,20 +790,43 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
                         != f.stamps.get(&slot).copied().unwrap_or(0),
             );
             held += queued + on_slot;
-            // A port that takes its value from an argument is not waited for.
-            if queued + on_slot == 0 && !node.args.contains_key(port.as_str()) {
-                empty.push(port.clone());
+            // A port with nothing on it is what the node is short of — but an
+            // argument is not automatically a value: `add(b: q)` reads a node
+            // that may never have fired, and calling that port supplied left the
+            // line saying "holding an arrival" with no word about `b`.
+            if queued + on_slot == 0 {
+                let supplied = match node.args.get(port.as_str()) {
+                    None => false,
+                    Some(Arg::Ref(src)) => g
+                        .node(src)
+                        .is_some_and(|n| f.values.contains_key(&(src.clone(), n.out_port.clone()))),
+                    Some(Arg::Lit(_)) | Some(Arg::Sub(_)) => true,
+                };
+                if !supplied {
+                    empty.push(port.clone());
+                }
             }
         }
         if held == 0 {
             continue;
         }
         let reason = if node.op == "collect" {
+            // The count a `collect` wants is a literal or another node's value,
+            // and a run that is *about* to say how many arrivals are missing
+            // knows both: `has 1 of ?` sent the reader looking for a number the
+            // frame was holding all along.
             let n = match node.args.get("n") {
-                Some(Arg::Lit(Value::Int(n))) if *n > 0 => (*n as usize).to_string(),
-                _ => "?".to_string(),
+                Some(Arg::Lit(Value::Int(n))) if *n > 0 => Some(*n as usize),
+                Some(Arg::Ref(src)) => match f.values.get(&(src.clone(), "out".to_string())) {
+                    Some(Value::Int(n)) if *n > 0 => Some(*n as usize),
+                    _ => None,
+                },
+                _ => None,
             };
-            format!("`collect` has {held} of {n}")
+            match n {
+                Some(n) => format!("`collect` has {held} of {n}"),
+                None => format!("`collect` has {held}, and the count it wants has not arrived"),
+            }
         } else if matches!(node.args.get("when"), Some(Arg::Lit(Value::Bool(false))))
             || matches!(node.args.get("when"), Some(Arg::Ref(src)) if matches!(
                 f.values.get(&(src.clone(), "out".to_string())),

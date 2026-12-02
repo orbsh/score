@@ -1318,6 +1318,83 @@ fn a_const_survives_the_export() {
 }
 
 #[test]
+fn the_waiting_line_says_what_each_node_is_short_of() {
+    // A run that ends says what it left holding, and the line has to name the
+    // reason a reader can act on. Four shapes exist and each is reachable; the
+    // count was not, until a `collect` whose `n` is a node's value stopped
+    // printing `has 1 of ?`, and a port supplied by an argument whose node never
+    // fired stopped printing "holding an arrival" with no word about the port.
+    let cases: [(&str, &str, &str); 5] = [
+        (
+            "a batch short of its count",
+            include_str!("../../../examples/batch.score"),
+            "`collect` has 1 of 2",
+        ),
+        (
+            "a count taken from a name",
+            "k = lit(value: 3)\na1 = lit(value: 1)\nc = collect(n: k)\na1 -> c<x|>\n\
+             print(value: c)\n",
+            "`collect` has 1 of 3",
+        ),
+        (
+            "a count whose own node never fired",
+            "k = lit(value: 3, when: false)\na1 = lit(value: 1)\nc = collect(n: k)\n\
+             a1 -> c<x|>\nprint(value: c)\n",
+            "`collect` has 1, and the count it wants has not arrived",
+        ),
+        (
+            "a gate that said no",
+            "a = lit(value: 1)\nb = lit(value: 2)\nc = add(when: false)\n\
+             a -> c<a|>\nb -> c<b|>\nprint(value: c)\n",
+            "its `when` said false",
+        ),
+        (
+            "a port whose node never fired",
+            "p = lit(value: 1)\nq = lit(value: 2, when: false)\nr = add(b: q)\n\
+             p -> r<a|>\nprint(value: r)\n",
+            "waiting on `b`",
+        ),
+    ];
+    for (what, src, want) in cases {
+        let g = build(src);
+        let run = exec::run(&g, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let reasons: Vec<&str> = run.waiting.iter().map(|(_, r)| r.as_str()).collect();
+        assert!(
+            reasons.contains(&want),
+            "{what}: wanted {want:?}, got {reasons:?}"
+        );
+        assert!(
+            !reasons.iter().any(|r| r.contains('?')),
+            "{what}: a reason is not a question: {reasons:?}"
+        );
+        // Every name the line prints is accounted for: it fired, or it is one of
+        // the nodes that did not. A name that is neither would be a node the run
+        // forgot.
+        for (name, _) in &run.waiting {
+            let fired = run.order.iter().any(|n| n == name);
+            let counted = run.skipped.contains(name);
+            assert!(
+                fired || counted,
+                "{what}: `{name}` is neither fired nor skipped"
+            );
+        }
+    }
+
+    // The other half of that account: a node can be reported and not counted,
+    // because it did fire — a `collect` holding the start of its next batch. The
+    // line and the count are not the same list, and this is the case that shows
+    // why.
+    let batch = build(include_str!("../../../examples/batch.score"));
+    let run = exec::run(&batch, false).expect("run");
+    assert_eq!(run.waiting.len(), 1, "one node is holding something");
+    assert!(
+        run.order.iter().any(|n| n == "batch"),
+        "and it is a node that fired"
+    );
+    assert!(run.skipped.is_empty(), "so the count is zero");
+}
+
+#[test]
 fn every_example_runs() {
     // Each example is a claim that the surface can say something. Building them
     // checks the text; running them checks the run. The five with an entry are
@@ -1365,6 +1442,18 @@ fn every_example_runs() {
             !run.entries.is_empty(),
             "{name} parsed, validated and ran without firing anything"
         );
+        // Whatever the run reports as holding has to be a node the run accounted
+        // for: it fired, or it is one of the nodes that did not. A name in
+        // `waiting` that is in neither list is a node the report forgot.
+        for (held, why) in &run.waiting {
+            let fired = run.order.iter().any(|n| n == held);
+            let counted = run.skipped.contains(held);
+            assert!(
+                fired || counted,
+                "{name}: `{held}` ({why}) is neither fired nor skipped"
+            );
+            assert!(!why.contains('?'), "{name}: `{held}` ({why})");
+        }
         seen += 1;
     }
     assert!(seen >= 18, "only {seen} examples in {}", dir.display());
