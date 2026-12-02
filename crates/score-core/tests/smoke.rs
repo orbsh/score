@@ -667,6 +667,22 @@ fn one_name_answers_for_two_shapes() {
 }
 
 #[test]
+#[ignore = "a million firings: run it with --ignored"]
+fn a_run_that_never_settles_stops_at_a_million_firings() {
+    // The last net: a guard that always holds makes a ring that never ends, and
+    // nothing else in the runtime would stop it. Slow by nature — a million
+    // firings — so it is asked for rather than paid for on every run.
+    let g = build(
+        "zero = lit(value: 0)\none = lit(value: 1)\ni = add(b: one)\nzero -> i<a|>\ni -[out < 100000000]-> i<a|>\np = print()\ni -[*]-> p<value|>\n",
+    );
+    let e = match exec::run(&g, false) {
+        Ok(_) => panic!("the guard never fails, so nothing settles"),
+        Err(e) => e,
+    };
+    assert_eq!(e, "the run passed 1,000,000 firings and nothing settled");
+}
+
+#[test]
 fn a_recursion_stops_because_the_other_arm_never_fires() {
     let g = build(include_str!("../../../examples/recursion.score"));
     let run = exec::run(&g, false).expect("run");
