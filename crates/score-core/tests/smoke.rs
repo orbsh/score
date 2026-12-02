@@ -1055,6 +1055,35 @@ fn the_smallest_integer_has_a_spelling() {
 }
 
 #[test]
+fn select_takes_one_of_two_values_that_were_both_computed() {
+    // There is no branch to skip: both sides are values before `select` fires, so
+    // the unchosen one fired too.
+    let g = build(
+        "t = lit(value: true)\none = lit(value: 1)\nnine = lit(value: 9)\ns = select(cond: t, then: one, else: nine)\nprint(value: s)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(1))
+    );
+    assert!(
+        run.values
+            .contains_key(&("nine".to_string(), "out".to_string())),
+        "the side that was not chosen still ran"
+    );
+
+    // Which is why an unchosen side that fails takes the run down with it, with
+    // the condition holding all the while.
+    let g = build(
+        "t = lit(value: true)\none = lit(value: 1)\nz = div(a: 1, b: 0)\ns = select(cond: t, then: one, else: z)\nprint(value: s)\n",
+    );
+    assert_eq!(
+        exec::run(&g, false).expect_err("must fail"),
+        "`z` (line 3): `div` by zero: 1 / 0"
+    );
+}
+
+#[test]
 fn a_parse_refusal_says_what_the_reader_wrote() {
     // The parser's own types are not words in this language: a refusal that read
     // `got Some(Int(0))` was describing the tool to the person who wrote `0`.
