@@ -197,6 +197,35 @@ fn a_command_that_does_not_run_takes_no_run_flags() {
 }
 
 #[test]
+fn a_resume_takes_the_entry_from_the_journal() {
+    // The header carries the value the run was given at its entry, which is what
+    // makes a resume able to carry on without being told again — the entry node
+    // never appears in the entries, so without the header there would be nothing
+    // to give it.
+    let path = tmp("entry_head.jsonl");
+    let flag = format!("--journal={}", path.display());
+    let entry = example("entry.score");
+    let (code, out, err) = run(&["run", &entry, "--in", "budget=5", &flag]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 4, "{out}");
+
+    // Keep the header, drop the firings: everything has to run again, and the
+    // only place the budget can come from is the header.
+    let header = std::fs::read_to_string(&path).expect("read");
+    let first = header.lines().next().expect("a header").to_string();
+    assert!(first.contains("\"budget\":5"), "{first}");
+    std::fs::write(&path, format!("{first}\n")).expect("write");
+
+    let flag = format!("--resume={}", path.display());
+    let (code, out, err) = run(&["run", &entry, &flag]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "resume: 0 entries already done\nprint: 3\nprint: false\nok (5 steps, 0 skipped)\n"
+    );
+}
+
+#[test]
 fn a_path_given_twice_is_a_mistake() {
     // `--in` refuses the same name twice because the second value would win and
     // the run would not be the one either flag asked for. A path is the same

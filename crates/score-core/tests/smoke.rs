@@ -1295,6 +1295,23 @@ fn a_journal_from_another_version_is_not_replayed() {
         "line 1: this journal is version 1, and this tool reads versions 2 and 3"
     );
 
+    // Version 2, read rather than only described: its header had no `in`, and
+    // the entries are the same shape, so the journal replays as it stands.
+    let v2 = text
+        .replacen("\"version\":3", "\"version\":2", 1)
+        .replacen(",\"in\":{}", "", 1);
+    assert!(
+        !v2.contains("\"in\""),
+        "the older header still has an `in`: {v2}"
+    );
+    let read = score_core::journal::read(&v2).expect("a version 2 journal is read");
+    assert_eq!(read.graph, Some(g.fingerprint()));
+    assert!(
+        read.inputs.is_empty(),
+        "a version 2 header has no entry value"
+    );
+    assert_eq!(read.entries.len(), run.entries.len());
+
     // A first line that is not a header is not a journal line either.
     let bare = text.replacen("\"version\":3,", "", 1);
     assert_eq!(

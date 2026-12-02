@@ -19,6 +19,7 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **一百万次发火是最后一道网**：守卫恒真的环靠 `fires > 1_000_000` 收住，报文 `` the run passed 1,000,000 firings and nothing settled ``。这条路径以前没有测试——一百万次发火在 debug 下要 11 秒，所以测试是 `#[ignore]`（`a_run_that_never_settles_stops_at_a_million_firings`），`cargo test -- --ignored` 才跑；release 下这个测试 2.6 秒。
+- **日志的两个承诺一直没被验过**：README 说「这个工具不认识的版本直接拒绝…而上一个版本——头上没有入口值的那种——仍然能读」，测试却只钉了两个**拒绝**（v4、v1），`*v == OLDEST` 这条接受路径从没被走过；现在 `a_journal_from_another_version_is_not_replayed` 里把真日志改成 v2（去掉 `,"in":{}`）并读回，断言指纹相同、入口为空、条目数不变。第二个承诺是头上那个入口值真被用于续跑：入口节点从不进条目（值只在头上），`a_resume_takes_the_entry_from_the_journal` 只留头行续跑，输出与首跑逐字相同。
 - **带值的开关只带一个值**：`--journal a --journal b` 一直让后一个静默赢，而 `--in n=1 --in n=2` 早就报「同一个名字给了两次」——同一条理由（第二个值赢了，这次运行谁都没要求）两种待遇，第一个路径被写的人还以为日志在那儿。`--journal`/`--resume` 现在都报 `--journal is given twice` / `--resume is given twice`（退出码 2，运行不发生、两个路径都不写），`a_path_given_twice_is_a_mistake` 钉住；`--trace` 重复不拒（两次要求同一件事，无害）。`graph --trace` 这类「认识的标志在这个子命令上没意义」当时仍被静默接受，已按同一条原则改掉：`--in`/`--trace`/`--journal`/`--resume` 只属于 `run`，其余命令拿到就报 `` `graph` takes no `--trace`: it does not run the program ``（退出码 2，什么都不印），`a_command_that_does_not_run_takes_no_run_flags` 四个命令各钉一条，`--help` 里也写了这四行属于 `run`。
 - **两份元素不同的列表接起来还是列表**：`cat(List<Int>, List<Text>)` 的静态类型曾是表里那条「要么列表要么文本」的联合——`List<Any> | Text`，于是交给任何列表端口都被拒（`` `s.xs` wants List<Any>, got List<Any> | Text ``，读起来像同一个类型在拒绝自己），而手写 `[1, "x"]` 是 `List<Int | Text>` 一路畅通。现在两边的元素类型取并集（`List<Int | Text>`，与手写同一份），文本接列表那条仍取 `List<Int> | Text`（不再退化成 `List<Any>`），拒的时候点名实际那份表。`two_lists_of_different_element_types_make_one_list` 三段钉住：类型等于手写那份、`sum` 在元素上失败并点名、文本接列表仍在读程序时被拒。
 - **每个示例都被跑一遍**：43 个 example 里 5 个声明了入口，跑它们得先知道给什么值——此前没人说过，`run examples/purchase.score` 只会得到「gives it no value」。现在入口示例把值写在注释里（``# 跑它：`# in purchase = {…}` ``），`every_example_runs` 走目录、按自带的值跑每个文件、要求退出码 0 且末行是 `ok (` 或 `waiting: `；新加的 example 不带上值就红（少给 `--in` 直接是运行期拒绝）。数量变了要改测试里那个 43，也是提醒。README 中英各一句说清这个约定。
@@ -35,7 +36,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：157 测试（smoke 138 + cli 16 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：158 测试（smoke 138 + cli 17 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
