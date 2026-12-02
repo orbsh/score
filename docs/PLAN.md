@@ -14,6 +14,7 @@
 - **Phase 0 骨架**：workspace 分为 `crates/score-core`（值、前端、模型、validate、执行）与 `crates/score-cli`（二进制 `score`）；edition 2024，`unsafe_code = "forbid"`，clippy `all`。
 - **Phase 1 文本 → 图**：lexer 认标识符、整数、字符串、`->`、`-->`、`-[`、`]->`、`<`、`|`、`>`、`(`、`)`、`{`、`}`、`,`、`:`、`=`、`@`、算术与逻辑符号、`#` 注释；parser 按行分组，行首 `->` 接续、`-->` 从头分叉、`-[expr]->` 条件分叉；调用 = 名字 + `<in|out>` + `(args)`；模型是 `Node { name, op, args, out_port, line }` 与 `Edge { from, to, guard, line }`。
 - **解析期报文的措辞**：拒绝时说读者写的那一行原文，不印内部表示——`lexer::spelled` 把 token 还原成 `->`、`0`、`x`、the text `abc`，行尾说成 `the end of the line`（原来 28 处 `{other:?}` 会印出 `Some(Int(0))`、`Some(Tok::RBrace)`）。测试 `a_parse_refusal_says_what_the_reader_wrote` 钉住六条措辞，并断言拒绝里不出现 `Some(`、`None`、`Tok::`。
+- **`-->` 与 `->` 现在完全等价，待裁决**：探针 `x -> p<value|>` 与 `x --> p<value|>` 的 `--source` 逐字节相同、指纹同为 `e933b82b880dd462`；`-->` 只在该行行首被接受（写成续接报 `` unexpected token after a step: `-->` ``），而那时它做的事和 `->` 一模一样。v0 表面清单里列着它，但没有一个 example 用它，也没有一句散文解释它——「分支回到头部」的意思在现在的 parser 里没有落点。两条路：删掉这个 token（连带表面清单），或者给它真正的语义（回到行首另起一条边，需要绕过「同端口兄弟边互斥」），要裁。
 - **端口把值交给一支臂**：端口上只要有守卫，几条臂是一起判的——第一条成立的守卫拿走值，`[*]` 只在都不成立时拿（`exec::deliver` 的 `exclusive`），所以带守卫的环用 `[*]` 打印只得收尾一次；没有守卫时值送到每条边（扇出）。同一端口上第二条 `[*]` 现在 validate 期拒（以前静默跳过，`skipped` 里多一个节点），报文说清「第一条拿走守卫没拿的全部，其余永远不发火」。
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
