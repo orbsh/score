@@ -77,7 +77,7 @@
 
 ## 已知缺口
 
-- `def` 必须声明在调用之前：解析是单遍，后声明的 def 在调用点报「`x` is not a def」。前向引用（含互相递归的 def 对）还没做。
+- `def` 必须声明在调用之前：解析是单遍，后声明的 def 在调用点报错。报文点出它在第几行并说要挪（`unknown operator or def `double` — `double` is declared on line 5, and a def is read before it is used: move this line below it`）——`ahead` 是整份文件跑一遍表头得到的行号表，只用于报文，不改语义；`match` 的臂、容器的 `f`、以及「def 当值用」都各有一句。真正的修法是把前端拆成两遍（先收集全部声明，再读体），因为体里也可能用到后面才写的 struct / const / def，没做。
 - okm 查询层只是想法，先不做；okm 源汇与压实也未做。
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。

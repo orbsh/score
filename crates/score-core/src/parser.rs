@@ -43,7 +43,10 @@ pub fn parse(src: &str) -> Result<Graph, String> {
         where_.push(cur_line);
     }
 
-    let mut decls = Decls::default();
+    let mut decls = Decls {
+        ahead: def_lines(&lines, &where_),
+        ..Decls::default()
+    };
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
     let mut g = parse_lines(
         &lines,
@@ -70,6 +73,11 @@ pub fn parse(src: &str) -> Result<Graph, String> {
 #[derive(Default)]
 struct Decls {
     defs: BTreeMap<String, Def>,
+    /// Every `def` in the file, by the line it is written on — headers read off
+    /// the whole file before a line is walked, and used for one thing only: an
+    /// error about a name that is a def declared further down can say so
+    /// instead of denying the def exists.
+    ahead: BTreeMap<String, usize>,
     ctors: BTreeMap<String, Ctor>,
     structs: BTreeMap<String, Vec<(String, Ty)>>,
     attrs: BTreeMap<String, Attrs>,
@@ -133,6 +141,42 @@ fn merge_attrs(into: &mut Attrs, from: Attrs) -> Result<(), String> {
         into.insert(name, value);
     }
     Ok(())
+}
+
+/// The `def` headers of a whole file, by name: (line). Only names and lines are
+/// read here — a malformed header is left for the pass that parses it, so this
+/// can never turn a good program into a bad one.
+fn def_lines(lines: &[Vec<Tok>], where_: &[usize]) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut depth = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        if depth == 0
+            && matches!(line.first(), Some(Tok::Def))
+            && let Some(Tok::Ident(name)) = line.get(1)
+        {
+            out.entry(name.clone()).or_insert(where_[i]);
+        }
+        for t in line {
+            match t {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A def is read before it is used: the file is walked front to back, so a call
+/// has to sit below the def it names. Saying where the def is written turns a
+/// dead end into one line to move.
+fn later(defs: &Decls, name: &str) -> String {
+    match defs.ahead.get(name) {
+        Some(line) => format!(
+            " — `{name}` is declared on line {line}, and a def is read before it is used: move this line below it"
+        ),
+        None => String::new(),
+    }
 }
 
 fn parse_lines(
@@ -1003,7 +1047,12 @@ fn parse_step(
                         [(p, _)] => Some(p.clone()),
                         _ => None,
                     }),
-                    None => return Err(format!("`{node_op}` is not an operator")),
+                    None => {
+                        return Err(format!(
+                            "`{node_op}` is not an operator{}",
+                            later(defs, &node_op)
+                        ));
+                    }
                 },
             },
         };
@@ -1075,10 +1124,12 @@ fn parse_step(
                 Arg::Ref(r) => r.clone(),
                 _ => return Err(format!("`match.{k}` wants a def name")),
             };
-            let def = defs
-                .defs
-                .get(&target)
-                .ok_or_else(|| format!("`match.{k}`: `{target}` is not a def"))?;
+            let def = defs.defs.get(&target).ok_or_else(|| {
+                format!(
+                    "`match.{k}`: `{target}` is not a def{}",
+                    later(defs, &target)
+                )
+            })?;
             // The arms have to agree: a sum whose arms produce different types
             // would make the node's output depend on the tag at run time, which
             // the type algebra cannot express.
@@ -1094,9 +1145,12 @@ fn parse_step(
                 }
                 _ => {}
             }
-            let body = bodies
-                .get(&target)
-                .ok_or_else(|| format!("`match.{k}`: `{target}` is not a def"))?;
+            let body = bodies.get(&target).ok_or_else(|| {
+                format!(
+                    "`match.{k}`: `{target}` is not a def{}",
+                    later(defs, &target)
+                )
+            })?;
             let sigs = g.sigs.clone();
             let label = if k == "*" { "default" } else { k.as_str() };
             let sub = subgraph_from(
@@ -1161,7 +1215,12 @@ fn parse_step(
                     let sigs = g.sigs.clone();
                     subgraph_from(body, &bodies, &sigs, &name, &op, target)?
                 }
-                None => return Err(format!("`{op}` needs a def as `f`; `{target}` is not one")),
+                None => {
+                    return Err(format!(
+                        "`{op}` needs a def as `f`; `{target}` is not one{}",
+                        later(defs, target)
+                    ));
+                }
             },
             _ => return Err(format!("`{op}` needs `f: <def>`")),
         };
@@ -1187,7 +1246,8 @@ fn parse_step(
         }
     }
 
-    let sig = ops::signature(&op).ok_or_else(|| format!("unknown operator or def `{op}`"))?;
+    let sig = ops::signature(&op)
+        .ok_or_else(|| format!("unknown operator or def `{op}`{}", later(defs, &op)))?;
     // A container's extra parameters are ordinary named arguments at the call
     // site; anything else is a typo.
     if container_arity.is_some() {

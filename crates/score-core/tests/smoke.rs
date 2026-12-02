@@ -1605,6 +1605,52 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
 }
 
 #[test]
+fn a_def_written_below_its_call_says_where_it_is() {
+    // The file is read front to back, so a def has to be above its first call.
+    // The def is on the screen either way, so the message says which line to
+    // move the call below — once for a call, once for an arm, once for a
+    // container's `f`.
+    let e = parser::parse("m = double(x: n)\nn = lit(value: 3)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n")
+        .expect_err("declared below");
+    assert_eq!(
+        e,
+        "line 1: unknown operator or def `double` — `double` is declared on line 4, and a def is read before it is used: move this line below it"
+    );
+
+    let e = parser::parse(
+        "enum S { A { v: Int } }\nn = lit(value: 1)\na = A(v: n)\nr = match(on: a, A: arm)\n\ndef arm(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
+    )
+    .expect_err("arm declared below");
+    assert!(
+        e.contains("`match.A`: `arm` is not a def — `arm` is declared on line 6"),
+        "{e}"
+    );
+
+    let e = parser::parse(
+        "xs = range(n: 3)\nys = map(xs: xs, f: dbl)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n",
+    )
+    .expect_err("container def declared below");
+    assert!(
+        e.contains("`map` needs a def as `f`; `dbl` is not one — `dbl` is declared on line 4"),
+        "{e}"
+    );
+
+    // A name that is not a def anywhere is a typo, and reads like one.
+    let e = parser::parse("n = lit(value: 1)\nm = nosuch(x: n)\n").expect_err("a typo");
+    assert_eq!(e, "line 2: unknown operator or def `nosuch`");
+
+    // A def used where a value goes is a different mistake, and says how to
+    // make a value out of it.
+    let g = parser::parse("n = lit(value: 1)\nprint(value: dbl)\n\ndef dbl(x: Int) -> (out: Int) {\n  out = mul(a: x, b: 2)\n}\n")
+        .expect("parse");
+    let e = validate::validate(&g).expect_err("a def is not a value");
+    assert_eq!(
+        e,
+        "line 2: `dbl` is a def, and a def is not a value — call it (`x = dbl(…)`) and pass `x`"
+    );
+}
+
+#[test]
 fn a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet() {
     // The journal records firings, not the queue. Values are put back by
     // replaying the deliveries that carried them, so a batch that was still

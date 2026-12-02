@@ -84,7 +84,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                     if let Arg::Ref(r) = arg
                         && !by_name.contains_key(r.as_str())
                     {
-                        return Err(format!("unknown node `{r}`"));
+                        return Err(unknown(g, r));
                     }
                     continue;
                 }
@@ -97,9 +97,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                             return Err(format!("`{}.when` takes a value, not a def", n.name));
                         }
                         Arg::Ref(r) => {
-                            let rn = by_name
-                                .get(r.as_str())
-                                .ok_or_else(|| format!("unknown node `{r}`"))?;
+                            let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
                             known_ty(g, &by_name, rn, 0)
                         }
                     };
@@ -130,9 +128,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                     Arg::Lit(v) => type_of(v),
                     Arg::Sub(_) => Ty::Any,
                     Arg::Ref(r) => {
-                        let rn = by_name
-                            .get(r.as_str())
-                            .ok_or_else(|| format!("unknown node `{r}`"))?;
+                        let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
                         known_ty(g, &by_name, rn, 0)
                     }
                 };
@@ -496,6 +492,17 @@ fn check_named(g: &Graph, ty: &Ty, what: &str) -> Result<(), String> {
 /// A dynamic type stops the question rather than guessing: what comes out of a
 /// `Record` cannot be known until the run, so a guard that reads one is left to
 /// the runtime. Everything else is decided here.
+/// A name used where a value is expected. A def is a name that becomes a value
+/// only by being called, and saying so is the difference between a reader
+/// looking for a typo and a reader looking at a def they wrote on purpose.
+fn unknown(g: &Graph, r: &str) -> String {
+    if g.defs.contains_key(r) {
+        format!("`{r}` is a def, and a def is not a value — call it (`x = {r}(…)`) and pass `x`")
+    } else {
+        format!("unknown node `{r}`")
+    }
+}
+
 fn ty_of_expr(e: &Expr, outs: &[(String, Ty)]) -> Result<Ty, String> {
     fn dynamic(t: &Ty) -> bool {
         matches!(t, Ty::Any | Ty::Record | Ty::Union(_))
