@@ -849,10 +849,14 @@ fn drive<'a>(
                 // exactly when one frame is left.
                 let at_root = stack.len() == 1;
                 let parent = stack.last_mut().expect("the parent frame");
+                // The call node is written in the parent's graph, so that is
+                // where its line comes from — a failure of the call itself
+                // ("the body produced no `out`") has to say where to look.
+                let call_line = parent.g.node(&call_node).map_or(0, |n| n.line);
                 let pending = parent
                     .pending
                     .take()
-                    .ok_or_else(|| format!("`{call_node}` returned to no caller"))?;
+                    .ok_or_else(|| placed(&call_node, call_line, "returned to no caller"))?;
                 let mut landed: Vec<(String, Value)> = Vec::new();
                 for (out_name, (node, port)) in &outs {
                     let v = child
@@ -867,7 +871,11 @@ fn drive<'a>(
                                 .map(|(_, v)| v.clone())
                         })
                         .ok_or_else(|| {
-                            format!("`{call_node}`: the body produced no `{out_name}`")
+                            placed(
+                                &call_node,
+                                call_line,
+                                &format!("the body produced no `{out_name}`"),
+                            )
                         })?;
                     landed.push((out_name.clone(), v));
                 }
@@ -1329,11 +1337,17 @@ fn deliver(
     let mut chosen: Vec<usize> = Vec::new();
     if exclusive {
         for i in &ids {
-            if let Guard::When(expr) = &g.edges[*i].guard
-                && truthy(&eval(expr, &src.0, values)?)?
-            {
-                chosen.push(*i);
-                break;
+            if let Guard::When(expr) = &g.edges[*i].guard {
+                // A condition is read here, so this is where its arithmetic can
+                // fail — and the failure has to say which node and which line,
+                // like every other run-time failure. `division by zero` on its
+                // own sent the reader looking for a `div` that was not written.
+                let at = g.edges[*i].line;
+                let v = eval(expr, &src.0, values).map_err(|e| placed(&src.0, at, &e))?;
+                if truthy(&v).map_err(|e| placed(&src.0, at, &e))? {
+                    chosen.push(*i);
+                    break;
+                }
             }
         }
         if chosen.is_empty()
@@ -1384,6 +1398,18 @@ fn backlog_limit(g: &Graph, slot: &(String, String)) -> usize {
     match node.args.get("n") {
         Some(Arg::Lit(Value::Int(n))) if *n > 0 => (*n as usize).max(BACKLOG_LIMIT),
         _ => BACKLOG_LIMIT,
+    }
+}
+
+/// Where a run-time failure happened: the node's name and the line it is
+/// written on, which is what a reader has to grep for. A node made by the
+/// parser always has a line; one built by hand in a test may not, and a
+/// fabricated line number is worse than none.
+fn placed(name: &str, line: usize, e: &str) -> String {
+    if line == 0 {
+        format!("`{name}`: {e}")
+    } else {
+        format!("`{name}` (line {line}): {e}")
     }
 }
 

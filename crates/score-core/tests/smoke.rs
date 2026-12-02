@@ -2170,6 +2170,61 @@ fn a_checker_refusal_is_pinned_where_a_program_can_reach_it() {
 }
 
 #[test]
+fn a_runtime_refusal_says_which_node_and_which_line() {
+    // The checker's refusals carry a line; a run's used to be free to say
+    // nothing about where they happened — `division by zero` with no node and no
+    // line sent the reader looking for a `div` that was not written, and a call
+    // whose body never produced its exit named the call but not its place.
+    // Both are placed now, and this is the table that keeps them that way.
+    let cases: [(&str, &str); 6] = [
+        // arithmetic in a guard is read at the node the arrow leaves
+        (
+            "n = lit(value: 1)\nm = print()\nn -[out / 0 > 1]-> m\nn -[*]-> m\n",
+            "`n` (line 3): division by zero",
+        ),
+        // a body that never produces its declared exit: the call is where to
+        // look, not the body, because that is the line the reader wrote
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = id(v: x, when: false)\n}\n\
+             y = f(x: 1)\nprint(value: y)\n",
+            "`y` (line 4): the body produced no `out`",
+        ),
+        // a container given a value the checker could not see through: `get`
+        // answers `Any`, so what is in it is decided at the run
+        (
+            "def inc(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+             r = record(a: 5)\ngot = get(r: r, key: \"a\")\n\
+             ys = map(f: inc, xs: got)\nprint(value: ys)\n",
+            "`ys` (line 6): `map` needs a list in `xs`",
+        ),
+        (
+            "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+             xs = lit(value: [1, 2])\nys = filter(f: bump, xs: xs)\nprint(value: ys)\n",
+            "`ys` (line 5): `filter` wants a Bool from the body, got Int",
+        ),
+        // the operators that refuse a zero say which one and what it was given
+        (
+            "one = lit(value: 1)\nzero = lit(value: 0)\nq = div(a: one, b: zero)\nprint(value: q)\n",
+            "`q` (line 3): `div` by zero: 1 / 0",
+        ),
+        (
+            "one = lit(value: 1)\nzero = lit(value: 0)\nq = mod(a: one, b: zero)\nprint(value: q)\n",
+            "`q` (line 3): `mod` by zero: 1 % 0",
+        ),
+    ];
+    for (src, want) in cases {
+        let g = parser::parse(src).expect(src);
+        validate::validate(&g).expect(src);
+        let e = match exec::run(&g, false) {
+            Ok(_) => panic!("must refuse: {src}"),
+            Err(e) => e,
+        };
+        assert!(e.contains(want), "{src}\n{e}");
+        assert!(e.contains("(line "), "a run failure says where: {src}\n{e}");
+    }
+}
+
+#[test]
 fn a_name_declared_twice_is_refused_not_overwritten() {
     // Every one of these used to keep the second declaration and say nothing,
     // so the file said two things and the machine quietly picked one.
