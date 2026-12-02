@@ -131,7 +131,7 @@ leaf    the expression language, used at edge predicates                  this p
 
 Constraints that follow from the graph being the source of truth:
 
-- A subgraph's inside never connects to its outside except through its typed ports — otherwise collapsing it would hide edges and the drawing would lie (`84`).
+- A subgraph's inside never connects to its outside except through its typed ports — otherwise collapsing it would hide edges and the drawing would lie (`84`). The line is enforced where the name is read: a body that reads a step from outside itself is refused as that, `a` is a step outside `f`'s body, one body cannot read another's names, and the entry is not visible inside a body either — none of them with the ordering sentence, which would only tell a reader to move a line that can never help.
 - A call is a node, and it runs its body in a frame of its own: no inlining at validate time, and no drawn-out expansion — the child is a frame, and frames are capped (1000), so a program that recurses without an arm that stops is refused by a cap rather than run to the end of memory (`83`, `57`).
 - A `request` step may wait for days, so any lower artifact needs a resumable frame or the run document as its continuation (`85`).
 - The model is schematic's, extended in schematic — never a second parallel model — so a later engine replacement swaps `validate`/`ready`/`advance`, not the format (`87`).

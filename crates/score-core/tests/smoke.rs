@@ -2346,6 +2346,54 @@ fn a_node_s_move_down_the_file_is_not_a_change() {
 }
 
 #[test]
+fn a_name_from_another_scope_says_which_scope() {
+    // A body is a scope: its inside reads its parameters and the steps it writes,
+    // and nothing else — that is the constraint a subgraph rests on. It was
+    // enforced, but all three refusals came back as "move the line down", advice
+    // that cannot work for a name that is outside the body at all, and the entry
+    // made it as far as validation, which could only say the node was unknown.
+    let cases: [(&str, &str); 5] = [
+        (
+            "a = lit(value: 1)\ndef f(x: Int) -> (out: Int) {\n  out = add(a: a, b: x)\n}\n\
+             r = f(x: 2)\nprint(value: r)\n",
+            "`a` is a step outside `f`'s body (line 1): a body reads its parameters, not the program around it",
+        ),
+        (
+            "input n: Int\ndef f(x: Int) -> (out: Int) {\n  out = add(a: n, b: x)\n}\n\
+             r = f(x: 2)\nprint(value: r)\n",
+            "`n` is this program's input (line 1): a body reads its parameters, not the entry",
+        ),
+        // one body's names are not another's
+        (
+            "def a(y: Int) -> (out: Int) {\n  inner = lit(value: 1)\n  out = add(a: inner, b: y)\n}\n\
+             def b(x: Int) -> (out: Int) {\n  out = add(a: inner, b: x)\n}\n\
+             r = b(x: 2)\nprint(value: r)\n",
+            "`inner` is a step in `a`'s body (line 2), and a body's names are its own",
+        ),
+        // nor the program's
+        (
+            "def a(y: Int) -> (out: Int) {\n  inner = lit(value: 1)\n  out = add(a: inner, b: y)\n}\n\
+             r = a(y: 2)\nprint(value: inner)\n",
+            "`inner` is a step in `a`'s body (line 2), and a body's names are its own",
+        ),
+        // while a name of the same body written below keeps the ordering sentence
+        (
+            "def f(x: Int) -> (out: Int) {\n  out = add(a: y, b: x)\n  y = lit(value: 1)\n}\n\
+             r = f(x: 2)\nprint(value: r)\n",
+            "`y` is a step on line 3, and a step's value is read after it fires",
+        ),
+    ];
+    for (src, want) in cases {
+        let e = match parser::parse(src) {
+            Ok(_) => panic!("must be refused: {src}"),
+            Err(e) => e,
+        };
+        assert!(e.contains(want), "{src}\n{e}");
+        assert!(e.contains("line "), "the refusal says where: {src}\n{e}");
+    }
+}
+
+#[test]
 fn an_attribute_renders_but_stays_out_of_the_graph() {
     // README: "An attribute never becomes a value and never changes what a run
     // does, so it stays out of the graph fingerprint." That sentence carries

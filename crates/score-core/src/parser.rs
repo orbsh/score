@@ -62,6 +62,7 @@ pub fn parse(src: &str) -> Result<Graph, String> {
         &mut consts,
         None,
         &BTreeMap::new(),
+        None,
     )?;
     g.consts = consts;
     debug_assert_eq!(g.ctors, decls.ctors);
@@ -157,7 +158,15 @@ struct Decls {
     /// is read too early can say where its line is instead of being reported as
     /// a name that does not exist.
     const_lines: BTreeMap<String, usize>,
-    steps: BTreeMap<String, usize>,
+    /// Where each step is written and which scope it is written in: `None` for the
+    /// program, `Some(def)` for a def's body. Both halves matter — a name read too
+    /// early has to be moved up, while a name from another scope can never be read
+    /// here at all, and the two used to come back with the same sentence.
+    steps: BTreeMap<String, (usize, Option<String>)>,
+    /// The program's entry: its name and the line it is declared on. A body does
+    /// not see it — a body reads its parameters — and that used to be found by
+    /// validation, which could only say the node was unknown.
+    entry: Option<(String, usize)>,
     /// A `map` body or a `match` arm whose def is written below the line that
     /// names it. The body is cloned as the line is read, and a clone needs the
     /// body, so the job waits until the file has been read and every body is
@@ -247,12 +256,18 @@ fn merge_attrs(into: &mut Attrs, from: Attrs) -> Result<(), String> {
 /// that declares it — and neither are `const`s, which are values.
 fn read_declarations(lines: &[Vec<Tok>], where_: &[usize], decls: &mut Decls) {
     let mut depth = 0usize;
+    // Which def's body these lines belong to, and the header whose `{` has not
+    // been read yet. A step's name is only readable in its own scope, so the
+    // scope travels with the line it is written on.
+    let mut body_of: Option<String> = None;
+    let mut opening: Option<String> = None;
     for (i, line) in lines.iter().enumerate() {
         if depth == 0 {
             match line.first() {
                 Some(Tok::Def) => {
                     if let Some(Tok::Ident(name)) = line.get(1) {
                         decls.ahead.entry(name.clone()).or_insert(where_[i]);
+                        opening = Some(name.clone());
                     }
                     // A header that does not read is left to the line that
                     // declares it: that pass knows which line to blame and what
@@ -288,14 +303,32 @@ fn read_declarations(lines: &[Vec<Tok>], where_: &[usize], decls: &mut Decls) {
                 decls.const_lines.entry(n.clone()).or_insert(where_[i]);
             }
             (Some(Tok::Ident(n)), Some(Tok::Eq)) => {
-                decls.steps.entry(n.clone()).or_insert(where_[i]);
+                decls
+                    .steps
+                    .entry(n.clone())
+                    .or_insert((where_[i], body_of.clone()));
+            }
+            // The entry is the one node a body cannot see even though it is
+            // declared above it.
+            (Some(Tok::Input), Some(Tok::Ident(n))) if depth == 0 => {
+                decls.entry.get_or_insert((n.clone(), where_[i]));
             }
             _ => {}
         }
         for t in line {
             match t {
-                Tok::LBrace => depth += 1,
-                Tok::RBrace => depth = depth.saturating_sub(1),
+                Tok::LBrace => {
+                    depth += 1;
+                    if depth == 1 && opening.is_some() {
+                        body_of = opening.take();
+                    }
+                }
+                Tok::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        body_of = None;
+                    }
+                }
                 _ => {}
             }
         }
@@ -321,6 +354,7 @@ fn parse_lines(
     consts: &mut BTreeMap<String, Value>,
     params: Option<&[(String, Ty)]>,
     outer: &BTreeMap<String, Body>,
+    scope: Option<&str>,
 ) -> Result<Graph, String> {
     // Bodies declared before this scope are visible while it is read: a body
     // is parsed before its own graph inherits `defs`, so without them a `match`
@@ -500,6 +534,7 @@ fn parse_lines(
                         consts,
                         Some(&def_params),
                         &g.defs,
+                        Some(name.as_str()),
                     )?;
                     // Every deferred clone made while that body was read lives
                     // in that body's graph, so it is the owner of them all.
@@ -556,7 +591,18 @@ fn parse_lines(
                     return Err("unexpected brace at the top level".to_string());
                 }
                 Tok::Arrow | Tok::Branch | Tok::CondOpen => {
-                    apply_arrow(&mut g, line, &head, &mut current, consts, defs, &mut auto)?;
+                    apply_arrow(
+                        &mut g,
+                        line,
+                        &head,
+                        &mut current,
+                        &mut Walk {
+                            consts,
+                            defs,
+                            auto: &mut auto,
+                            scope,
+                        },
+                    )?;
                 }
                 Tok::Ident(word) if word == "enum" => {
                     let name = match line.get(1) {
@@ -632,9 +678,12 @@ fn parse_lines(
                         let (step, used) = parse_step(
                             &mut g,
                             &line[2..],
-                            consts,
-                            defs,
-                            &mut auto,
+                            &mut Walk {
+                                consts,
+                                defs,
+                                auto: &mut auto,
+                                scope,
+                            },
                             Some(name.clone()),
                             None,
                         )?;
@@ -656,8 +705,18 @@ fn parse_lines(
                         current = head.clone();
                     }
                     Some(Tok::LParen) | Some(Tok::Lt) => {
-                        let (step, used) =
-                            parse_step(&mut g, line, consts, defs, &mut auto, None, None)?;
+                        let (step, used) = parse_step(
+                            &mut g,
+                            line,
+                            &mut Walk {
+                                consts,
+                                defs,
+                                auto: &mut auto,
+                                scope,
+                            },
+                            None,
+                            None,
+                        )?;
                         if used != line.len() {
                             return Err(format!(
                                 "trailing tokens after the call to `{}`",
@@ -679,9 +738,12 @@ fn parse_lines(
                             &line[1..],
                             &head,
                             &mut current,
-                            consts,
-                            defs,
-                            &mut auto,
+                            &mut Walk {
+                                consts,
+                                defs,
+                                auto: &mut auto,
+                                scope,
+                            },
                         )?;
                     }
                     None => {
@@ -745,14 +807,25 @@ fn parse_lines(
     Ok(g)
 }
 
+/// What a step of the walk reads besides its own line: the `const` values, the
+/// declarations read so far, the counter unnamed steps take their number from,
+/// and the body this line is written in (`None` is the program). They travel
+/// together because every step of the walk needs all four, and because the scope
+/// is what decides whether a name that is not here is a typo, a line to move, or
+/// another scope's business.
+struct Walk<'a> {
+    consts: &'a BTreeMap<String, Value>,
+    defs: &'a mut Decls,
+    auto: &'a mut usize,
+    scope: Option<&'a str>,
+}
+
 fn apply_arrow(
     g: &mut Graph,
     toks: &[Tok],
     head: &Option<(String, String)>,
     current: &mut Option<(String, String)>,
-    consts: &BTreeMap<String, Value>,
-    defs: &mut Decls,
-    auto: &mut usize,
+    walk: &mut Walk,
 ) -> Result<(), String> {
     match toks.first() {
         Some(Tok::Arrow) => {
@@ -761,9 +834,7 @@ fn apply_arrow(
                 g,
                 &toks[1..],
                 start,
-                consts,
-                defs,
-                auto,
+                walk,
                 FirstEdge {
                     guard: Guard::Always,
                 },
@@ -775,9 +846,7 @@ fn apply_arrow(
                 g,
                 &toks[1..],
                 start,
-                consts,
-                defs,
-                auto,
+                walk,
                 FirstEdge {
                     guard: Guard::Always,
                 },
@@ -789,14 +858,12 @@ fn apply_arrow(
                 .position(|t| *t == Tok::CondClose)
                 .ok_or("a bracket is not closed with `]->`")?;
             let start = head.clone().ok_or("this edge has no head")?;
-            let guard = parse_bracket(&toks[1..close], consts)?;
+            let guard = parse_bracket(&toks[1..close], walk.consts)?;
             *current = Some(run_steps(
                 g,
                 &toks[close + 1..],
                 start,
-                consts,
-                defs,
-                auto,
+                walk,
                 FirstEdge { guard },
             )?);
         }
@@ -837,9 +904,7 @@ fn run_steps(
     g: &mut Graph,
     toks: &[Tok],
     start: (String, String),
-    consts: &BTreeMap<String, Value>,
-    defs: &mut Decls,
-    auto: &mut usize,
+    walk: &mut Walk,
     first: FirstEdge,
 ) -> Result<(String, String), String> {
     if toks.is_empty() {
@@ -849,7 +914,7 @@ fn run_steps(
     let mut rest = toks;
     let mut first_step = true;
     loop {
-        let (step, used) = parse_step(g, rest, consts, defs, auto, None, Some(&src))?;
+        let (step, used) = parse_step(g, rest, walk, None, Some(&src))?;
         if !step.inlined {
             let in_port = step.in_port.clone().ok_or_else(|| {
                 format!(
@@ -994,9 +1059,7 @@ fn taken(name: &str, held: &Held, kind: &str) -> String {
 fn parse_step(
     g: &mut Graph,
     toks: &[Tok],
-    consts: &BTreeMap<String, Value>,
-    defs: &mut Decls,
-    auto: &mut usize,
+    walk: &mut Walk,
     hint: Option<String>,
     entry: Option<&(String, String)>,
 ) -> Result<(Step, usize), String> {
@@ -1021,8 +1084,8 @@ fn parse_step(
         // unnamed steps used to leave a gap (`print_1`, then `print_3`).
         None if joined => op.clone(),
         None => {
-            *auto += 1;
-            format!("{op}_{}", *auto)
+            *walk.auto += 1;
+            format!("{op}_{}", *walk.auto)
         }
     };
 
@@ -1088,7 +1151,7 @@ fn parse_step(
                 return Err(format!("expected `:` after `{port}`"));
             }
             i += 2;
-            let (arg, next) = arg_value(g, toks, i, consts, defs)?;
+            let (arg, next) = arg_value(g, toks, i, walk)?;
             i = next;
             if args.contains_key(&port) {
                 return Err(format!("`{port}` is given twice"));
@@ -1140,7 +1203,7 @@ fn parse_step(
         }
     }
 
-    if let Some(def) = defs.defs.get(&op) {
+    if let Some(def) = walk.defs.defs.get(&op) {
         let params = def.params.clone();
         let outs = def.outs.clone();
         // The entry port comes from the port spec, or from the single parameter.
@@ -1243,13 +1306,14 @@ fn parse_step(
         let in_port = match ops::signature(&node_op) {
             Some(sig) => spec_in.or_else(|| ops::default_in(sig).map(str::to_string)),
             // A call node built earlier in the text has its body in `g.defs`
-            // only after the def is parsed; `defs` always has the declaration.
+            // only after the def is parsed; the declarations read so far always
+            // have the signature.
             None => match g.defs.get(&node_op) {
                 Some(body) => spec_in.or_else(|| match body.params.as_slice() {
                     [(p, _)] => Some(p.clone()),
                     _ => None,
                 }),
-                None => match defs.defs.get(&node_op) {
+                None => match walk.defs.defs.get(&node_op) {
                     Some(decl) => spec_in.or_else(|| match decl.params.as_slice() {
                         [(p, _)] => Some(p.clone()),
                         _ => None,
@@ -1257,7 +1321,7 @@ fn parse_step(
                     None => {
                         return Err(format!(
                             "`{node_op}` is not an operator{}",
-                            later(defs, &node_op)
+                            later(walk.defs, &node_op)
                         ));
                     }
                 },
@@ -1274,7 +1338,7 @@ fn parse_step(
         ));
     }
 
-    if let Some(ctor) = defs.ctors.get(&op) {
+    if let Some(ctor) = walk.defs.ctors.get(&op) {
         check_fields(g, &op, &ctor.fields, &args)?;
         g.nodes.push(Node {
             name: name.clone(),
@@ -1294,7 +1358,7 @@ fn parse_step(
         ));
     }
 
-    if let Some(fields) = defs.structs.get(&op) {
+    if let Some(fields) = walk.defs.structs.get(&op) {
         check_fields(g, &op, fields, &args)?;
         g.nodes.push(Node {
             name: name.clone(),
@@ -1330,10 +1394,10 @@ fn parse_step(
                 Arg::Ref(r) => r.clone(),
                 _ => return Err(format!("`match.{k}` wants a def name")),
             };
-            let def = defs.defs.get(&target).ok_or_else(|| {
+            let def = walk.defs.defs.get(&target).ok_or_else(|| {
                 format!(
                     "`match.{k}`: `{target}` is not a def{}",
-                    later(defs, &target)
+                    later(walk.defs, &target)
                 )
             })?;
             // The arms have to agree: a sum whose arms produce different types
@@ -1356,7 +1420,7 @@ fn parse_step(
             // The signature is enough to check that the arms agree; the copy
             // waits until the file has been read, so that a body which is still
             // being filled in is never copied half-made.
-            defs.pending_subs.push(PendingSub {
+            walk.defs.pending_subs.push(PendingSub {
                 owner: None,
                 node: name.clone(),
                 port: k.clone(),
@@ -1406,10 +1470,10 @@ fn parse_step(
                 // The arity and the extra parameters are in the header, which is
                 // read for the whole file before any line is walked — so a body
                 // written below the line that names it is still checkable here.
-                let decl = defs.defs.get(target).ok_or_else(|| {
+                let decl = walk.defs.defs.get(target).ok_or_else(|| {
                     format!(
                         "`{op}` needs a def as `f`; `{target}` is not one{}",
-                        later(defs, target)
+                        later(walk.defs, target)
                     )
                 })?;
                 if decl.params.len() < want {
@@ -1431,7 +1495,7 @@ fn parse_step(
                 // The body is copied once the whole file has been read: a
                 // body that is still being filled in — one that names a def
                 // written below it — would be copied half-made.
-                defs.pending_subs.push(PendingSub {
+                walk.defs.pending_subs.push(PendingSub {
                     owner: None,
                     node: name.clone(),
                     port: "f".to_string(),
@@ -1454,7 +1518,7 @@ fn parse_step(
         // output — the table can only say `List<Any>`. `filter` and the rest
         // keep the input's type, which the checker reads from the input.
         if op == "map"
-            && let Some(def) = defs.defs.get(&def_name)
+            && let Some(def) = walk.defs.defs.get(&def_name)
             && let Some((_, ty)) = def.outs.first()
         {
             g.node_tys
@@ -1463,7 +1527,7 @@ fn parse_step(
         // `fold` hands its accumulator through the body, so what comes out is
         // what the body declared it returns.
         if op == "fold"
-            && let Some(def) = defs.defs.get(&def_name)
+            && let Some(def) = walk.defs.defs.get(&def_name)
             && let Some((_, ty)) = def.outs.first()
         {
             g.node_tys.insert(name.clone(), ty.clone());
@@ -1471,7 +1535,7 @@ fn parse_step(
     }
 
     let sig = ops::signature(&op)
-        .ok_or_else(|| format!("unknown operator or def `{op}`{}", later(defs, &op)))?;
+        .ok_or_else(|| format!("unknown operator or def `{op}`{}", later(walk.defs, &op)))?;
     // A container's extra parameters are ordinary named arguments at the call
     // site; anything else is a typo.
     if container_arity.is_some() {
@@ -1515,7 +1579,7 @@ fn parse_step(
             format!("`{name}` is bound twice")
         });
     }
-    if let Some(h) = held(g, defs, consts, &name) {
+    if let Some(h) = held(g, walk.defs, walk.consts, &name) {
         return Err(taken(&name, &h, "a step"));
     }
     g.nodes.push(Node {
@@ -1995,23 +2059,17 @@ fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
 /// An argument's value: a name, a literal, or a list written out (`[1, 2]`).
 /// There are no expressions in this position, so a list's elements are literals
 /// too — nesting is the only structure a literal can have.
-fn arg_value(
-    g: &Graph,
-    toks: &[Tok],
-    i: usize,
-    consts: &BTreeMap<String, Value>,
-    decls: &Decls,
-) -> Result<(Arg, usize), String> {
+fn arg_value(g: &Graph, toks: &[Tok], i: usize, walk: &Walk) -> Result<(Arg, usize), String> {
     let tok = toks
         .get(i)
         .ok_or_else(|| "missing value for an argument".to_string())?;
     match tok {
         Tok::LBracket => {
-            let (v, next) = list_literal(toks, i, consts)?;
+            let (v, next) = list_literal(toks, i, walk.consts)?;
             Ok((Arg::Lit(v), next))
         }
         Tok::LBrace => {
-            let (v, next) = record_literal(toks, i, consts)?;
+            let (v, next) = record_literal(toks, i, walk.consts)?;
             Ok((Arg::Lit(v), next))
         }
         // A negative literal is a minus and a number in this position: there
@@ -2027,21 +2085,54 @@ fn arg_value(
         Tok::Str(s) => Ok((Arg::Lit(Value::Text(s.clone())), i + 1)),
         Tok::Ident(n) if n == "true" => Ok((Arg::Lit(Value::Bool(true)), i + 1)),
         Tok::Ident(n) if n == "false" => Ok((Arg::Lit(Value::Bool(false)), i + 1)),
-        Tok::Ident(n) => match consts.get(n) {
+        Tok::Ident(n) => match walk.consts.get(n) {
             Some(v) => Ok((Arg::Lit(v.clone()), i + 1)),
             None => {
-                // A name that is not a node here is either a typo or a value
-                // written below — the one ordering rule left. Saying which is
-                // the difference between "does not exist" and "move it up".
+                // A name that is not a node here is either a typo, a value
+                // written below, or a name from another scope — and a body is a
+                // scope: its inside reads its parameters and the steps it writes,
+                // not the program around it. The three used to get the same
+                // sentence, which told a reader inside a body to move a line down
+                // when moving it could never help.
                 if g.node(n).is_none() {
-                    if let Some(line) = decls.const_lines.get(n) {
+                    if let Some(line) = walk.defs.const_lines.get(n) {
                         return Err(format!(
                             "`{n}` is a const on line {line}, and a const has to be written above the line that reads it"
                         ));
                     }
-                    if let Some(line) = decls.steps.get(n) {
+                    if let Some((line, owner)) = walk.defs.steps.get(n) {
+                        match (owner.as_deref(), walk.scope) {
+                            // the program, or the same body: written too early
+                            (None, None) => {
+                                return Err(format!(
+                                    "`{n}` is a step on line {line}, and a step's value is read after it fires: the line that reads it goes below it"
+                                ));
+                            }
+                            (Some(a), Some(b)) if a == b => {
+                                return Err(format!(
+                                    "`{n}` is a step on line {line}, and a step's value is read after it fires: the line that reads it goes below it"
+                                ));
+                            }
+                            // outside the body that is reading it
+                            (None, Some(inner)) => {
+                                return Err(format!(
+                                    "`{n}` is a step outside `{inner}`'s body (line {line}): a body reads its parameters, not the program around it"
+                                ));
+                            }
+                            // a body's own names are its own
+                            (Some(owner), _) => {
+                                return Err(format!(
+                                    "`{n}` is a step in `{owner}`'s body (line {line}), and a body's names are its own: nothing outside `{owner}` reads one"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((entry, line)) = &walk.defs.entry
+                        && entry == n
+                        && walk.scope.is_some()
+                    {
                         return Err(format!(
-                            "`{n}` is a step on line {line}, and a step's value is read after it fires: the line that reads it goes below it"
+                            "`{n}` is this program's input (line {line}): a body reads its parameters, not the entry"
                         ));
                     }
                 }
