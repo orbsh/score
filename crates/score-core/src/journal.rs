@@ -47,17 +47,25 @@ pub fn value_text(src: &str) -> Result<Value, String> {
         i: 0,
         depth: 0,
     };
-    // The hint is for the one mistake it explains — a bare word where a value
-    // goes — and noise anywhere else.
+    // The one mistake worth a sentence is a bare word where a value goes: the
+    // reader has written `--in name=ada` and the answer is how a text is
+    // written. The rest of the parser's own words stay inside.
     let j = p.value().map_err(|e| match e.as_str() {
-        "bad number" | "bad literal" | "unexpected end of line" => {
-            format!("{e} (a text value is written with quotes: `\"hello\"`)")
-        }
+        "bad number" | "bad literal" | "unexpected end of line" => format!(
+            "`{src}` is not a value: a text is written with quotes (`\"{src}\"`), a number as `5`, a list as `[1, 2]`, a record as `{{\"a\": 1}}`"
+        ),
         _ => e,
     })?;
     p.ws();
     if p.i != src.len() {
-        return Err(format!("trailing text after the value: {}", &src[p.i..]));
+        let rest = &src[p.i..];
+        // `3.5` is the other thing written by hand that has no reading here.
+        if rest.starts_with('.') && matches!(j, Json::Int(_)) {
+            return Err(format!(
+                "`{src}` has no reading: this language has Int and no float"
+            ));
+        }
+        return Err(format!("trailing text after the value: {rest}"));
     }
     to_value(&j).ok_or_else(|| "this value cannot cross into a program".to_string())
 }
@@ -366,7 +374,12 @@ impl Parser<'_> {
                             let mut buf = [0u8; 4];
                             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                         }
-                        _ => return Err("bad escape".to_string()),
+                        other => {
+                            return Err(format!(
+                                "`\\{}` is not an escape; a string here has \\n \\t \\r \\\\ \\\" and \\u",
+                                other as char
+                            ));
+                        }
                     }
                 }
                 other => out.push(other),

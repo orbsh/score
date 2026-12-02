@@ -870,6 +870,37 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_value_written_by_hand_says_how_to_write_it() {
+    // The reader wrote `--in name=ada`. The answer is how a text is written, not
+    // the parser's own word for what went wrong.
+    let e = score_core::journal::value_text("ada").expect_err("a bare word is not a value");
+    assert_eq!(
+        e,
+        "`ada` is not a value: a text is written with quotes (`\"ada\"`), a number as `5`, a list as `[1, 2]`, a record as `{\"a\": 1}`"
+    );
+
+    // There are no floats here, and `3.5` is what a hand writes expecting one.
+    let e = score_core::journal::value_text("3.5").expect_err("no float");
+    assert_eq!(
+        e,
+        "`3.5` has no reading: this language has Int and no float"
+    );
+
+    // An escape the reader does bring is named, rather than reported as a value
+    // that was not one.
+    let e = score_core::journal::value_text("\"a\\qb\"").expect_err("bad escape");
+    assert_eq!(
+        e,
+        "`\\q` is not an escape; a string here has \\n \\t \\r \\\\ \\\" and \\u"
+    );
+
+    assert_eq!(
+        score_core::journal::value_text("\"ok\"").expect("a text"),
+        Value::Text("ok".to_string())
+    );
+}
+
+#[test]
 fn a_file_may_start_with_a_byte_order_mark_and_a_name_is_ascii() {
     // A byte order mark is the file's encoding, not its text: an editor on
     // another platform writes one, and it used to come back as `bad identifier`
