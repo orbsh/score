@@ -24,6 +24,10 @@ struct Def {
 }
 
 pub fn parse(src: &str) -> Result<Graph, String> {
+    // A byte order mark is the file's encoding, not its text: an editor on
+    // another platform writes one, and reading it as a name is not a mistake
+    // the program made.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let toks = lex(src)?;
     let mut lines: Vec<Vec<Tok>> = Vec::new();
     // The line each group came from, in the file's own numbering. A program is

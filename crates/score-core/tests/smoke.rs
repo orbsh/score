@@ -870,6 +870,29 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_file_may_start_with_a_byte_order_mark_and_a_name_is_ascii() {
+    // A byte order mark is the file's encoding, not its text: an editor on
+    // another platform writes one, and it used to come back as `bad identifier`
+    // with no line at all.
+    let g = build("\u{feff}x = lit(value: 1)\nprint(value: x)\n");
+    let run = exec::run(&g, false).expect("a mark at the start is not a character of the program");
+    assert_eq!(
+        run.values.get(&("x".to_string(), "out".to_string())),
+        Some(&Value::Int(1))
+    );
+
+    // Text is UTF-8 everywhere it is text, and a name is not text: it is ASCII
+    // letters, digits and `_`. Saying so beats `bad identifier`.
+    let g = build("x = lit(value: \"\u{4f60}\u{597d}\u{ff0c} world\")\nprint(value: x)\n");
+    exec::run(&g, false).expect("a string holds any utf-8");
+    let e = parser::parse("\u{6570}\u{91cf} = lit(value: 1)\n").expect_err("a name is ASCII");
+    assert_eq!(
+        e,
+        "line 1: `\u{6570}` cannot be part of a name: names are ASCII letters, digits and `_`"
+    );
+}
+
+#[test]
 fn a_condition_reads_ports_of_its_own_node_a_literal_or_a_const() {
     // A `const` is a value the reader already knows, so it belongs in a guard.
     let g = build(

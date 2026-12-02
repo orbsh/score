@@ -83,6 +83,7 @@
 - 类型也前向了：`read_declarations` 预读 `struct` / `enum`（`read_struct` / `read_enum` 与主 pass 共用一份读取，主 pass 只做注册与重名检查），所以 `a = A(v: n)` 可以写在 `enum S {…}` 之前，`p = P(n: n)` 可以写在 `struct P` 之前。
 - 唯一剩下的顺序约束是值：`const` 与「步」都要写在读到它们的那一行之前。违反时不再是 `unknown node`——预读记下两者的行号（`const_lines` / `steps`），报文说「`n` is a step on line 2, and a step's value is read after it fires: the line that reads it goes below it」/「`K` is a const on line 6, and a const has to be written above the line that reads it」。
 - 一个 def 的表头若写错，预读跳过后调用点会报「`{name}` is on line N, but that line does not read as a def header」。
+- 词法按字符读，不按字节读：名字是 ASCII（字母、数字、`_`），非 ASCII 出现在名字位置报「`数` cannot be part of a name: names are ASCII letters, digits and `_`」并带行号——旧写法把多字节的首字节当 Latin-1 字母，于是 `bad identifier` 连行号都没有；字符串里照旧收整段 UTF-8，文件开头的 BOM 在 `parse` 入口跳过（编码不是程序）。
 - okm 查询层只是想法，先不做；okm 源汇与压实也未做。
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。

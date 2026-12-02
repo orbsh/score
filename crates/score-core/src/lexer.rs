@@ -48,7 +48,17 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
     let mut out = Vec::new();
 
     while i < b.len() {
-        let c = b[i] as char;
+        // A byte read as a `char` makes every multi-byte sequence look like a
+        // Latin-1 letter, which sent non-ASCII text down the identifier arm and
+        // out as `bad identifier` with no line. Decode the character.
+        let c = if b[i] < 0x80 {
+            b[i] as char
+        } else {
+            std::str::from_utf8(&b[i..])
+                .ok()
+                .and_then(|s| s.chars().next())
+                .ok_or_else(|| format!("line {line}: bad utf-8"))?
+        };
         match c {
             '\n' => {
                 line += 1;
@@ -110,20 +120,19 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 while i < b.len() && (b[i] as char).is_ascii_digit() {
                     i += 1;
                 }
-                let text =
-                    std::str::from_utf8(&b[start..i]).map_err(|_| "bad number".to_string())?;
+                let text = &src[start..i];
                 let n: i64 = text
                     .parse()
                     .map_err(|_| format!("line {line}: bad number `{text}`"))?;
                 out.push((line, Tok::Int(n)));
             }
-            c if c.is_alphabetic() || c == '_' => {
+            c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = i;
-                while i < b.len() && ((b[i] as char).is_alphanumeric() || b[i] == b'_') {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                     i += 1;
                 }
-                let text =
-                    std::str::from_utf8(&b[start..i]).map_err(|_| "bad identifier".to_string())?;
+                // The run is ASCII by construction: both ends are one byte.
+                let text = &src[start..i];
                 let tok = match text {
                     "const" => Tok::Const,
                     "def" => Tok::Def,
@@ -266,6 +275,11 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
             '.' => {
                 return Err(format!(
                     "line {line}: a path is not written with dots: read a field with `get(r: ..., key: \"...\")`, and a condition names the ports of the node it leaves (`out > 1`)"
+                ));
+            }
+            other if !other.is_ascii() => {
+                return Err(format!(
+                    "line {line}: `{other}` cannot be part of a name: names are ASCII letters, digits and `_`"
                 ));
             }
             other => return Err(format!("line {line}: unexpected character `{other}`")),
