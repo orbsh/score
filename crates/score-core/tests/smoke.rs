@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use score_core::{Graph, Ty, Value, exec, parser, validate};
+use score_core::{Graph, Ty, Value, exec, journal, parser, validate};
 
 fn build(src: &str) -> Graph {
     let g = parser::parse(src).expect("parse");
@@ -1399,6 +1399,78 @@ fn every_operator_appears_in_an_example() {
         "no example calls: {}",
         unshown.join(", ")
     );
+}
+
+#[test]
+fn every_prefix_of_a_journal_resumes_to_the_same_end() {
+    // The claim a journal rests on: an interrupted run resumed from its journal
+    // is the same run, not a different one wearing the file. Cut one point short
+    // and it is easy to look right; cut at every firing, and anything kept
+    // outside the recorded firings shows up — a `collect` whose batch was taken
+    // but whose arrivals behind it were not is exactly such state, and `batch`
+    // ends with a leftover holding.
+    let cases: [(&str, &str); 5] = [
+        ("batch", include_str!("../../../examples/batch.score")),
+        ("ring", include_str!("../../../examples/ring.score")),
+        ("grow", include_str!("../../../examples/grow.score")),
+        ("sum", include_str!("../../../examples/sum.score")),
+        ("order", include_str!("../../../examples/order.score")),
+    ];
+    for (name, src) in cases {
+        let g = build(src);
+        let given: BTreeMap<String, Value> = BTreeMap::new();
+        let full = exec::run_with(&g, false, &given).expect("run");
+        assert!(full.entries.len() > 3, "{name}: too few firings to cut");
+        let text = journal::write_with(g.fingerprint(), &given, &full.entries);
+        let mut lines = text.lines();
+        let header = lines.next().expect("a journal has a header").to_string();
+        let body: Vec<&str> = lines.collect();
+        assert_eq!(body.len(), full.entries.len(), "{name}: a line per firing");
+
+        for k in 0..=body.len() {
+            let mut cut = header.clone();
+            cut.push('\n');
+            for line in &body[..k] {
+                cut.push_str(line);
+                cut.push('\n');
+            }
+            let j = journal::read(&cut).expect("a prefix of a journal is a journal");
+            assert_eq!(j.entries.len(), k, "{name}: {k} entries read back");
+            let seq_base = j.entries.last().map_or(0, |e| e.seq);
+            let seed: BTreeMap<(String, String), Value> = BTreeMap::new();
+            let r = exec::resume(&g, false, &j.entries, &seed, seq_base)
+                .unwrap_or_else(|e| panic!("{name}: resuming after {k} firings failed: {e}"));
+            // the run that ends the same way
+            assert_eq!(r.values, full.values, "{name}: values after {k} firings");
+            assert_eq!(r.waiting, full.waiting, "{name}: waiting after {k} firings");
+            assert_eq!(r.skipped, full.skipped, "{name}: skipped after {k} firings");
+            // and fires exactly what the full run fired from there on
+            let fired = |es: &[exec::Entry]| -> Vec<(String, String, String, Value)> {
+                es.iter()
+                    .map(|e| {
+                        (
+                            e.node.clone(),
+                            e.op.clone(),
+                            e.port.clone(),
+                            e.value.clone(),
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                fired(&r.entries),
+                fired(&full.entries[k..]),
+                "{name}: what is left to fire after {k} firings"
+            );
+            // the count the command line prints is the run's own, so a resumed
+            // run must not lose the firings it replayed
+            assert_eq!(
+                k + r.order.len(),
+                full.order.len(),
+                "{name}: firings counted after {k}"
+            );
+        }
+    }
 }
 
 #[test]
