@@ -4794,3 +4794,88 @@ fn condition_names_must_be_source_ports() {
     let e = validate::validate(&g).expect_err("must be invalid");
     assert!(e.contains("not a port of"), "{e}");
 }
+
+#[test]
+fn skipped_counts_the_program_s_own_nodes() {
+    // A step on the far side of an edge a guard refused did not fire, and is
+    // counted. An arm of a `match` that was not selected did not run either, and
+    // is not counted: an arm is a body, and a body's nodes are that body's own
+    // graph — the same rule that keeps `validate`'s count out of the bodies. Both
+    // halves are here because they are one rule, and the second is the half a
+    // reader gets wrong: two arms, one taken, and the report says `0 skipped`.
+    let gated = build(
+        "n = lit(value: 1)\ng = add(b: 0)\nn -[out > 5]-> g<a|>\ng -[*]-> print<value|>\n\
+         n -[*]-> print<value|>\n",
+    );
+    let run = exec::run_from(&gated, false, &BTreeMap::new(), 0).expect("the gated program runs");
+    let mut skipped = run.skipped.clone();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        vec!["g".to_string(), "print_1".to_string()],
+        "the guard refused `g`, and the print behind it never saw a value"
+    );
+    assert!(
+        run.order.contains(&"print_2".to_string()),
+        "{:?}",
+        run.order
+    );
+
+    let matched = build(
+        "enum S {\n  A { v: Int }\n  B { v: Int }\n}\n\
+         def one(v: Int) -> (out: Int) {\n  out = add(a: v, b: 1)\n}\n\
+         def two(v: Int) -> (out: Int) {\n  out = mul(a: v, b: 2)\n}\n\
+         c = A(v: 1)\nm = match(on: c, A: one, B: two)\nprint(value: m)\n",
+    );
+    let run = exec::run_from(&matched, false, &BTreeMap::new(), 0).expect("the match runs");
+    assert_eq!(
+        run.values.get(&("m".to_string(), "out".to_string())),
+        Some(&Value::Int(2)),
+        "the arm that was taken ran"
+    );
+    assert!(
+        run.skipped.is_empty(),
+        "an arm is a body, so nothing in the program's own graph was skipped: {:?}",
+        run.skipped
+    );
+}
+
+#[test]
+fn division_truncates_towards_zero_the_way_the_readme_says() {
+    // The three cases the README writes down, run as a program: `-7 / 3` is
+    // `-2`, `-7 % 3` is `-1` and `7 % -3` is `1` — the remainder wears the
+    // dividend's sign, which is what a policy that splits money depends on and
+    // what a language that rounds down instead would get wrong on negatives.
+    let g = build(
+        "a = lit(value: -7)\nb = lit(value: 3)\nd = div(a: a, b: b)\n\
+         m = mod(a: a, b: b)\nprint(value: d)\nprint(value: m)\n\
+         c = lit(value: -3)\ne = lit(value: 7)\nm2 = mod(a: e, b: c)\nprint(value: m2)\n",
+    );
+    let run = exec::run_from(&g, false, &BTreeMap::new(), 0).expect("it runs");
+    let of = |name: &str| {
+        run.values
+            .get(&(name.to_string(), "out".to_string()))
+            .cloned()
+    };
+    assert_eq!(of("d"), Some(Value::Int(-2)), "-7 / 3");
+    assert_eq!(of("m"), Some(Value::Int(-1)), "-7 % 3");
+    assert_eq!(of("m2"), Some(Value::Int(1)), "7 % -3");
+}
+
+#[test]
+fn an_index_outside_the_list_names_the_index_and_the_length() {
+    // `at` is the one list operator that takes a position, and a position is the
+    // thing a program computes, so it is the one that goes wrong at run time
+    // rather than at the reading. Both ends are outside: a list has no last
+    // element at `len`, and nothing behind the first one.
+    for (index, what) in [(2, "one past the end"), (-1, "behind the start")] {
+        let src =
+            format!("xs = lit(value: [1, 2])\nx = at(xs: xs, index: {index})\nprint(value: x)\n");
+        let g = build(&src);
+        let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err(what);
+        assert_eq!(
+            e,
+            format!("`x` (line 2): `at` index {index} is outside a list of 2")
+        );
+    }
+}
