@@ -4,6 +4,10 @@
 pub enum Tok {
     Ident(String),
     Int(i64),
+    /// A run of digits that is more than an `i64` holds. The sign in front of
+    /// it decides whether the text reads: `-9223372036854775808` is the
+    /// smallest integer and its magnitude has no positive twin.
+    IntOutOfRange(String),
     Str(String),
     Arrow,
     Branch,
@@ -121,10 +125,12 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                     i += 1;
                 }
                 let text = &src[start..i];
-                let n: i64 = text
-                    .parse()
-                    .map_err(|_| format!("line {line}: bad number `{text}`"))?;
-                out.push((line, Tok::Int(n)));
+                match text.parse::<i64>() {
+                    Ok(n) => out.push((line, Tok::Int(n))),
+                    // The digits alone do not fit, and a `-` in front of them
+                    // might still make a value: the parser joins the sign.
+                    Err(_) => out.push((line, Tok::IntOutOfRange(text.to_string()))),
+                }
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = i;

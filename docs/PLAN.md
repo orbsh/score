@@ -16,7 +16,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：132 测试（smoke 121 + cli 8 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：134 测试（smoke 123 + cli 8 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
@@ -63,7 +63,7 @@
 - 罐头折叠保留：`sum` / `count` / `join` / `sort` / `any` / `all` 在原理上都是 `fold` / `sort_by` 的特例，仍各自留名——这个面是「策略的可读面」，不是内核的最小面。
 - `not` / `and` / `or` 与表达式里的三种逻辑对齐，但**不短路**：两个入参都到才发火；`and` 左边 false 时节点干脆不发火，下游不跑（同「没被进入的臂很便宜」）。
 - 可选入参（`ops::optional`）是比第二个算子名更便宜的办法：`range` 的 `from` / `step` 不接就用默认（`0` / `1`），负步长往下数，步长 0 报错，越过 `i64` 报溢出。`next_action` 遇到「没有值 + 声明为可选」就跳过而不是等，validate 也不要求它有来源。
-- `Int` 是 i64，算术全带检查：`add` / `sub` / `mul` / `div` / `mod` / `sum` 溢出或除以零都停止运行并报出算的是什么（`add` overflows: … + …、`div` by zero: 1 / 0），不回绕——回绕会把悄悄错了的数交给策略，而不带检查的 `+` 在 debug 里 panic、release 里回绕，同一程序两种行为。`abs` 同样检查（`i64::MIN` 报错）。
+- `Int` 是 i64，算术全带检查：`add` / `sub` / `mul` / `div` / `mod` / `sum` 溢出或除以零都停止运行并报出算的是什么（`add` overflows: … + …、`div` by zero: 1 / 0），**负数与字面量两端**：负号在实参位置与数字一起读（`-3`），所以 `-9223372036854775808` 写得出来——原来词法器按无符号位解析 `9223372036854775808` 直接报 `bad number`，i64 的最小值在这个语言里无字可写，`abs` / `div` / `mod` 的溢出分支永远走不到；现在溢出数字成为 `Tok::IntOutOfRange(文本)`，由 parser 与符号拼起来读，超界的说清是从哪端掉出去（`is too big: the largest integer is …` / `is too small: …`），`abs` / `div` / `mod` 在最小值上是拒而不是崩（`checked_abs` / `checked_div` / `checked_rem` 原本就在）。顺带：`const N = -5` 现在也认（以前报 needs a literal）。不回绕——回绕会把悄悄错了的数交给策略，而不带检查的 `+` 在 debug 里 panic、release 里回绕，同一程序两种行为。`abs` 同样检查（`i64::MIN` 报错）。
 - 两个节点改了就绪规则：`zip`（两边都有没用过的值才发火，配成对）与 `collect`（攒够 `n` 个才发一次，发出按到达顺序的 list，多出来的留给下一批）。`collect` 没有额外缓冲字段——它数的是「本槽那个还没被用掉的值 + 该槽 backlog 里的队列」。
 
 ## 报错

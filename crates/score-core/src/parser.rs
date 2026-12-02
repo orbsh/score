@@ -378,7 +378,16 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::Eq)) {
                         return Err(format!("`const {name}` needs `=`"));
                     }
-                    let value = if matches!(line.get(3), Some(Tok::LBracket) | Some(Tok::LBrace)) {
+                    // A const may hold a negative number or a number whose
+                    // digits alone are one past `i64::MAX`; both need the sign
+                    // joined, which is what `literal_at` does.
+                    let value = if matches!(
+                        line.get(3),
+                        Some(Tok::LBracket)
+                            | Some(Tok::LBrace)
+                            | Some(Tok::Minus)
+                            | Some(Tok::IntOutOfRange(_))
+                    ) {
                         let (v, next) = literal_at(line, 3, consts)?;
                         if next != line.len() {
                             return Err(format!("`const {name}` takes one value"));
@@ -1875,13 +1884,14 @@ fn arg_value(
         }
         // A negative literal is a minus and a number in this position: there
         // are no expressions here, so a leading `-` can only be the sign of the
-        // value. `i64::MIN` still has no spelling — its magnitude does not fit
-        // in a positive literal.
-        Tok::Minus => match toks.get(i + 1) {
-            Some(Tok::Int(n)) => Ok((Arg::Lit(Value::Int(-n)), i + 2)),
-            other => Err(format!("bad argument value {other:?}")),
+        // value. The digits alone may be one past `i64::MAX`, which is where
+        // the smallest integer lives, so the sign is joined before the text is
+        // read rather than applied after.
+        Tok::Minus | Tok::Int(_) | Tok::IntOutOfRange(_) => match number_at(toks, i) {
+            Some(Ok((n, next))) => Ok((Arg::Lit(Value::Int(n)), next)),
+            Some(Err(e)) => Err(e),
+            None => Err(format!("bad argument value {:?}", toks.get(i + 1))),
         },
-        Tok::Int(n) => Ok((Arg::Lit(Value::Int(*n)), i + 1)),
         Tok::Str(s) => Ok((Arg::Lit(Value::Text(s.clone())), i + 1)),
         Tok::Ident(n) if n == "true" => Ok((Arg::Lit(Value::Bool(true)), i + 1)),
         Tok::Ident(n) if n == "false" => Ok((Arg::Lit(Value::Bool(false)), i + 1)),
@@ -1982,6 +1992,37 @@ fn record_literal(
 
 /// The value half of `arg_value`, for the places that want a value and not a
 /// name: a list's elements, and `const`.
+/// A number token with the sign in front of it, if there is one, at `i`.
+///
+/// The digits may be one past `i64::MAX`: `-9223372036854775808` is the smallest
+/// integer in a 64-bit world and its magnitude has no positive twin, so the sign
+/// is joined to the text and the whole is read, rather than negating a positive
+/// value that does not exist. A run of digits too long for even that says which
+/// end it fell off.
+fn number_at(toks: &[Tok], i: usize) -> Option<Result<(i64, usize), String>> {
+    let negative = matches!(toks.get(i), Some(Tok::Minus));
+    let j = if negative { i + 1 } else { i };
+    let digits = match toks.get(j) {
+        Some(Tok::Int(n)) => n.to_string(),
+        Some(Tok::IntOutOfRange(t)) => t.clone(),
+        _ => return None,
+    };
+    let text = if negative {
+        format!("-{digits}")
+    } else {
+        digits
+    };
+    Some(match text.parse::<i64>() {
+        Ok(n) => Ok((n, j + 1)),
+        Err(_) if negative => Err(format!(
+            "`{text}` is too small: the smallest integer is -9223372036854775808"
+        )),
+        Err(_) => Err(format!(
+            "`{text}` is too big: the largest integer is 9223372036854775807"
+        )),
+    })
+}
+
 fn literal_at(
     toks: &[Tok],
     i: usize,
@@ -1990,11 +2031,13 @@ fn literal_at(
     match toks.get(i) {
         Some(Tok::LBracket) => list_literal(toks, i, consts),
         Some(Tok::LBrace) => record_literal(toks, i, consts),
-        Some(Tok::Minus) => match toks.get(i + 1) {
-            Some(Tok::Int(n)) => Ok((Value::Int(-n), i + 2)),
-            other => Err(format!("bad value {other:?}")),
-        },
-        Some(Tok::Int(n)) => Ok((Value::Int(*n), i + 1)),
+        Some(Tok::Minus) | Some(Tok::Int(_)) | Some(Tok::IntOutOfRange(_)) => {
+            match number_at(toks, i) {
+                Some(Ok((n, next))) => Ok((Value::Int(n), next)),
+                Some(Err(e)) => Err(e),
+                None => Err(format!("bad value {:?}", toks.get(i + 1))),
+            }
+        }
         Some(Tok::Str(s)) => Ok((Value::Text(s.clone()), i + 1)),
         Some(Tok::Ident(n)) if n == "true" => Ok((Value::Bool(true), i + 1)),
         Some(Tok::Ident(n)) if n == "false" => Ok((Value::Bool(false), i + 1)),

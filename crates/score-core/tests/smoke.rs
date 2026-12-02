@@ -1004,6 +1004,72 @@ fn a_text_blob_is_split_into_rows_and_summed() {
 }
 
 #[test]
+fn the_smallest_integer_has_a_spelling() {
+    // `-9223372036854775808` is the one integer whose magnitude does not fit in
+    // a positive literal, so the sign has to be read with the digits; negating
+    // a positive value cannot reach it.
+    let g = build("x = lit(value: -9223372036854775808)\nprint(value: x)\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("x".to_string(), "out".to_string())),
+        Some(&Value::Int(i64::MIN))
+    );
+
+    // With that end of the range writable, the three operations that have no
+    // answer there have to refuse it: a wrap or a panic would be a wrong number
+    // handed on as a right one.
+    for (src, want) in [
+        (
+            "x = lit(value: -9223372036854775808)\ny = abs(x: x)\n",
+            "`y` (line 2): `abs` overflows: -9223372036854775808",
+        ),
+        (
+            "x = lit(value: -9223372036854775808)\nm = lit(value: -1)\ny = div(a: x, b: m)\n",
+            "`y` (line 3): `div` overflows: -9223372036854775808 / -1",
+        ),
+        (
+            "x = lit(value: -9223372036854775808)\nm = lit(value: -1)\ny = mod(a: x, b: m)\n",
+            "`y` (line 3): `mod` overflows: -9223372036854775808 % -1",
+        ),
+    ] {
+        let e = exec::run(&build(src), false).expect_err("must refuse");
+        assert_eq!(e, want);
+    }
+}
+
+#[test]
+fn a_number_past_either_end_says_which_end() {
+    for (src, want) in [
+        (
+            "x = lit(value: 9223372036854775808)\n",
+            "line 1: `9223372036854775808` is too big: the largest integer is 9223372036854775807",
+        ),
+        (
+            "x = lit(value: -9223372036854775809)\n",
+            "line 1: `-9223372036854775809` is too small: the smallest integer is -9223372036854775808",
+        ),
+    ] {
+        let e = parser::parse(src).expect_err("must refuse");
+        assert_eq!(e, want);
+    }
+
+    // The one that does fit reads wherever a value is written: in a list, in a
+    // record, and as a const.
+    let g = build(
+        "xs = lit(value: [-9223372036854775808, 1])\nr = record(a: -9223372036854775808)\nconst N = -9223372036854775808\nm = lit(value: N)\nprint(value: xs)\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("m".to_string(), "out".to_string())),
+        Some(&Value::Int(i64::MIN))
+    );
+    assert_eq!(
+        run.values.get(&("xs".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Int(i64::MIN), Value::Int(1)]))
+    );
+}
+
+#[test]
 fn a_value_written_by_hand_says_how_to_write_it() {
     // The reader wrote `--in name=ada`. The answer is how a text is written, not
     // the parser's own word for what went wrong.
