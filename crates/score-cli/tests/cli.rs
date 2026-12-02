@@ -150,6 +150,26 @@ fn an_input_name_the_program_does_not_declare_is_answered_with_the_ones_it_does(
 }
 
 #[test]
+fn the_source_is_the_canonical_form() {
+    // Every node bound once with the arguments it was given, then one line per
+    // edge carrying its guard: a chained program comes back flattened, and a fan
+    // out is two edge lines rather than the `-->` it was written with.
+    let (code, out, err) = run(&["source", &example("sum.score")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "a = lit(value: 2)\nb = lit(value: 3)\ntotal = add(a: a, b: b)\nprint_1 = print(value: total)\n"
+    );
+
+    let (code, out, err) = run(&["source", &example("fork.score")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "v = lit(value: 1)\nenrich = id()\naa = id()\np = print()\nq = print()\nv -> enrich<v|>\nv -> aa<v|>\nenrich -[*]-> p<value|>\naa -[*]-> q<value|>\n"
+    );
+}
+
+#[test]
 fn the_graph_listing_is_the_graph() {
     // A listing a person reads: the fingerprint, the nodes with their ports and
     // arguments (`@name` is another node's output, not a literal), the edges.
