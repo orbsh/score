@@ -277,6 +277,51 @@ fn a_run_is_the_same_run_twice() {
 }
 
 #[test]
+fn a_value_on_the_command_line_is_read_the_way_a_value_is_written() {
+    // `--in` takes a value in the language's own notation, and the tool explains
+    // that notation when it cannot read one. The shapes a person actually types —
+    // a negative number, a space at the end, something that is not a value at all,
+    // a value with rubbish after it — were not in a test.
+    let entry = example("entry.score");
+    for good in ["budget=5", "budget=-3", "budget=5 "] {
+        let (code, out, err) = run(&["run", &entry, "--in", good]);
+        assert_eq!(code, 0, "{good}: {err}");
+        assert!(out.ends_with("ok (5 steps, 0 skipped)\n"), "{good}: {out}");
+    }
+
+    // Not a value: the reader is told how a value is written.
+    let (code, _, err) = run(&["run", &entry, "--in", "budget="]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err.trim_end(),
+        "--in budget: `` is not a value: a text is written with quotes (`\"\"`), a number as `5`, \
+         a list as `[1, 2]`, a record as `{\"a\": 1}`"
+    );
+    let (code, _, err) = run(&["run", &entry, "--in", "budget=[1,"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.starts_with("--in budget: `[1,` is not a value:"),
+        "an open list is not a value: {err}"
+    );
+
+    // A value and then something else: the something else is named.
+    let (code, _, err) = run(&["run", &entry, "--in", "budget=5x"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err.trim_end(),
+        "--in budget: trailing text after the value: x"
+    );
+
+    // A value of the wrong type is the program's failure, not the command line's.
+    let (code, _, err) = run(&["run", &entry, "--in", "budget=null"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err.trim_end(),
+        "run failed: `budget` is Int here, and this run gives it Unit"
+    );
+}
+
+#[test]
 fn the_journal_is_the_lines_the_readme_describes() {
     // A journal is a file that outlives the run: it is read back by `--resume`,
     // carried to another machine, and read by whoever is looking. The README says
