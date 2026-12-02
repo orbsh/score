@@ -1055,6 +1055,58 @@ fn the_smallest_integer_has_a_spelling() {
 }
 
 #[test]
+fn a_journal_from_another_version_is_not_replayed() {
+    // A format this tool does not read is refused rather than read field by
+    // field as if nothing had moved.
+    let g = build(include_str!("../../../examples/sum.score"));
+    let run = exec::run(&g, false).expect("run");
+    let text = score_core::journal::write(g.fingerprint(), &run.entries);
+    let header_end = text.find('\n').expect("a header line");
+    let refused = |t: &str| score_core::journal::read(t).err().expect("must refuse");
+
+    let future = text.replacen("\"version\":3", "\"version\":4", 1);
+    assert_eq!(
+        refused(&future),
+        "line 1: this journal is version 4, and this tool reads versions 2 and 3"
+    );
+
+    // The version before this one had no `in` in its header and is still read;
+    // one older than that never existed, and one newer is a format this tool
+    // does not know.
+    let older = text.replacen("\"version\":3", "\"version\":1", 1);
+    assert_eq!(
+        refused(&older),
+        "line 1: this journal is version 1, and this tool reads versions 2 and 3"
+    );
+
+    // A first line that is not a header is not a journal line either.
+    let bare = text.replacen("\"version\":3,", "", 1);
+    assert_eq!(
+        refused(&bare),
+        "line 1: the first line of a journal is its header, and this one does not say `version`"
+    );
+
+    // Two headers leave the rest of the file ambiguous about which program it
+    // belongs to.
+    let twice = format!("{}{}", &text[..header_end + 1], text);
+    assert_eq!(
+        refused(&twice),
+        "line 2: a journal has one header, and this is a second one"
+    );
+
+    // Entries with no header would be replayed without the fingerprint check.
+    assert_eq!(
+        refused(&text[header_end + 1..]),
+        "this journal has no header: its first line is an object saying `version` and `graph`"
+    );
+
+    // What this tool writes still reads.
+    let back = score_core::journal::read(&text).expect("read");
+    assert_eq!(back.entries.len(), run.entries.len());
+    assert_eq!(back.graph, Some(g.fingerprint()));
+}
+
+#[test]
 fn select_takes_one_of_two_values_that_were_both_computed() {
     // There is no branch to skip: both sides are values before `select` fires, so
     // the unchosen one fired too.

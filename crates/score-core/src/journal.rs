@@ -80,6 +80,13 @@ pub struct Journal {
     pub entries: Vec<Entry>,
 }
 
+/// The format this tool writes. The one before it is still read: its header
+/// carried no `in`, which reads as a run that was given nothing at the entry.
+/// Anything else is refused rather than replayed field by field as if the
+/// format had not moved.
+pub const VERSION: i64 = 3;
+pub const OLDEST: i64 = 2;
+
 pub fn read(src: &str) -> Result<Journal, String> {
     let mut graph = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
@@ -95,7 +102,25 @@ pub fn read(src: &str) -> Result<Journal, String> {
             depth: 0,
         };
         let obj = p.object().map_err(|e| format!("line {}: {e}", n + 1))?;
-        if obj.contains_key("version") {
+        if let Some(version) = obj.get("version") {
+            // A version this tool does not read is not a journal it can replay:
+            // the entries would be read as if the format had not moved.
+            match version {
+                Json::Int(v) if *v == VERSION || *v == OLDEST => {}
+                Json::Int(v) => {
+                    return Err(format!(
+                        "line {}: this journal is version {v}, and this tool reads versions {OLDEST} and {VERSION}",
+                        n + 1
+                    ));
+                }
+                _ => return Err(format!("line {}: bad `version`", n + 1)),
+            }
+            if graph.is_some() {
+                return Err(format!(
+                    "line {}: a journal has one header, and this is a second one",
+                    n + 1
+                ));
+            }
             match obj.get("graph") {
                 Some(Json::Str(hex)) => {
                     graph = Some(
@@ -123,6 +148,12 @@ pub fn read(src: &str) -> Result<Journal, String> {
         }
         let seq = match obj.get("seq") {
             Some(Json::Int(i)) if *i >= 0 => *i as usize,
+            _ if graph.is_none() => {
+                return Err(format!(
+                    "line {}: the first line of a journal is its header, and this one does not say `version`",
+                    n + 1
+                ));
+            }
             _ => return Err(format!("line {}: missing `seq`", n + 1)),
         };
         let node = text(&obj, "node", n)?;
@@ -139,6 +170,15 @@ pub fn read(src: &str) -> Result<Journal, String> {
             port,
             value,
         });
+    }
+    // Entries without a header would be replayed without the fingerprint check,
+    // which is the one thing that says the journal belongs to this program. An
+    // empty file is not a journal either, but nothing was asked of it.
+    if graph.is_none() && !entries.is_empty() {
+        return Err(
+            "this journal has no header: its first line is an object saying `version` and `graph`"
+                .to_string(),
+        );
     }
     Ok(Journal {
         graph,
