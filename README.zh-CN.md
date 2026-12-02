@@ -34,7 +34,7 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 `graph` 印的是图本身，不是它的摘要：先是指纹——就是日志里带的那个数，一份日志靠它对上它属于哪个程序——再是每个 def 的签名，然后是节点 `名字 算子 .端口: 类型 (参数=@名字)`，其中 `@` 标记「这个参数是另一个节点的输出，不是字面量」，最后是带守卫的边。def 的体只列一次，在 `body of <名字>` 下面，每个参数由一个 `param` 节点代表：体存一份，每次调用跑一遍。`validate` 印的那个数只数程序自己这张图——体是另一张图，不折进这两个数里，所以一个绝大部分是 def 的程序照样会说 `3 nodes, 0 edges`。
 
-`source` 印的是规范形式：每个节点只绑一次、带上它拿到的参数，然后一条边一行、带上它的守卫。用链写出来的程序因此会被摊平——它印的是同一张图的长写法，读回去指纹不变——用 `-->` 写的扇出回来是两行边，因为它本来就只有这么多。
+`source` 印的是规范形式：每个节点只绑一次、带上它拿到的参数，然后一条边一行、带上它的守卫。用链写出来的程序因此会被摊平——它印的是同一张图的长写法，读回去指纹不变——用 `-->` 写的扇出回来是两行边，因为它本来就只有这么多。守卫带上它的树需要的括号，不多加一个：`!` 比任何二元算子都紧，所以否定的比较要写成 `!(out > 1)`——印成 `!out > 1` 读回来是否定 `out`；而 `out > 1 && out < 5` 一个都不用。
 
 `--trace` 每次发火写一行——`节点 (算子) -> 值`——所以一次 run 可以边跑边读。自己会说话的那种节点（`print`）先说出它的话，再出现它的 trace 行：trace 行报的是这次发火**产出**了什么，而那行字是发火过程中产出的。调用本身没有 trace 行：它的体里的发火跟在后面，每深一层缩进两个空格，所以递归读起来是嵌套。`ok (N steps, 0 skipped)` 数的是根帧里的发火——一次调用算一步——体里的发火在 trace 里，但不加进这个数。容器在这点上不等于调用：`map`、`fold` 与 `match` 的臂是把体逐元素放在一份模板子运行里跑的，那些发火被丢掉，所以无论见过多少元素，这个节点都只有一行——这也正是容器体不进日志、run 不能停在容器中间的原因。同一个程序、同一个入口值，跑两次是同一次运行：同样这些发火、同样的顺序——trace 是程序的属性，不是跑它那台机器的。`rand` 是唯一说不出这句话的算子（第二个答案只可能从这里来），它把摇出的数记进日志，续跑接着用。
 
@@ -64,7 +64,7 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 两遍，都不可选：解析检查文本与它已读到的声明（这个 def 有这个形参吗、这个变体带这个字段吗、match 的臂一致吗、实参合端口吗——字段读取也算），validate 检查装配好的图（每个端口存在、每个条件分支都有 `[*]` 臂、环的回边都带条件、每条边上流的类型）。`score` 在做任何事之前跑完这两遍，所以「检查过」的意思是可跑。没有读者说「类型推断」时指的那件事——不做合一、不做泛化、没有主类型。类型要么是程序写下的，要么是为产出它的那一步算出来并记下的：`types::known_ty` 只查表，`record_derived` 在检查途中把算得出的那些填进去（字段读、调用出口、字面量、取元素、容器的结果），所以 `graph` 给 `q  get  .out: Int` 这种一行里没写类型的步注得上类型。
 
-今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十七个进程内算子的工作表运行时（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`, `to_json`, `id`），外加 def 体上的和类型 `match`。
+今天已实现：v0 表面（绑定、`<in|out>` 端口、`->` / `-->` / `-[cond]->`、`const`、作为一次 run 入口的 `input`、作为共享体上调用节点且只有一个出口的 `def`）、校验（端口、类型、每个条件分支的 `[*]` 臂、环的回边都带条件）、list 与 record 值，以及一个带五十八个算子的工作表运行时 —— 五十七个在运行时内部算，`invoke` 由宿主回答（`lit`, `add`, `sub`, `mul`, `div`, `mod`, `min`, `max`, `abs`, `not`, `and`, `or`, `upper`, `trim`, `split`, `replace`, `contains`, `len`, `print`, `rand`, `range`, `sum`, `join`, `at`, `take`, `drop`, `sort`, `sort_by`, `group_by`, `reverse`, `push`, `cat`, `map`, `fold`, `filter`, `any`, `all`, `gt`, `lt`, `le`, `ge`, `ne`, `select`, `zip`, `collect`, `eq`, `to_text`, `to_int`, `record`, `get`, `put`, `del`, `keys`, `has`, `tag`, `invoke`, `to_json`, `id`），外加 def 体上的和类型 `match`。
 
 一个程序只有一个入口：`input purchase: Purchase` 声明一个源节点，类型就是声明本身，值由 run 给（`--in purchase={"sku":"a","qty":3}`）。手写的值与日志里记的值走同一个读器，所以规则只有一套：文本带引号，裸词被拒时直接给出该怎么写（`` `ada` is not a value: a text is written with quotes (`"ada"`), a number as `5`, a list as `[1, 2]`, a record as `{"a": 1}` ``），`3.5` 被拒成「这个语言没有 float」，不认识的转义报出是哪个（`` `\q` is not an escape; a string here has \n \t \r \\ \" and \u ``）。不给就拒绝，不拿默认值猜——声明的类型是「这次 run 是什么意思」的承诺。一个入口够用了：要几样东西进来，装成一条 record 或一个 struct。入口是静态侧与动态数据相遇的地方，所以在那里按形状查一次：声明成 `struct` 的值，只要对象恰有它的字段、每个字段也各自通过，就放行；list 逐元素走（所以 `List<Int>` 的入口塞不进一段文本——拒绝时点出下标），拒绝时点出路径（`` `purchase.buyer.name` is missing: `Buyer` declares it as Text ``、`` `purchase.coupon` is not a field of `Purchase` ``、`` `purchase.buyer.name` is Text here, and this run gives it Int ``）。和类型就按变体的样子进来——`to_json` 写出的那个编码，`{"variant":"Gold","fields":{}}`——标签必须属于这个和类型（`` `order.tier` is the sum `Tier`, and no variant is called `Diamond` ``、`` … gives the variant `Two`, which belongs to `B` ``），该变体的字段再逐个过。入口不是一步：它从不发火——但日志在头部带着它，因为一次 run 的入口是「发生了什么」的一部分：续跑从那里拿，不再问一遍；而 `--in` 给的与之不一致会被拒（`` the journal ran with `budget` = 2, and this resume gives 7 ``），那等于换一次跑却沿用同一段历史。
 
@@ -81,6 +81,8 @@ record 是数据的动态侧：一个检查器不知道形状的对象，就像 
 两边共用的那个读取器是有边界的，不靠信任：嵌套超过 128 层被拒（`the value nests deeper than 128 levels`），而不是让进程栈溢出；UTF-16 代理对按它拼出的字符读，半对则被拒。进来的东西要么是一个值，要么是一句错误。
 
 `to_json` 是出去的那扇门：用的是日志写的那套编码，所以程序给出的答案能被 `--in` 读回、也能被续跑读回；变体出成 `{"variant":"Circle","fields":{"r":2}}`——这是唯一能过这道边界并原样回来的形状。程序里**没有** `from_json`，这是有意的：要读任意 JSON 就得有一个能装下所有动态数据的类型（也就是这门语言没有的 `serde_json::Value` 那形状），所以 JSON 在边界进来（那里程序已经说清它要什么形状），以文本出去。
+
+`invoke` 是这门语言唯一不自己执行的一步：它走出图，由宿主回答。`target` 指名调什么，`args` 可选地随它走，节点的端口和其它步骤一样被检查 —— 所以图在碰世界的地方仍然是带类型的。没有宿主的 run 会点出这个节点并拒绝它，而不是报一个它并没有犯的拼写错误。
 
 文本还能再拆开：`trim` 削掉两端，`split` 按分隔符切成 `List<Text>`（空文本切出一个空串，所以切出来的片总能接回原样；分隔符为空是错误），`replace` 换掉每一处出现（要找的东西为空是错误），`contains` 问有没有。`len` 仍数字符——这正是文本和列表共用它的原因。
 

@@ -21,7 +21,6 @@ pub struct Run {
     pub entries: Vec<Entry>,
 }
 
-#[derive(Debug, Clone)]
 /// What a graph may ask the outside world to do. One method, because the
 /// language has exactly one step that leaves it: `invoke`. The node's name goes
 /// with the call so a host can say which step it was, and the ports arrive as
@@ -33,6 +32,7 @@ pub trait Host {
     fn invoke(&self, node: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String>;
 }
 
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub seq: usize,
     pub node: String,

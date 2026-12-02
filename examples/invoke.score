@@ -1,0 +1,5 @@
+# 走出图的一步：invoke 由宿主回答，score 只检查端口
+# target 指名宿主认识的东西，args 可选，随这一步一起走
+found = invoke(target: "memory.recall", args: {query: "上周的预算"})
+count = len(x: found)
+count -> print
