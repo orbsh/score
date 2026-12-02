@@ -2,6 +2,21 @@ use std::collections::BTreeMap;
 
 use score_core::{Graph, Ty, Value, exec, journal, parser, validate};
 
+/// The examples are claims that the surface can say something, and one of the
+/// things it can say is a step that leaves the graph. A host that answers every
+/// call with a short list is enough for that claim; what a real host does with
+/// `target` and `args` is not this crate's subject.
+struct AnyHost;
+
+impl exec::Host for AnyHost {
+    fn invoke(&self, _node: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+        Ok(Value::List(vec![
+            Value::Text("a".to_string()),
+            Value::Text("b".to_string()),
+        ]))
+    }
+}
+
 fn build(src: &str) -> Graph {
     let g = parser::parse(src).expect("parse");
     validate::validate(&g).expect("validate");
@@ -1436,7 +1451,7 @@ fn every_example_runs() {
                 .unwrap_or_else(|e| panic!("{name}: the entry value: {e}"));
             seed.insert((node.to_string(), "out".to_string()), v);
         }
-        let run = exec::run_from(&g, false, &seed, 0)
+        let run = exec::run_from_hosted(&g, false, &seed, 0, Some(&AnyHost))
             .unwrap_or_else(|e| panic!("{name} does not run: {e}"));
         assert!(
             !run.entries.is_empty(),
@@ -1699,6 +1714,51 @@ fn every_example_round_trips_through_source() {
         seen += 1;
     }
     assert!(seen >= 18, "only {seen} examples in {}", dir.display());
+}
+
+#[test]
+fn a_call_out_is_answered_by_the_host_or_refused_by_name() {
+    let g = build(include_str!("../../../examples/invoke.score"));
+
+    // No host: the node is named and the reason is the host, not a typo. That is
+    // the difference between "you spelled it wrong" and "this run cannot reach
+    // the world", and a program that needs the world must never look like it ran.
+    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("a run with no host");
+    assert!(
+        e.contains("`found`") && e.contains("calls out of the graph"),
+        "{e}"
+    );
+    assert!(e.contains("has no host"), "{e}");
+
+    // A host that answers, and says what it was asked: the ports arrive as the
+    // program wired them, `target` as text and `args` as the record it wrote.
+    struct Echo(std::cell::RefCell<Vec<String>>);
+    impl exec::Host for Echo {
+        fn invoke(&self, node: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            self.0.borrow_mut().push(format!("{node}:{ports:?}"));
+            match ports.get("target") {
+                Some(Value::Text(t)) if t == "memory.recall" => Ok(Value::List(vec![
+                    Value::Int(1),
+                    Value::Int(2),
+                    Value::Int(3),
+                ])),
+                other => Err(format!("unexpected target {other:?}")),
+            }
+        }
+    }
+    let host = Echo(std::cell::RefCell::new(Vec::new()));
+    let run =
+        exec::run_from_hosted(&g, false, &BTreeMap::new(), 0, Some(&host)).expect("with a host");
+    assert_eq!(
+        run.values.get(&("count".to_string(), "out".to_string())),
+        Some(&Value::Int(3)),
+        "the host's answer went on to the next step"
+    );
+    let seen = host.0.borrow();
+    assert_eq!(seen.len(), 1, "one fire is one call: {seen:?}");
+    assert!(seen[0].starts_with("found:"), "{}", seen[0]);
+    assert!(seen[0].contains("memory.recall"), "{}", seen[0]);
+    assert!(seen[0].contains("上周的预算"), "{}", seen[0]);
 }
 
 #[test]
@@ -4952,4 +5012,48 @@ fn a_run_time_failure_inside_a_container_names_the_element() {
         e,
         "`m` (line 10): `map` on `xs[0]`: `m/g`: `>` compares Int with Int or Text with Text, got Text and Int"
     );
+}
+
+#[test]
+fn a_guard_is_written_with_the_brackets_the_tree_needs() {
+    // `source` promises text that reads back into the same graph, and a condition
+    // is where the text and the tree can come apart: the grammar binds `!` tighter
+    // than any binary operator, so a tree that says `!(out > 1)` written as
+    // `!out > 1` reads back as `(!out) > 1` — which used to be refused outright
+    // (`!` wants Bool, got Int) rather than shipped as a program with a different
+    // meaning. Brackets go in where the grammar would group the other way, and
+    // only there: a condition is meant to be read.
+    let cases = [
+        ("out > 1 && out < 5", "out > 1 && out < 5"),
+        ("out > 1 || out < 5", "out > 1 || out < 5"),
+        (
+            "out > 1 && out < 5 || out == 9",
+            "out > 1 && out < 5 || out == 9",
+        ),
+        ("out - 1 - 2 > 0", "out - 1 - 2 > 0"),
+        ("out + 1 > 2 && out * 2 < 9", "out + 1 > 2 && out * 2 < 9"),
+        ("(out + 1) * 2 > 9", "(out + 1) * 2 > 9"),
+        ("!(out > 1)", "!(out > 1)"),
+        ("!(out > 1 || out < 5)", "!(out > 1 || out < 5)"),
+        ("out > 1 && !(out < 5)", "out > 1 && !(out < 5)"),
+    ];
+    for (written, printed) in cases {
+        let src = format!("n = lit(value: 5)\nn -[{written}]-> print\nn -[*]-> print<value|>\n");
+        let g = parser::parse(&src).unwrap_or_else(|e| panic!("{written}: {e}"));
+        let text = score_core::render::source(&g);
+        let line = text
+            .lines()
+            .find(|l| l.contains("->") && !l.contains("[*]"))
+            .unwrap_or_else(|| panic!("{written}: no edge line in {text:?}"));
+        assert!(
+            line.contains(&format!("-[{printed}]->")),
+            "{written}: written as {line:?}"
+        );
+        let again = parser::parse(&text).unwrap_or_else(|e| panic!("{written}: reads back: {e}"));
+        assert_eq!(
+            g.content_fingerprint(),
+            again.content_fingerprint(),
+            "{written}: the text came back as another graph"
+        );
+    }
 }

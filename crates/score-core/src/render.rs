@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::ast::{Arg, Attrs, Edge, Expr, Fields, Graph, Guard, Node};
+use crate::ast::{Arg, Attrs, BinOp, Edge, Expr, Fields, Graph, Guard, Node};
 use crate::value::Value;
 
 pub fn graph_text(g: &Graph) -> String {
@@ -165,28 +165,52 @@ fn edge(e: &Edge) -> String {
     out
 }
 
+/// How tightly an operator holds, as the condition grammar reads it: `||` is
+/// loosest, then `&&`, then a comparison, then `+`/`-`, then `*`/`/`.
+fn prec(op: BinOp) -> u8 {
+    use BinOp::*;
+    match op {
+        Or => 1,
+        And => 2,
+        Eq | Ne | Lt | Le | Gt | Ge => 3,
+        Add | Sub => 4,
+        Mul | Div => 5,
+    }
+}
+
 fn expr(x: &Expr) -> String {
+    /// A child needs its own brackets when the grammar would otherwise group it
+    /// the other way: a looser operator under a tighter one, or an equal one on
+    /// the right, where `-` and `/` are not associative. Writing every nested
+    /// tree with brackets would read back too, but a condition is meant to be
+    /// read, and `out > 1 && out < 5` is the shape a person writes.
+    fn side(e: &Expr, parent: BinOp, right: bool) -> String {
+        match e {
+            Expr::Bin(op, ..)
+                if prec(*op) < prec(parent) || (right && prec(*op) == prec(parent)) =>
+            {
+                format!("({})", expr(e))
+            }
+            _ => expr(e),
+        }
+    }
     match x {
         Expr::Lit(v) => literal(v),
         Expr::Local(n) => n.clone(),
-        Expr::Not(inner) => format!("!{}", expr(inner)),
-        Expr::Bin(op, l, r) => {
-            let sym = match op {
-                crate::ast::BinOp::Add => "+",
-                crate::ast::BinOp::Sub => "-",
-                crate::ast::BinOp::Mul => "*",
-                crate::ast::BinOp::Div => "/",
-                crate::ast::BinOp::Eq => "==",
-                crate::ast::BinOp::Ne => "!=",
-                crate::ast::BinOp::Lt => "<",
-                crate::ast::BinOp::Le => "<=",
-                crate::ast::BinOp::Gt => ">",
-                crate::ast::BinOp::Ge => ">=",
-                crate::ast::BinOp::And => "&&",
-                crate::ast::BinOp::Or => "||",
-            };
-            format!("{} {sym} {}", expr(l), expr(r))
-        }
+        // `!` binds tighter than every binary operator in the grammar, so `!a > 1`
+        // is `(!a) > 1`. A tree that says `!(a > 1)` has to say so, or the file
+        // this tool writes comes back as a different tree — and that one was
+        // refused: `!(out > 1)` was written `!out > 1`, which reads as `!out`.
+        Expr::Not(inner) => match **inner {
+            Expr::Bin(..) => format!("!({})", expr(inner)),
+            _ => format!("!{}", expr(inner)),
+        },
+        Expr::Bin(op, l, r) => format!(
+            "{} {} {}",
+            side(l, *op, false),
+            op.spelled(),
+            side(r, *op, true)
+        ),
     }
 }
 
