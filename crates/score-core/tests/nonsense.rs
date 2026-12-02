@@ -137,10 +137,28 @@ fn mutate(rng: &mut Rng, src: &str) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+/// A ring is the one shape whose turns are bounded by its own guard rather than
+/// by the data, so a mutation that makes a guard always hold would run until
+/// someone stopped it. Everything else is bounded: containers by their contents,
+/// calls by the frame cap.
+fn has_a_ring(g: &score_core::Graph) -> bool {
+    let at = |name: &str| g.nodes.iter().position(|n| n.name == name);
+    g.edges.iter().any(|e| match (at(&e.from.0), at(&e.to.0)) {
+        (Some(from), Some(to)) => to <= from,
+        _ => false,
+    })
+}
+
 fn check(src: &str, what: &str) {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if let Ok(g) = parser::parse(src) {
-            let _ = validate::validate(&g);
+        if let Ok(g) = parser::parse(src)
+            && validate::validate(&g).is_ok()
+            && !has_a_ring(&g)
+        {
+            // A program that passes both passes and cannot loop is one this
+            // machine is willing to run, and running it is where a mistake would
+            // come back as a panic rather than a message.
+            let _ = score_core::exec::run(&g, false);
         }
     }));
     assert!(result.is_ok(), "panicked on {what}:\n---\n{src}\n---");
