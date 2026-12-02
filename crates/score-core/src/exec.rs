@@ -1051,6 +1051,18 @@ fn run_match(
         .ok_or_else(|| format!("`match.{tag}`: the arm produced no `{}`", sub.output.0))
 }
 
+/// Run a template once, and say which element if it fails: a failure inside a
+/// body is about one value out of many, and "the body failed" leaves the reader
+/// to find which one.
+fn run_element(
+    sub: &SubGraph,
+    seed: &BTreeMap<(String, String), Value>,
+    op: &str,
+    at: usize,
+) -> Result<Run, String> {
+    run_from(&sub.graph, false, seed, 0).map_err(|e| format!("`{op}` on `xs[{at}]`: {e}"))
+}
+
 fn run_container(
     op: &str,
     subs: &BTreeMap<&str, &SubGraph>,
@@ -1077,13 +1089,13 @@ fn run_container(
     match op {
         "map" => {
             let mut out = Vec::with_capacity(xs.len());
-            for item in xs {
+            for (at, item) in xs.iter().enumerate() {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let run = run_element(sub, &seed, op, at)?;
                 out.push(
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
@@ -1097,14 +1109,14 @@ fn run_container(
                 .get("acc")
                 .cloned()
                 .ok_or_else(|| "`fold` needs `acc`".to_string())?;
-            for item in xs {
+            for (at, item) in xs.iter().enumerate() {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), acc.clone());
                 seed.insert(sub.inputs[1].clone(), item.clone());
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let run = run_element(sub, &seed, op, at)?;
                 acc =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`fold`: the body produced no `{}`", sub.output.0)
@@ -1116,13 +1128,13 @@ fn run_container(
             // A stable sort on a key the body computes for each element: the
             // list keeps its own order wherever two keys are equal.
             let mut keyed: Vec<(Value, Value)> = Vec::with_capacity(xs.len());
-            for item in xs {
+            for (at, item) in xs.iter().enumerate() {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let run = run_element(sub, &seed, op, at)?;
                 let k =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`sort_by`: the body produced no `{}`", sub.output.0)
@@ -1161,13 +1173,13 @@ fn run_container(
             // order they came: a policy wants its own order back, not a
             // dictionary's.
             let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
-            for item in xs {
+            for (at, item) in xs.iter().enumerate() {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let run = run_element(sub, &seed, op, at)?;
                 let k = run.values.get(&sub.output).cloned().ok_or_else(|| {
                     format!("`group_by`: the body produced no `{}`", sub.output.0)
                 })?;
@@ -1200,13 +1212,13 @@ fn run_container(
             let mut kept = Vec::new();
             let mut any_hit = false;
             let mut all_hit = true;
-            for item in xs {
+            for (at, item) in xs.iter().enumerate() {
                 let mut seed = BTreeMap::new();
                 seed.insert(sub.inputs[0].clone(), item.clone());
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_from(&sub.graph, false, &seed, 0)?;
+                let run = run_element(sub, &seed, op, at)?;
                 let v =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)

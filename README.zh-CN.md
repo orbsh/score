@@ -38,7 +38,7 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 实参里写比较是读者在读到规则之前的另一种写法：实参位置没有表达式，而条件根本不是实参。`` `when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out > 1]-> y`) ``——换成端口时同一句话去掉 `when`。
 
-端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
+端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。容器体里失败还要说清是哪个元素——一份模板按元素跑 N 遍，只有下标指得出是哪一遍：`` `ys` (line 5): `map` on `xs[1]`: `ys/out` (line 3): `to_int` cannot read `x` as an integer ``，下标 0 起，与入口的 `` `xs[1]` `` 同一套。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
 
 一次 run 在什么都不发火时结束，这不是错误：分支没走的那一支、队列里还压着一个值，都算正常。但运行结束时还压着到达的节点会被报出来，而不是让人去猜——`waiting:` 那一行点名它缺什么：``waiting: `c` (`collect` has 2 of 5)``、``waiting: `z` (waiting on `b`)``。一个根本没轮到输入的节点算 `skipped`（就像分支没选中的那一支）；只有压着一个到达的才叫 waiting，也只有它解释了「什么都没打印」是为什么。
 

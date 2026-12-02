@@ -870,6 +870,41 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_failure_in_a_body_says_which_element_it_was() {
+    // A container runs one template per element, so a failure inside it is
+    // about one value out of many: the index is the difference between "the
+    // body failed" and a place to look.
+    let g = build(
+        "xs = lit(value: [\"1\", \"x\"])\ndef conv(s: Text) -> (out: Int) {\n  out = to_int(text: s)\n}\nys = map(xs: xs, f: conv)\nprint(value: ys)\n",
+    );
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert_eq!(
+        e,
+        "`ys` (line 5): `map` on `xs[1]`: `ys/out` (line 3): `to_int` cannot read `x` as an integer"
+    );
+
+    // `fold` counts the same way, and names the step that went wrong.
+    let g = build(
+        "xs = lit(value: [1, 0])\nacc0 = lit(value: 10)\nr = fold(xs: xs, f: div_by, acc: acc0)\nprint(value: r)\n\ndef div_by(acc: Int, x: Int) -> (out: Int) {\n  out = div(a: acc, b: x)\n}\n",
+    );
+    let e = exec::run(&g, false).expect_err("must divide by zero");
+    assert_eq!(
+        e,
+        "`r` (line 3): `fold` on `xs[1]`: `r/out` (line 7): `div` by zero: 10 / 0"
+    );
+
+    // And a container that reads a Bool is placed the same way.
+    let g = build(
+        "xs = lit(value: [\"9\", \"bad\"])\nfs = filter(xs: xs, f: num)\nprint(value: fs)\n\ndef num(s: Text) -> (out: Bool) {\n  n = to_int(text: s)\n  out = gt(a: n, b: 0)\n}\n",
+    );
+    let e = exec::run(&g, false).expect_err("must fail");
+    assert_eq!(
+        e,
+        "`fs` (line 2): `filter` on `xs[1]`: `fs/n` (line 6): `to_int` cannot read `bad` as an integer"
+    );
+}
+
+#[test]
 fn a_body_that_wants_a_clone_is_finished_before_it_is_copied() {
     // A container copies a body, so the body has to be whole — including the
     // copies its own lines asked for. The outer `map` here clones `outer`,
