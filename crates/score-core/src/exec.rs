@@ -789,6 +789,16 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
                 _ => "?".to_string(),
             };
             format!("`collect` has {held} of {n}")
+        } else if matches!(node.args.get("when"), Some(Arg::Lit(Value::Bool(false))))
+            || matches!(node.args.get("when"), Some(Arg::Ref(src)) if matches!(
+                f.values.get(&(src.clone(), "out".to_string())),
+                Some(Value::Bool(false))
+            ))
+        {
+            // Every port is covered and it still did not fire: the gate said no,
+            // and that is the whole reason. "holding an arrival" would send a
+            // reader looking for a missing value that is not missing.
+            "its `when` said false".to_string()
         } else if !empty.is_empty() {
             format!(
                 "waiting on {}",

@@ -2814,6 +2814,22 @@ fn a_run_says_what_it_left_waiting() {
         vec![("z".to_string(), "waiting on `b`".to_string())]
     );
 
+    // A gate that said no is the whole reason: every port is covered, so the
+    // line must not send the reader looking for a value that is not missing.
+    // Both ways of writing it — a literal and a name — say the same thing.
+    for src in [
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\nz = zip(when: false)\na1 -> z<a|>\na2 -> z<b|>\nprint(value: a1)\n",
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\nno = lit(value: false)\nz = zip(when: no)\na1 -> z<a|>\na2 -> z<b|>\nprint(value: no)\n",
+    ] {
+        let g = build(src);
+        let run = exec::run(&g, false).expect("run");
+        assert_eq!(
+            run.waiting,
+            vec![("z".to_string(), "its `when` said false".to_string())],
+            "{src}"
+        );
+    }
+
     // An arm a branch did not take holds nothing, so it is skipped, not waiting.
     let g = build(include_str!("../../../examples/branch.score"));
     let run = exec::run(&g, false).expect("run");
