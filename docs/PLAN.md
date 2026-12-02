@@ -16,11 +16,11 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：112 测试（smoke 104 + cli 5 + nonsense 3）、clippy `-D warnings` 0、37 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
+- **验收现状**：116 测试（smoke 107 + cli 6 + nonsense 3）、clippy `-D warnings` 0、38 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步。
 
 ## 语言表面
 
-- 一行一个步；`name = op(...)` 造节点。实参只能是名字或字面量，不能是调用——嵌套在这门语言里就是边（图能显示、检查、续跑的东西），所以 `print(value: keys(r: x))` 报「give `keys` a node of its own」，`x = n -> double` 报「`x = ` takes one call」。名字不是步：`b = a` 与 `b = a<|out>` 被拒并给出改法 `b = id(v: a)`（`id` 也是 def 把形参原样交出去的唯一写法）。
+- 一行一个步；`name = op(...)` 造节点。字面量包括写出来的清单：`lit(value: [1, 2, 3])`、`[]` 是空表，元素只能是字面量（列表里写名字就是引用，引用是边的事），可以嵌套，`const` 也能装一个；类型取元素的联合（`[1, 2]` 是 `List<Int>`，`[1, "a"]` 是 `List<Int | Text>`，`[]` 是 `List<Any>`），所以 `def f(xs: List<Int>)` 接 `["a"]` 在读程序时就拒（`` `f.xs` wants List<Int>, got List<Text> ``）。实参只能是名字或字面量，不能是调用——嵌套在这门语言里就是边（图能显示、检查、续跑的东西），所以 `print(value: keys(r: x))` 报「give `keys` a node of its own」，`x = n -> double` 报「`x = ` takes one call」。名字不是步：`b = a` 与 `b = a<|out>` 被拒并给出改法 `b = id(v: a)`（`id` 也是 def 把形参原样交出去的唯一写法）。
 - 端口写在调用上：`one -> pick<c|out>(a: 1, b: 2)`；端口 spec 必须在实参之前。从链上进多参数 def 时要写入口端口 `<p|>`。
 - 边：`->` 无条件、`-->` 从头分叉、`-[expr]->` 条件、`[*]` 兜底（兄弟条件都不成立才投递）。守卫保留表达式语言（`-[a < 3 && b > 0]->`），在声明门降级成 selector 节点——它不是第二套语义。
 - `def` 一入口一出口：多出口被 `parse_def_header` 拒（「declares several exits」），零出口也拒。要多给两样就装成一条 record / 一个 struct 从出口出去。调用是节点，`op` 就是 def 的名字；体只存一份（`Graph.defs`），运行期按帧跑，所以递归可行——签名在体之前注册，体内可以点自己，深过 1000 帧报「这次运行没有收敛」。
@@ -28,7 +28,7 @@
 - 环靠条件终止：回边是带条件的臂，条件不成立那一轮不投递；初值来自同端口的普通边（没有单独的 seed 节点）。无条件回边被 validate 拒。条件永不失败的环是 service run（[92](ideas/92-streams-and-batches.md)），未做；100 万次发火上限只是解释器的安全网。
 - 递归用 `when:` 收住：任何节点都能带 `when: <Bool>`（节点自己的一根入参，不是端口），不成立就整轮不发火。`select` 是选值（两条臂都算完），与 `when` 不是一回事。汇合点是「一个参数的一条入边」：两路接进同一端口，哪条臂发火就用哪个值（[89](ideas/89-edges.md) 的 OR 汇合）。
 - 入口是声明：`input name: Type` 造一个没有入边的源节点，一个程序只能有一个；值由 run 给（`--in`），不给拒、类型不合也拒。`--in` 的名字先查：给一个没声明的名字报「it takes `budget`」（什么都不收的程序直说 it declares none），所以名字写错与值没给是两个问题、先答名字那个；`--in` 同名两遍直接拒。它是 `ops` 表里的一行但 `apply` 到它是错误——它不是一步，值只能来自 run。入口是静态与动态的交界：声明成 `struct` 的值按形状查（`admits()`，逐字段递归，**不设深度上限**——走的深度由声明本身决定，有上限就会悄悄停止检查），list 逐元素递归（错点出 `xs[1]` 这样的下标），和类型过不了边界。
-- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`source` 是源码（37 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
+- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析），`source` 是源码（38 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
 - 属性只有 `@doc` / `@tag`；消费方是渲染与导出，不进指纹、不影响运行。能落的位置是声明（`def` / `enum` / `struct`）与一行里的第一个节点；字段上没有。
 - 声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行，两种写法指纹相同。同名声明一律拒（见「报错」）。
 
@@ -44,7 +44,7 @@
 - `Ty` 是 `Int` / `Text` / `Bool` / `Unit` / `List<T>` / `Record` / `Any` 加 `Named`，再加未命名和。端口上可以写 `enum` / `struct` 声明的名字，未声明的名字被 validate 拒（「names the type `Nope`, which this program does not declare」）。
 - **不按类型拆名字**：`Ty::Union` 进类型代数——端口写 `Text | List<Any>`，值本身带 kind，运行期按 kind 分派；成员按 `name()` 排序去重（`Ty::union`），换个写法还是同一个类型。`accepts` 的两条规则：声明接受任一成员即可；一个和值送到只要一种类型的地方，除非那种类型接受它的每一个成员，否则拒（此处不收窄）。唯一的收窄在检查器里：`cat` 两边实际类型相同时输出就是那个类型。所以 `len(x: Text | List<Any>)` 取代 `len` + `count`，`cat` 取代 `concat` + `cat`。具名和（`enum`）仍是用户面唯一可声明的和，`match` 只吃它。
 - `struct` 是静态侧：名义的（`Person` 不是任何别的 record），字段带类型，读字段键要写出来并带出该字段的类型，键不在声明里是错误。`record` 是动态侧：形状未知，`Ty::Record` 故意不带字段，`get` 恒为 `Any`。动态算子 `put` / `keys` / `has` 只吃 `Record`，把 struct 值喂进去是类型错误——字典不能悄悄吞掉结构。
-- `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`），所以 `when:` 与端口类型读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）落到运行期。字面量可以取负（`-3`）；`i64::MIN` 没有写法。
+- `lit` 的类型来自它的值（`lit(value: 5)` 是 `Int`，`lit(value: [1, 2])` 是 `List<Int>`——清单的类型取元素的联合，空表是 `List<Any>`），所以 `when:` 与端口类型读程序时就查得出来；只有真动态的来源（`get`、容器回吐的 `Any`）落到运行期。字面量可以取负（`-3`）；`i64::MIN` 没有写法。
 - 和类型由 `match(on: s, Circle: f, Rect: g)` 消费：臂的形参必须就是变体的字段（同名同序），每个变体都要有臂，臂可以点任何声明在它之前的 def；`[*]: g` 是默认臂，不带参数（各变体字段不同，它看不到载荷），所以加一个变体不会打破已有的 match。臂的产出必须同一类型，记在 `node_tys`，`graph` 显示成 `.out: Text`。被 match 的值不必来自构造器：参数声明成和类型就够。
 - 动态侧还缺：没有单独的 null 类型（外部 JSON 的 `null` 读进来就是 `unit`，`input u: Unit` 接得住，所以「字段在」和「字段是 null」分得开，但 null 本身不是一个可判断的值）；也没有能装下所有动态数据的统一类型（`serde_json::Value` 那种）——删键是 `del(r, key)`（缺键报错，与 `get` 同一口径，两者都返回新值）。键序是 BTreeMap 的字典序。
 - JSON 只在边界进出：`to_json` 用日志那套编码把值写成文本（变体出成 `{"variant":…,"fields":{…}}` 并原样回来），进来只有 `--in` 与日志。读取器有界：嵌套超过 128 层拒绝，UTF-16 代理对拼成一个字符、半对被拒。

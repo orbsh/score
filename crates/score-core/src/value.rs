@@ -73,7 +73,19 @@ pub fn type_of(v: &Value) -> Ty {
         Value::Text(_) => Ty::Text,
         Value::Bool(_) => Ty::Bool,
         Value::Unit => Ty::Unit,
-        Value::List(_) => Ty::List(Box::new(Ty::Any)),
+        // A list knows what is in it, so `[1, 2]` is a `List<Int>` and not a
+        // `List<Any>`: a port that wants texts can then refuse it while the
+        // program is read. An empty list says nothing, which is what `Any` is.
+        Value::List(items) => Ty::List(Box::new(match items.split_first() {
+            None => Ty::Any,
+            Some((first, rest)) => {
+                let mut members = vec![type_of(first)];
+                for v in rest {
+                    members.push(type_of(v));
+                }
+                Ty::union(members)
+            }
+        })),
         Value::Record(_) => Ty::Record,
         Value::Variant { .. } => Ty::Any,
     }

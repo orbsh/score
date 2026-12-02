@@ -11,6 +11,9 @@ pub enum Tok {
     CondClose,
     /// `[*]` in argument position: the default arm of a `match`.
     StarArm,
+    /// `[` … `]` around a list written out: `lit(value: [1, 2])`.
+    LBracket,
+    RBracket,
     Lt,
     Gt,
     Le,
@@ -146,20 +149,23 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
             }
             '[' => {
                 // `-[…]->` starts at the `-`; a bare `[*]` is the default arm
-                // of a `match`.
+                // of a `match`; any other `[` opens a list written out.
                 if src[i..].starts_with("[*]") {
                     out.push((line, Tok::StarArm));
                     i += 3;
                 } else {
-                    return Err(format!("line {line}: expected `[*]`"));
+                    out.push((line, Tok::LBracket));
+                    i += 1;
                 }
             }
             ']' => {
-                if !src[i..].starts_with("]->") {
-                    return Err(format!("line {line}: expected `]->`"));
+                if src[i..].starts_with("]->") {
+                    out.push((line, Tok::CondClose));
+                    i += 3;
+                } else {
+                    out.push((line, Tok::RBracket));
+                    i += 1;
                 }
-                out.push((line, Tok::CondClose));
-                i += 3;
             }
             '<' => {
                 if src[i..].starts_with("<=") {

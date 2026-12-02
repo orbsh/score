@@ -1605,6 +1605,49 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
 }
 
 #[test]
+fn a_list_can_be_written_out() {
+    // Data has to be writable in the program: a policy that can only get its
+    // lists from `--in` is not a program, it is half of one.
+    let g = build(include_str!("../../../examples/literal_list.score"));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(6))
+    );
+    assert_eq!(
+        run.values.get(&("grown".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Text("a".to_string())])),
+        "an empty list grows by push"
+    );
+
+    // The type is the elements', not `Any`, so a port that wants texts refuses
+    // a list of numbers while the program is read.
+    let e = parser::parse(
+        "def total(xs: List<Int>) -> (out: Int) {\n  out = sum(xs: xs)\n}\nn = lit(value: [\"a\"])\nr = total(xs: n)\n",
+    )
+    .expect_err("a list of text is not a list of int");
+    assert_eq!(e, "line 5: `total.xs` wants List<Int>, got List<Text>");
+
+    // Nesting is the only structure a literal can have: a name inside a list
+    // would be a reference, and references are what edges are for.
+    let e = parser::parse("n = lit(value: 1)\nxs = lit(value: [1, n])\n").expect_err("a name");
+    assert!(
+        e.contains("`n` is not a value here: a name is not a literal"),
+        "{e}"
+    );
+    let e = parser::parse("xs = lit(value: [1, 2)\n").expect_err("unclosed");
+    assert!(e.contains("expected `,` or `]` in a list"), "{e}");
+
+    // And a const may hold one.
+    let g = build("const K = [10, 20]\nxs = lit(value: K)\ns = sum(xs: xs)\nprint(value: s)\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(30))
+    );
+}
+
+#[test]
 fn a_run_says_what_it_left_waiting() {
     // A run ends when nothing fires, so a program that printed nothing is not
     // an error — but what each node is still holding is the reason, and the

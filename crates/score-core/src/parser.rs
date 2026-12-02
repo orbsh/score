@@ -243,8 +243,16 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::Eq)) {
                         return Err(format!("`const {name}` needs `=`"));
                     }
-                    let value = literal(line.get(3))
-                        .ok_or_else(|| format!("`const {name}` needs a literal"))?;
+                    let value = if matches!(line.get(3), Some(Tok::LBracket)) {
+                        let (v, next) = literal_at(line, 3, consts)?;
+                        if next != line.len() {
+                            return Err(format!("`const {name}` takes one value"));
+                        }
+                        v
+                    } else {
+                        literal(line.get(3))
+                            .ok_or_else(|| format!("`const {name}` needs a literal"))?
+                    };
                     if consts.contains_key(&name) {
                         return Err(format!("`const {name}` is declared twice"));
                     }
@@ -877,38 +885,12 @@ fn parse_step(
                 return Err(format!("expected `:` after `{port}`"));
             }
             i += 2;
-            let tok = toks
-                .get(i)
-                .ok_or_else(|| format!("missing value for `{port}`"))?;
-            let arg = match tok {
-                Tok::Int(n) => Arg::Lit(Value::Int(*n)),
-                // A negative literal is a minus and a number in this position:
-                // there are no expressions here, so a leading `-` can only be
-                // the sign of the value. `i64::MIN` still has no spelling —
-                // its magnitude does not fit in a positive literal.
-                Tok::Minus => match toks.get(i + 1) {
-                    Some(Tok::Int(n)) => {
-                        i += 1;
-                        Arg::Lit(Value::Int(-n))
-                    }
-                    other => {
-                        return Err(format!("bad argument value {other:?}"));
-                    }
-                },
-                Tok::Str(s) => Arg::Lit(Value::Text(s.clone())),
-                Tok::Ident(n) if n == "true" => Arg::Lit(Value::Bool(true)),
-                Tok::Ident(n) if n == "false" => Arg::Lit(Value::Bool(false)),
-                Tok::Ident(n) => match consts.get(n) {
-                    Some(v) => Arg::Lit(v.clone()),
-                    None => Arg::Ref(n.clone()),
-                },
-                other => return Err(format!("bad argument value {other:?}")),
-            };
+            let (arg, next) = arg_value(toks, i, consts)?;
+            i = next;
             if args.contains_key(&port) {
                 return Err(format!("`{port}` is given twice"));
             }
             args.insert(port.clone(), arg);
-            i += 1;
             match toks.get(i) {
                 Some(Tok::Comma) => i += 1,
                 Some(Tok::RParen) => {
@@ -1654,6 +1636,99 @@ fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
         other => Ty::Named(other.to_string()),
     };
     Ok((ty, i + 1))
+}
+
+/// An argument's value: a name, a literal, or a list written out (`[1, 2]`).
+/// There are no expressions in this position, so a list's elements are literals
+/// too — nesting is the only structure a literal can have.
+fn arg_value(
+    toks: &[Tok],
+    i: usize,
+    consts: &BTreeMap<String, Value>,
+) -> Result<(Arg, usize), String> {
+    let tok = toks
+        .get(i)
+        .ok_or_else(|| "missing value for an argument".to_string())?;
+    match tok {
+        Tok::LBracket => {
+            let (v, next) = list_literal(toks, i, consts)?;
+            Ok((Arg::Lit(v), next))
+        }
+        // A negative literal is a minus and a number in this position: there
+        // are no expressions here, so a leading `-` can only be the sign of the
+        // value. `i64::MIN` still has no spelling — its magnitude does not fit
+        // in a positive literal.
+        Tok::Minus => match toks.get(i + 1) {
+            Some(Tok::Int(n)) => Ok((Arg::Lit(Value::Int(-n)), i + 2)),
+            other => Err(format!("bad argument value {other:?}")),
+        },
+        Tok::Int(n) => Ok((Arg::Lit(Value::Int(*n)), i + 1)),
+        Tok::Str(s) => Ok((Arg::Lit(Value::Text(s.clone())), i + 1)),
+        Tok::Ident(n) if n == "true" => Ok((Arg::Lit(Value::Bool(true)), i + 1)),
+        Tok::Ident(n) if n == "false" => Ok((Arg::Lit(Value::Bool(false)), i + 1)),
+        Tok::Ident(n) => match consts.get(n) {
+            Some(v) => Ok((Arg::Lit(v.clone()), i + 1)),
+            None => Ok((Arg::Ref(n.clone()), i + 1)),
+        },
+        other => Err(format!("bad argument value {other:?}")),
+    }
+}
+
+/// `[1, "a", [2, 3]]`, and `[]`. Elements are the same literals an argument
+/// may be — a name inside a list would be a reference, and references are what
+/// edges are for.
+fn list_literal(
+    toks: &[Tok],
+    at: usize,
+    consts: &BTreeMap<String, Value>,
+) -> Result<(Value, usize), String> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut i = at + 1;
+    loop {
+        match toks.get(i) {
+            Some(Tok::RBracket) => return Ok((Value::List(items), i + 1)),
+            None => return Err("a list is not closed: `]` is missing".to_string()),
+            Some(_) => {
+                let (v, next) = literal_at(toks, i, consts)?;
+                items.push(v);
+                i = next;
+            }
+        }
+        match toks.get(i) {
+            Some(Tok::Comma) => i += 1,
+            Some(Tok::RBracket) => return Ok((Value::List(items), i + 1)),
+            other => {
+                return Err(format!("expected `,` or `]` in a list, got {other:?}"));
+            }
+        }
+    }
+}
+
+/// The value half of `arg_value`, for the places that want a value and not a
+/// name: a list's elements, and `const`.
+fn literal_at(
+    toks: &[Tok],
+    i: usize,
+    consts: &BTreeMap<String, Value>,
+) -> Result<(Value, usize), String> {
+    match toks.get(i) {
+        Some(Tok::LBracket) => list_literal(toks, i, consts),
+        Some(Tok::Minus) => match toks.get(i + 1) {
+            Some(Tok::Int(n)) => Ok((Value::Int(-n), i + 2)),
+            other => Err(format!("bad value {other:?}")),
+        },
+        Some(Tok::Int(n)) => Ok((Value::Int(*n), i + 1)),
+        Some(Tok::Str(s)) => Ok((Value::Text(s.clone()), i + 1)),
+        Some(Tok::Ident(n)) if n == "true" => Ok((Value::Bool(true), i + 1)),
+        Some(Tok::Ident(n)) if n == "false" => Ok((Value::Bool(false), i + 1)),
+        Some(Tok::Ident(n)) => match consts.get(n) {
+            Some(v) => Ok((v.clone(), i + 1)),
+            None => Err(format!(
+                "`{n}` is not a value here: a name is not a literal"
+            )),
+        },
+        other => Err(format!("bad value {other:?}")),
+    }
 }
 
 fn literal(tok: Option<&Tok>) -> Option<Value> {
