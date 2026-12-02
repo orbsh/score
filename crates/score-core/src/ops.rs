@@ -744,21 +744,21 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             let items = as_list(op, "xs", &xs)?;
             Ok(Value::List(items.iter().rev().cloned().collect()))
         }
-        "take" => {
+        // A negative count is a typo, not a request for an empty list or the
+        // whole one: `take(-1)` used to answer `[]` and `drop(-1)` the lot, the
+        // same silence `range` refuses.
+        "take" | "drop" => {
             let xs = get("xs")?;
             let n = as_int(op, "n", &get("n")?)?;
+            if n < 0 {
+                return Err(format!("`{op}` wants a count that is not negative"));
+            }
             let items = as_list(op, "xs", &xs)?;
-            Ok(Value::List(
-                items.iter().take(n.max(0) as usize).cloned().collect(),
-            ))
-        }
-        "drop" => {
-            let xs = get("xs")?;
-            let n = as_int(op, "n", &get("n")?)?;
-            let items = as_list(op, "xs", &xs)?;
-            Ok(Value::List(
-                items.iter().skip(n.max(0) as usize).cloned().collect(),
-            ))
+            Ok(Value::List(if op == "take" {
+                items.iter().take(n as usize).cloned().collect()
+            } else {
+                items.iter().skip(n as usize).cloned().collect()
+            }))
         }
         "at" => {
             let xs = get("xs")?;

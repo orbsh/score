@@ -3309,6 +3309,20 @@ fn take_and_drop_cut_both_ends() {
         run.values.get(&("b".to_string(), "out".to_string())),
         Some(&Value::List(vec![]))
     );
+
+    // A count below zero is a typo, and it used to be answered in silence:
+    // `take(-1)` gave an empty list and `drop(-1)` gave the whole one.
+    for op in ["take", "drop"] {
+        let g = build(&format!("xs = range(n: 3)\na = {op}(xs: xs, n: -1)\n"));
+        let e = match exec::run(&g, false) {
+            Ok(_) => panic!("`{op}` with a negative count must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            e,
+            format!("`a` (line 2): `{op}` wants a count that is not negative")
+        );
+    }
 }
 
 #[test]
