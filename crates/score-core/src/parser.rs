@@ -1422,8 +1422,14 @@ fn parse_step(
     let out_port = spec_out
         .or_else(|| ops::default_out(sig).map(str::to_string))
         .ok_or_else(|| format!("`{op}` has no default output port: write `<|port>`"))?;
-    if g.node(&name).is_some() {
-        return Err(format!("`{name}` is bound twice"));
+    if let Some(existing) = g.node(&name) {
+        // The entry is a node whose value no step makes, so a step that takes
+        // its name is not a second binding of the same thing.
+        return Err(if existing.op == "input" {
+            format!("`{name}` is this program's input; a step cannot take that name")
+        } else {
+            format!("`{name}` is bound twice")
+        });
     }
     if defs.defs.contains_key(&name) || g.structs.contains_key(&name) {
         return Err(format!(

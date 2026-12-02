@@ -1581,6 +1581,12 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
         ),
         // A const is a name too, and a step used to shadow it in silence.
         ("const K = 1\nK = lit(value: 2)\n", "`K` is already a const"),
+        // The entry is a name, and it is not a second binding of the same thing:
+        // nothing in the file makes that value.
+        (
+            "input a: Int\na = lit(value: 5)\n",
+            "`a` is this program's input; a step cannot take that name",
+        ),
         ("a = lit(value: 1)\nconst a = 1\n", "`a` is already a step"),
         // And an attribute written twice on one element kept the last.
         (
