@@ -2,7 +2,7 @@
 
 纯参考件：这里只有形状，不承载判断。每条形状属于哪份想法、代价在哪，见 `docs/ideas/`。
 
-这份表描述的是旧表达式语言的表面（方法链、声明、类型、模块）。语义换成图之后，只有边谓词会用到其中的表达式部分；整程序的表面是图的文本表示，未定（[71](../ideas/71-kdl-surface-syntax.md) 是候选）。其余章节随旧语言归档，见 [retired/](../ideas/retired/README.md)。
+这份表描述的是旧表达式语言的表面（方法链、声明、类型、模块），随旧语言归档，见 [retired/](../ideas/retired/README.md)；它不再是今天的语法。程序今天的表面是图的文本表示，写在 README（[英文](../../README.md) / [中文](../../README.zh-CN.md)），读它的代码是 `crates/score-core/src/parser.rs`；旧语言里唯一还用得上的是表达式部分，即边上的条件（[leaf](../../README.md#the-leaf)）。
 
 ## 声明形式
 
