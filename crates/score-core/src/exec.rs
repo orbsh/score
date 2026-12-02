@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
+use crate::methods::Methods;
 use crate::ops;
 use crate::value::{Ty, Value, type_of};
 
@@ -19,17 +20,6 @@ pub struct Run {
     pub waiting: Vec<(String, String)>,
     /// One entry per firing, in the order the nodes fired.
     pub entries: Vec<Entry>,
-}
-
-/// What a graph may ask the outside world to do. One method, because the
-/// language has exactly one step that leaves it: `invoke`. The node's name goes
-/// with the call so a host can say which step it was, and the ports arrive as
-/// they were wired — `target` and, if the program supplied it, `args`.
-///
-/// A host is a run's companion, not the language's: nothing in this crate calls
-/// one, and a run without one refuses an `invoke` node instead of guessing.
-pub trait Host {
-    fn invoke(&self, node: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String>;
 }
 
 #[derive(Debug, Clone)]
@@ -268,14 +258,19 @@ struct Frame<'a> {
     fired_in_pass: bool,
     caller: Caller,
     order: Vec<String>,
-    /// Who answers an `invoke`. Carried on the frame rather than passed down
-    /// every call, because a def's body runs in a frame of its own and must
-    /// still be able to leave the graph the same way its caller could.
-    host: Option<&'a dyn Host>,
+    /// Who answers the steps. Carried on the frame rather than passed down every
+    /// call, because a def's body runs in a frame of its own and must still see
+    /// the same table its caller saw.
+    methods: &'a Methods,
 }
 
 impl<'a> Frame<'a> {
-    fn new(g: &'a Graph, seed: &BTreeMap<(String, String), Value>, caller: Caller) -> Self {
+    fn new(
+        g: &'a Graph,
+        seed: &BTreeMap<(String, String), Value>,
+        caller: Caller,
+        methods: &'a Methods,
+    ) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
@@ -296,7 +291,7 @@ impl<'a> Frame<'a> {
             fired_in_pass: false,
             caller,
             order: Vec::new(),
-            host: None,
+            methods,
         };
         // A seeded node is not a node to run: it is state. It runs again only
         // if something lands on it, which the marks will then show.
@@ -329,7 +324,7 @@ enum Action<'a> {
 /// The input ports of a node: an operator's declared ones, a def's parameters,
 /// or — for a constructor, `match`, or a variadic operator — whatever its
 /// arguments and edges name.
-fn ins_of(g: &Graph, op: &str) -> Option<Vec<String>> {
+fn ins_of(g: &Graph, op: &str, methods: &Methods) -> Option<Vec<String>> {
     // A variadic operator takes its arguments as fields, so its ports are
     // whatever the node names.
     if ops::is_variadic(op) {
@@ -338,9 +333,31 @@ fn ins_of(g: &Graph, op: &str) -> Option<Vec<String>> {
     if let Some(sig) = ops::signature(op) {
         return Some(sig.ins.iter().map(|(p, _)| (*p).to_string()).collect());
     }
-    g.sigs
-        .get(op)
-        .map(|(ins, _)| ins.iter().map(|(p, _)| p.clone()).collect())
+    if let Some((ins, _)) = g.sigs.get(op) {
+        return Some(ins.iter().map(|(p, _)| p.clone()).collect());
+    }
+    // A method that declares its parameters: those are the ports, whether or not
+    // the node wrote them as arguments (an edge may feed a declared port). A
+    // declaration with no parameters says nothing — ports come from the node.
+    methods
+        .interface(op)
+        .map(|i| {
+            i.params
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<String>>()
+        })
+        .filter(|ports| !ports.is_empty())
+}
+
+/// Whether the language itself answers `op`: an operator, a constructor, a
+/// struct, a def, or `match`. Anything else is this run's bindings' business.
+pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
+    ops::signature(op).is_some()
+        || root.ctors.contains_key(op)
+        || root.structs.contains_key(op)
+        || root.sigs.contains_key(op)
+        || op == "match"
 }
 
 fn next_action<'a>(
@@ -359,16 +376,8 @@ fn next_action<'a>(
         // carries the declarations that were above it when it was read. A body
         // that calls a def written below it — mutual recursion — is a call to a
         // def the run knows perfectly well.
-        if ops::signature(&node.op).is_none()
-            && !root.ctors.contains_key(&node.op)
-            && !root.structs.contains_key(&node.op)
-            && !root.sigs.contains_key(&node.op)
-            && node.op != "match"
-        {
-            return Err(format!("unknown operator `{}`", node.op));
-        }
         let mut ports: Vec<String> =
-            ins_of(root, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
+            ins_of(root, &node.op, f.methods).unwrap_or_else(|| node.args.keys().cloned().collect());
         // A container's arguments past its own ports are parameters of its
         // def: they are awaited like any other input.
         for k in node.args.keys() {
@@ -510,7 +519,7 @@ fn next_action<'a>(
         } else {
             // A failure inside an operator says which node and line it was:
             // "`add` overflows" alone leaves the reader grepping a policy.
-            eval_node(f.g, f.host, node, &inputs, &subs).map_err(|e| {
+            eval_node(f.g, f.methods, node, &inputs, &subs).map_err(|e| {
                 if node.line == 0 {
                     format!("`{}`: {e}", node.name)
                 } else {
@@ -541,7 +550,7 @@ fn next_action<'a>(
 
 fn eval_node(
     g: &Graph,
-    host: Option<&dyn Host>,
+    methods: &Methods,
     node: &Node,
     inputs: &BTreeMap<String, Value>,
     subs: &BTreeMap<String, SubGraph>,
@@ -579,18 +588,13 @@ fn eval_node(
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
-    if ops::is_hosted(&node.op) {
-        let Some(host) = host else {
-            return Err(format!(
-                "`{}` (line {}) calls out of the graph, and this run has no host",
-                node.name, node.line
-            ));
-        };
-        return host
-            .invoke(&node.name, &borrowed)
-            .map_err(|e| format!("`{}` (line {}): {e}", node.name, node.line));
-    }
-    ops::apply(&node.op, &borrowed)
+    // Not a constructor, not a struct, not a body: the table stack answers. The
+    // language's own operators are one of its layers, so there is nothing to
+    // distinguish here — `len` and `recall` are the same kind of question.
+    // The caller places the error (the drive loop adds the node and its line), so
+    // the table's own words arrive unedited — including a container's
+    // "`map` on `xs[1]`", which already says where it was.
+    methods.invoke(&node.op, &borrowed)
 }
 
 /// Start a run from values already in hand: each one goes onto its slot and
@@ -601,28 +605,29 @@ pub fn run_from(
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
 ) -> Result<Run, String> {
-    run_from_hosted(g, trace, seed, seq_base, None)
+    run_from_methods(g, trace, seed, seq_base, &Methods::std())
 }
 
-/// A run with a host: the one way a graph can leave itself. `invoke` is refused
-/// with the node's name when there is none, so a program that needs the world
-/// never appears to have run.
-pub fn run_with_host<'a>(
-    g: &'a Graph,
+/// A run with the table stack it was given: every step — an operator or
+/// something the caller brought — is answered by the first layer that claims the
+/// name. Whether every name is answered is not score's question; the caller owns
+/// the stack, so the caller answers for it.
+pub fn run_with_methods(
+    g: &Graph,
     trace: bool,
     inputs: &BTreeMap<String, Value>,
-    host: &'a dyn Host,
+    methods: &Methods,
 ) -> Result<Run, String> {
     let seed = input_seed(g, inputs)?;
-    run_from_hosted(g, trace, &seed, 0, Some(host))
+    run_from_methods(g, trace, &seed, 0, methods)
 }
 
-pub fn run_from_hosted<'a>(
-    g: &'a Graph,
+pub fn run_from_methods(
+    g: &Graph,
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
-    host: Option<&'a dyn Host>,
+    methods: &Methods,
 ) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
@@ -635,8 +640,7 @@ pub fn run_from_hosted<'a>(
             ));
         }
     }
-    let mut f = Frame::new(g, seed, None);
-    f.host = host;
+    let mut f = Frame::new(g, seed, None, methods);
     for (slot, v) in seed {
         deliver(
             g,
@@ -668,7 +672,21 @@ pub fn resume(
     inputs: &BTreeMap<(String, String), Value>,
     seq_base: usize,
 ) -> Result<Run, String> {
-    let mut f = Frame::new(g, &BTreeMap::new(), None);
+    resume_with(g, trace, entries, inputs, seq_base, &Methods::std())
+}
+
+/// The same, with the table stack the run was started with: a replay puts values
+/// back, so nothing is called — but the run continues afterwards, and what it
+/// continues with must be the caller's stack, not the language's.
+pub fn resume_with(
+    g: &Graph,
+    trace: bool,
+    entries: &[Entry],
+    inputs: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    methods: &Methods,
+) -> Result<Run, String> {
+    let mut f = Frame::new(g, &BTreeMap::new(), None, methods);
     for (slot, v) in inputs {
         if f.values.contains_key(slot) {
             continue;
@@ -726,7 +744,7 @@ fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
         ));
     }
     let node = node.clone();
-    let ports = ports_of(g, &node);
+    let ports = ports_of(g, &node, f.methods);
     // `collect` eats `n` arrivals per firing: the `n` it declares, less the one
     // that was already sitting on the slot.
     let mut drain: Option<((String, String), usize)> = None;
@@ -775,9 +793,9 @@ fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
 
 /// The input ports a node awaits: an operator's declared ones, a def's
 /// parameters, or whatever its arguments and edges name.
-fn ports_of(g: &Graph, node: &Node) -> Vec<String> {
+fn ports_of(g: &Graph, node: &Node, methods: &Methods) -> Vec<String> {
     let mut ports: Vec<String> =
-        ins_of(g, &node.op).unwrap_or_else(|| node.args.keys().cloned().collect());
+        ins_of(g, &node.op, methods).unwrap_or_else(|| node.args.keys().cloned().collect());
     for k in node.args.keys() {
         if !ports.contains(k) {
             ports.push(k.clone());
@@ -823,7 +841,7 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
         if !f.seeded.contains(&node.name) {
             continue;
         }
-        let marks = marks_of(g, f, node, &ports_of(g, node));
+        let marks = marks_of(g, f, node, &ports_of(g, node, f.methods));
         f.fired.insert(node.name.clone(), marks);
     }
 }
@@ -834,7 +852,7 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
 fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for node in &g.nodes {
-        let ports = ports_of(g, node);
+        let ports = ports_of(g, node, f.methods);
         let mut held = 0usize;
         let mut empty: Vec<String> = Vec::new();
         for port in &ports {
@@ -1091,7 +1109,7 @@ fn drive<'a>(
                 {
                     let f = &mut stack[idx];
                     f.pending = Some((name.clone(), marks));
-                    if let Some(ins) = ins_of(f.g, &op) {
+                    if let Some(ins) = ins_of(f.g, &op, f.methods) {
                         mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
                     }
                     promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
@@ -1102,8 +1120,7 @@ fn drive<'a>(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let mut child = Frame::new(&body.graph, &seed_child, Some(caller));
-                child.host = stack[idx].host;
+                let child = Frame::new(&body.graph, &seed_child, Some(caller), stack[idx].methods);
                 stack.push(child);
             }
         }

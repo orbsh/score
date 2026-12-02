@@ -175,6 +175,241 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
+
+/// Read a value out of JSON text.
+///
+/// This is the door a host that is not Rust uses: it builds the request as JSON,
+/// gets a value back as JSON, and never has to know score's representation. The
+/// reading is strict on purpose — a shape the language has no value for is
+/// refused by name, not rounded into one:
+///
+/// - a float is refused: score has integers only, and `1.5` becoming `1` would
+///   be the reader inventing an answer;
+/// - a JSON object is a `Record`, because a bound step's fields are named, not
+///   tagged (a tagged value is written `{"variant": …, "fields": …}` and read
+///   back as a `Variant`);
+/// - trailing text after the value is an error, not ignored.
+pub fn from_json(text: &str) -> Result<Value, String> {
+    let mut p = Json { s: text.as_bytes(), i: 0, text };
+    p.ws();
+    let v = p.value()?;
+    p.ws();
+    if p.i != p.s.len() {
+        return Err(format!("json: trailing text at byte {}", p.i));
+    }
+    Ok(v)
+}
+
+struct Json<'a> {
+    s: &'a [u8],
+    i: usize,
+    text: &'a str,
+}
+
+impl Json<'_> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Value, String> {
+        match self.s.get(self.i) {
+            Some(b'n') => self.literal("null", Value::Unit),
+            Some(b't') => self.literal("true", Value::Bool(true)),
+            Some(b'f') => self.literal("false", Value::Bool(false)),
+            Some(b'"') => Ok(Value::Text(self.string()?)),
+            Some(b'[') => self.list(),
+            Some(b'{') => self.object(),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            Some(c) => Err(format!(
+                "json: expected a value at byte {}, found `{}`",
+                self.i, *c as char
+            )),
+            None => Err("json: nothing to read".to_string()),
+        }
+    }
+
+    fn literal(&mut self, word: &str, v: Value) -> Result<Value, String> {
+        if self.text[self.i..].starts_with(word) {
+            self.i += word.len();
+            Ok(v)
+        } else {
+            Err(format!("json: expected `{word}` at byte {}", self.i))
+        }
+    }
+
+    fn number(&mut self) -> Result<Value, String> {
+        let start = self.i;
+        if self.s.get(self.i) == Some(&b'-') {
+            self.i += 1;
+        }
+        let digits = self.i;
+        while matches!(self.s.get(self.i), Some(b'0'..=b'9')) {
+            self.i += 1;
+        }
+        if self.i == digits {
+            return Err(format!("json: expected a number at byte {start}"));
+        }
+        if matches!(self.s.get(self.i), Some(b'.' | b'e' | b'E')) {
+            let written: String = self.text[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | 'e' | 'E' | '+'))
+                .collect();
+            return Err(format!(
+                "json: `{written}` is not an integer, and score has integers only"
+            ));
+        }
+        self.text[start..self.i]
+            .parse::<i64>()
+            .map(Value::Int)
+            .map_err(|e| format!("json: `{}` is not a 64-bit integer: {e}", &self.text[start..self.i]))
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.i += 1; // the opening quote
+        let mut out = String::new();
+        loop {
+            match self.s.get(self.i) {
+                None => return Err("json: a string is not closed".to_string()),
+                Some(b'"') => {
+                    self.i += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    self.i += 1;
+                    let esc = self
+                        .s
+                        .get(self.i)
+                        .copied()
+                        .ok_or_else(|| "json: a string ends in a backslash".to_string())?;
+                    self.i += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hi = self.hex4()?;
+                            // A surrogate pair is two escapes, and a lone
+                            // surrogate is not a character at all.
+                            if (0xD800..0xDC00).contains(&hi) {
+                                if !self.text[self.i..].starts_with("\\u") {
+                                    return Err("json: a high surrogate with no low one".to_string());
+                                }
+                                self.i += 2;
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return Err("json: a high surrogate followed by a non-low one".to_string());
+                                }
+                                let c = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                                out.push(
+                                    char::from_u32(c)
+                                        .ok_or_else(|| "json: not a character".to_string())?,
+                                );
+                            } else {
+                                out.push(
+                                    char::from_u32(hi)
+                                        .ok_or_else(|| "json: not a character".to_string())?,
+                                );
+                            }
+                        }
+                        c => {
+                            return Err(format!("json: `\\{}` is not an escape", c as char));
+                        }
+                    }
+                }
+                Some(_) => {
+                    let rest = &self.text[self.i..];
+                    let c = rest.chars().next().expect("one char");
+                    self.i += c.len_utf8();
+                    out.push(c);
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let four = self
+            .s
+            .get(self.i..self.i + 4)
+            .ok_or_else(|| "json: `\\u` needs four hex digits".to_string())?;
+        let s = std::str::from_utf8(four).map_err(|_| "json: bad escape".to_string())?;
+        let v = u32::from_str_radix(s, 16).map_err(|_| format!("json: `{s}` is not four hex digits"))?;
+        self.i += 4;
+        Ok(v)
+    }
+
+    fn list(&mut self) -> Result<Value, String> {
+        self.i += 1;
+        let mut items = Vec::new();
+        self.ws();
+        if self.s.get(self.i) == Some(&b']') {
+            self.i += 1;
+            return Ok(Value::List(items));
+        }
+        loop {
+            self.ws();
+            items.push(self.value()?);
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
+                    self.i += 1;
+                    return Ok(Value::List(items));
+                }
+                _ => return Err(format!("json: a list ends at byte {} without `]`", self.i)),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Value, String> {
+        self.i += 1;
+        let mut fields: BTreeMap<String, Value> = BTreeMap::new();
+        self.ws();
+        if self.s.get(self.i) == Some(&b'}') {
+            self.i += 1;
+            return Ok(Value::Record(fields));
+        }
+        loop {
+            self.ws();
+            if self.s.get(self.i) != Some(&b'"') {
+                return Err(format!("json: expected a field name at byte {}", self.i));
+            }
+            let k = self.string()?;
+            self.ws();
+            if self.s.get(self.i) != Some(&b':') {
+                return Err(format!("json: expected `:` after `{k}`"));
+            }
+            self.i += 1;
+            self.ws();
+            fields.insert(k, self.value()?);
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    // A tagged value comes back the way it went out: the two
+                    // keys `to_json` writes for a variant are the two keys read.
+                    let tagged = match (fields.get("variant"), fields.get("fields")) {
+                        (Some(Value::Text(tag)), Some(Value::Record(f))) => Some(Value::Variant {
+                            tag: tag.clone(),
+                            fields: f.clone(),
+                        }),
+                        _ => None,
+                    };
+                    return Ok(tagged.unwrap_or(Value::Record(fields)));
+                }
+                _ => return Err(format!("json: an object ends at byte {} without `}}`", self.i)),
+            }
+        }
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

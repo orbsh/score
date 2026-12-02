@@ -13,6 +13,7 @@ use crate::ast::{
 };
 use crate::lexer::{Tok, lex, spelled};
 use crate::ops;
+use crate::ops::Sig;
 use crate::types::known_ty;
 use crate::value::{Ty, Value, accepts, type_of};
 
@@ -23,6 +24,12 @@ struct Def {
     outs: Vec<(String, Ty)>,
 }
 
+/// Read a program.
+///
+/// The parser does not decide whether a name exists. An operator is a method and
+/// a method is a name in some layer of the run's table, so the text is read the
+/// same way either way: the step's ports are the ones it names, and whether
+/// anything answers it is the run's question, asked at the firing.
 pub fn parse(src: &str) -> Result<Graph, String> {
     // A byte order mark is the file's encoding, not its text: an editor on
     // another platform writes one, and reading it as a name is not a mistake
@@ -347,6 +354,10 @@ fn later(defs: &Decls, name: &str) -> String {
     }
 }
 
+// Eight parameters, and a struct for them would be a second copy of the walk
+// that already exists: every caller passes its own state down, and the only
+// thing that changes here is one policy flag.
+#[allow(clippy::too_many_arguments)]
 fn parse_lines(
     lines: &[Vec<Tok>],
     where_: &[usize],
@@ -1568,8 +1579,22 @@ fn parse_step(
         }
     }
 
-    let sig = ops::signature(&op)
-        .ok_or_else(|| format!("unknown operator or def `{op}`{}", later(walk.defs, &op)))?;
+    // A step the table does not have is read like a variadic op: the ports are
+    // the ones the node names. `ins` stays empty on purpose — nothing in the text
+    // can say what a step the language does not own takes, and nothing should
+    // pretend to. Whether anything answers it is the table's question, at the
+    // firing; the text is only asking.
+    let loose_sig;
+    let sig = match ops::signature(&op) {
+        Some(sig) => sig,
+        None => {
+            loose_sig = Sig {
+                ins: Vec::new(),
+                outs: vec![("out", Ty::Any)],
+            };
+            &loose_sig
+        }
+    };
     // A container's extra parameters are ordinary named arguments at the call
     // site; anything else is a typo.
     if container_arity.is_some() {

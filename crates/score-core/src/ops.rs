@@ -443,17 +443,6 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                     outs: vec![("out", Ty::Any)],
                 },
             ),
-            // The one step the language does not implement: a call out of the
-            // graph. `score` decides nothing about what such a call means — the
-            // host does — and a run with no host refuses the node by name rather
-            // than pretending it was a typo.
-            (
-                "invoke",
-                Sig {
-                    ins: vec![("target", Ty::Text), ("args", Ty::Any)],
-                    outs: vec![("out", Ty::Any)],
-                },
-            ),
             // Out the other door: the boundary reads JSON (the entry, the
             // journal), and this is what lets a program answer in it.
             (
@@ -475,17 +464,8 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
 pub fn optional(op: &str) -> &'static [&'static str] {
     match op {
         "range" => &["from", "step"],
-        // A call with nothing to say is a call: the host sees a map without
-        // `args` and reads it as no arguments.
-        "invoke" => &["args"],
         _ => &[],
     }
-}
-
-/// The step that leaves the language: `score` checks its ports like any other
-/// op, and what it does is entirely the host's business.
-pub fn is_hosted(op: &str) -> bool {
-    op == "invoke"
 }
 
 pub fn is_variadic(op: &str) -> bool {
@@ -553,9 +533,6 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             .ok_or_else(|| format!("`{op}` is missing its `{port}` input"))
     };
     match op {
-        // Only reached when no host was installed: `eval_node` hands this op to
-        // the host before the table is consulted.
-        "invoke" => Err("`invoke` is served by a host, and this run has none".to_string()),
         "lit" => Ok(get("value")?),
         // Integers are i64 and the operations are checked: a policy that
         // overflows has a wrong number, and carrying on with a wrapped one

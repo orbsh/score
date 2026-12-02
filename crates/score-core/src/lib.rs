@@ -2,6 +2,8 @@
 
 pub mod ast;
 pub mod exec;
+pub mod interface;
+pub mod methods;
 pub mod journal;
 pub mod lexer;
 pub mod ops;
@@ -12,7 +14,9 @@ pub mod validate;
 pub mod value;
 
 pub use ast::{Arg, Edge, Expr, Graph, Guard, Node};
-pub use exec::{Entry, Run, run, run_from};
+pub use exec::{Entry, Run, run, run_from, run_from_methods, run_with, run_with_methods};
+pub use methods::{MethodTable, Methods, Std};
+pub use interface::{Interface, Needs, Param, needs};
 pub use parser::parse;
-pub use validate::validate;
+pub use validate::{validate, validate_with};
 pub use value::{Ty, Value};

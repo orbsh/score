@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Arg, BinOp, Expr, Graph, Guard, Node};
+use crate::interface::Interface;
+use crate::methods::Methods;
 use crate::ops;
 use crate::types::known_ty;
 use crate::value::{Ty, Value, accepts, type_of};
@@ -24,8 +26,20 @@ fn place(line: usize, e: String) -> String {
 }
 
 pub fn validate(g: &Graph) -> Result<(), String> {
+    validate_with(g, &Methods::std())
+}
+
+/// The same checks, against the tables the run will be given.
+///
+/// A step the language does not implement is typed by the interface the table
+/// declares for it — the node is the method's interface, so a declared parameter
+/// is a port and a declared return is the node's output. A name no layer declares
+/// a shape for is still not an error: its ports are the ones the text names, and
+/// the types are `Any`. Nothing here asks whether anybody answers a name; that
+/// question belongs to the caller (score ADR-0001 §3).
+pub fn validate_with(g: &Graph, methods: &Methods) -> Result<(), String> {
     let mut seen: BTreeSet<u64> = BTreeSet::new();
-    validate_at(g, &mut seen)
+    validate_at(g, &mut seen, methods)
 }
 
 /// A def's body is a graph like any other and gets the same checks — ports,
@@ -33,7 +47,7 @@ pub fn validate(g: &Graph) -> Result<(), String> {
 /// was used as a container, so a body reached by an ordinary call could pass
 /// with a port that does not exist. `seen` keeps the snapshots each body
 /// carries from being validated over and over.
-fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
+fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result<(), String> {
     if !seen.insert(g.content_fingerprint()) {
         return Ok(());
     }
@@ -80,8 +94,21 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                 check_match(g, n, &by_name)?;
                 return Ok(());
             }
-            let (ins, outs) =
-                ports(g, &n.op).ok_or_else(|| format!("unknown operator or def `{}`", n.op))?;
+            // A step the language does not own is typed by whoever answers it: the
+            // table's declared interface if there is one, the node's own ports if
+            // not. Whether anybody answers the name is not this pass's question.
+            let (ins, outs) = if g.sigs.contains_key(&n.op)
+                || g.ctors.contains_key(&n.op)
+                || g.structs.contains_key(&n.op)
+                || n.op == "match"
+            {
+                ports(g, &n.op).unwrap_or_else(|| bound_ports(n))
+            } else {
+                match methods.interface(&n.op) {
+                    Some(i) => interface_ports(n, &i),
+                    None => bound_ports(n),
+                }
+            };
             if !outs.iter().any(|(p, _)| *p == n.out_port) && n.op != "param" {
                 return Err(format!(
                     "`{}` has no output port `{}`; it leaves through {}",
@@ -198,8 +225,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                 }
                 Ty::Any
             } else {
-                let (ins, _) =
-                    tports.ok_or_else(|| format!("unknown operator or def `{}`", tn.op))?;
+                let (ins, _) = tports.unwrap_or_else(|| bound_ports(tn));
                 ins.iter()
                     .find(|(p, _)| *p == e.to.1)
                     .map(|(_, t)| t.clone())
@@ -267,8 +293,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
             if g.ctors.contains_key(&n.op) || g.structs.contains_key(&n.op) || n.op == "match" {
                 return Ok(());
             }
-            let (ins, _) =
-                ports(g, &n.op).ok_or_else(|| format!("unknown operator or def `{}`", n.op))?;
+            let (ins, _) = ports(g, &n.op).unwrap_or_else(|| bound_ports(n));
             for (port, _) in &ins {
                 let has_arg = n.args.contains_key(port);
                 let has_edge = g.edges.iter().any(|e| e.to.0 == n.name && e.to.1 == *port);
@@ -349,7 +374,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
         sub.sigs = g.sigs.clone();
         sub.ctors = g.ctors.clone();
         sub.structs = g.structs.clone();
-        validate_at(&sub, seen)?;
+        validate_at(&sub, seen, methods)?;
     }
 
     Ok(())
@@ -494,6 +519,29 @@ fn check_field(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node) -> Result<(
 /// The ports of a node's operator: a built-in signature, or a def's declared
 /// one — a call is a node like any other, so it answers the same questions.
 type Ports = (Vec<(String, Ty)>, Vec<(String, Ty)>);
+
+/// A step this run answers: its inputs are the ones it names, its output is its
+/// own port. Both are `Any`, because the text has no way to say what a step it
+/// does not own takes and gives.
+/// The ports a declared interface gives a node: its parameters are the inputs,
+/// its return type is the node's own output port.
+fn interface_ports(n: &Node, i: &Interface) -> Ports {
+    let out = i.out_port.clone().unwrap_or_else(|| n.out_port.clone());
+    (
+        i.params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect(),
+        vec![(out, i.returns.clone())],
+    )
+}
+
+fn bound_ports(n: &Node) -> Ports {
+    (
+        n.args.keys().map(|k| (k.clone(), Ty::Any)).collect(),
+        vec![(n.out_port.clone(), Ty::Any)],
+    )
+}
 
 fn ports(g: &Graph, op: &str) -> Option<Ports> {
     if let Some(sig) = ops::signature(op) {

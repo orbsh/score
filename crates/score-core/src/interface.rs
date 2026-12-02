@@ -1,0 +1,221 @@
+//! What a graph asks of the world, and how a caller describes the answers.
+//!
+//! score keeps no table of tools and checks no existence: the language's part is
+//! to say, in the text, that a step is somebody else's. What it *can* say is
+//! what the text says — which operations the program names that the language does
+//! not implement, and under which port names. That is [`needs`].
+//!
+//! [`Interface`] is the shape most callers want for the other direction (name,
+//! parameter types, return type, description — the same facts a function-calling
+//! tool definition holds), and the two renderings below exist so nobody writes a
+//! third. Nothing here is consulted by the interpreter: score never compares a
+//! `needs` list with an `Interface` list, because it does not have the latter.
+
+use std::collections::BTreeSet;
+
+use crate::ast::Graph;
+use crate::exec::is_program_op;
+use crate::value::{Ty, json_string};
+
+/// One operation a program names that the language does not implement, with the
+/// port names the text gives it. Types are the text's: `score` has nothing to
+/// say about what a step it does not own takes and gives, so a caller that knows
+/// more should say so with an [`Interface`] of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Needs {
+    pub op: String,
+    /// Every port name any node of this op was wired with, sorted.
+    pub ports: Vec<String>,
+    /// The output port the nodes write (a bound step's own port).
+    pub out: String,
+}
+
+/// Every name a program uses that the language cannot answer: the caller's list
+/// of what it must supply. A def body is read too — a step hidden in a function
+/// still has to be answered when that function runs.
+pub fn needs(g: &Graph) -> Vec<Needs> {
+    let mut found: Vec<Needs> = Vec::new();
+    collect(g, &mut found);
+    found.sort_by(|a, b| a.op.cmp(&b.op));
+    found.dedup_by(|a, b| a.op == b.op);
+    found
+}
+
+/// A def's body is inlined at its call sites (`ast::Graph::sigs` says why), so
+/// one pass over the nodes is every step the program can take.
+fn collect(g: &Graph, into: &mut Vec<Needs>) {
+    for node in &g.nodes {
+        if is_program_op(g, &node.op) {
+            continue;
+        }
+        let ports: BTreeSet<String> = node.args.keys().cloned().collect();
+        match into.iter_mut().find(|n| n.op == node.op) {
+            Some(seen) => {
+                seen.ports.extend(ports);
+                seen.ports.sort();
+                seen.ports.dedup();
+            }
+            None => into.push(Needs {
+                op: node.op.clone(),
+                ports: ports.into_iter().collect(),
+                out: node.out_port.clone(),
+            }),
+        }
+    }
+}
+
+/// One parameter of an interface: a name, what it holds, whether it may be
+/// left out, and a sentence for whoever reads the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
+    pub optional: bool,
+    pub doc: String,
+}
+
+impl Param {
+    pub fn new(name: &str, ty: Ty) -> Self {
+        Param {
+            name: name.to_string(),
+            ty,
+            optional: false,
+            doc: String::new(),
+        }
+    }
+
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
+
+    pub fn doc(mut self, text: &str) -> Self {
+        self.doc = text.to_string();
+        self
+    }
+}
+
+/// What a host answers under one name: the facts a function-calling tool
+/// definition holds, in the same order. A caller builds these from its own
+/// table and can then render them for a model, a schema consumer, or a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    /// The name the graph writes — the node's op, nothing else.
+    pub name: String,
+    pub params: Vec<Param>,
+    pub returns: Ty,
+    /// The output port the method writes, when it has a name of its own: `std`
+    /// answers on `out`. `None` is "the node's own port, whatever it is".
+    pub out_port: Option<String>,
+    pub description: String,
+}
+
+impl Interface {
+    pub fn new(name: &str, params: Vec<Param>, returns: Ty) -> Self {
+        Interface {
+            name: name.to_string(),
+            params,
+            returns,
+            out_port: None,
+            description: String::new(),
+        }
+    }
+
+    /// The port this method answers on.
+    pub fn out(mut self, port: &str) -> Self {
+        self.out_port = Some(port.to_string());
+        self
+    }
+
+    pub fn describe(mut self, text: &str) -> Self {
+        self.description = text.to_string();
+        self
+    }
+
+    /// One tool definition: `{"name", "description", "parameters": {JSON Schema}}`.
+    /// The return type rides along as `returns`, which function-calling does not
+    /// define — a field a consumer may ignore, rather than a fact dropped.
+    pub fn to_json_schema(&self) -> String {
+        let mut out = String::from("{\"name\":");
+        out.push_str(&json_string(&self.name));
+        out.push_str(",\"description\":");
+        out.push_str(&json_string(&self.description));
+        out.push_str(",\"parameters\":");
+        out.push_str(&self.params_schema());
+        out.push_str(",\"returns\":");
+        out.push_str(&ty_schema(&self.returns));
+        out.push('}');
+        out
+    }
+
+    /// The OpenAI-shaped tool list: `[{"type":"function","function":{…}}]`.
+    pub fn to_tool_calls(list: &[Interface]) -> String {
+        let mut out = String::from("[");
+        for (i, it) in list.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"type\":\"function\",\"function\":");
+            out.push_str(&it.to_json_schema());
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    /// The parameters as one JSON Schema object.
+    pub fn params_schema(&self) -> String {
+        let mut props = String::from("{");
+        let mut required: Vec<&str> = Vec::new();
+        for (i, p) in self.params.iter().enumerate() {
+            if i > 0 {
+                props.push(',');
+            }
+            props.push_str(&json_string(&p.name));
+            props.push(':');
+            props.push_str(&ty_schema(&p.ty));
+            if !p.optional {
+                required.push(&p.name);
+            }
+            let _ = &p.doc;
+        }
+        props.push('}');
+        let mut out = String::from("{\"type\":\"object\",\"properties\":");
+        out.push_str(&props);
+        out.push_str(",\"required\":[");
+        for (i, r) in required.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&json_string(r));
+        }
+        out.push_str("]}");
+        out
+    }
+}
+
+/// A score type as JSON Schema. `Any` is `{}` — the honest encoding of "the text
+/// says nothing about this", which is what a step the language does not own is.
+pub fn ty_schema(ty: &Ty) -> String {
+    match ty {
+        Ty::Int => "{\"type\":\"integer\"}".to_string(),
+        Ty::Text => "{\"type\":\"string\"}".to_string(),
+        Ty::Bool => "{\"type\":\"boolean\"}".to_string(),
+        Ty::Unit => "{\"type\":\"null\"}".to_string(),
+        Ty::List(inner) => format!("{{\"type\":\"array\",\"items\":{}}}", ty_schema(inner)),
+        Ty::Record => "{\"type\":\"object\"}".to_string(),
+        Ty::Any => "{}".to_string(),
+        Ty::Named(name) => format!("{{\"title\":{}}}", json_string(name)),
+        Ty::Union(members) => {
+            let mut out = String::from("{\"anyOf\":[");
+            for (i, m) in members.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&ty_schema(m));
+            }
+            out.push_str("]}");
+            out
+        }
+    }
+}

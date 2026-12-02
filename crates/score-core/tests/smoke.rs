@@ -3,13 +3,24 @@ use std::collections::BTreeMap;
 use score_core::{Graph, Ty, Value, exec, journal, parser, validate};
 
 /// The examples are claims that the surface can say something, and one of the
-/// things it can say is a step that leaves the graph. A host that answers every
-/// call with a short list is enough for that claim; what a real host does with
-/// `target` and `args` is not this crate's subject.
-struct AnyHost;
+/// things it can say is a step the run supplies. A layer over `std` that answers
+/// `recall` with a short list is enough for that claim; what a real layer does
+/// with the ports is not this crate's subject.
+struct AnyLayer;
 
-impl exec::Host for AnyHost {
-    fn invoke(&self, _node: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+impl score_core::MethodTable for AnyLayer {
+    fn signatures(&self) -> Vec<score_core::Interface> {
+        vec![
+            score_core::Interface::new(
+                "recall",
+                vec![score_core::Param::new("query", Ty::Text)],
+                Ty::List(Box::new(Ty::Text)),
+            )
+            .describe("recall, as this test implements it"),
+        ]
+    }
+
+    fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
         Ok(Value::List(vec![
             Value::Text("a".to_string()),
             Value::Text("b".to_string()),
@@ -17,10 +28,23 @@ impl exec::Host for AnyHost {
     }
 }
 
+/// `std` plus the one layer above it.
+fn bound_table() -> score_core::Methods {
+    score_core::Methods::std().layer(AnyLayer)
+}
+
 fn build(src: &str) -> Graph {
     let g = parser::parse(src).expect("parse");
     validate::validate(&g).expect("validate");
     g
+}
+
+/// The same program, and the same two gates: with the method table in play the
+/// parser and the validator ask no existence question at all (score ADR-0001), so
+/// this is `build` — the helper stays only so the tests read as what they are
+/// about.
+fn build_bound(src: &str) -> Graph {
+    build(src)
 }
 
 #[test]
@@ -1444,14 +1468,14 @@ fn every_example_runs() {
         }
         let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
         let src = std::fs::read_to_string(&path).expect("read");
-        let g = build(&src);
+        let g = build_bound(&src);
         let mut seed = BTreeMap::new();
         if let Some((node, value)) = entries.get(name) {
             let v = score_core::journal::value_text(value)
                 .unwrap_or_else(|e| panic!("{name}: the entry value: {e}"));
             seed.insert((node.to_string(), "out".to_string()), v);
         }
-        let run = exec::run_from_hosted(&g, false, &seed, 0, Some(&AnyHost))
+        let run = exec::run_from_methods(&g, false, &seed, 0, &bound_table())
             .unwrap_or_else(|e| panic!("{name} does not run: {e}"));
         assert!(
             !run.entries.is_empty(),
@@ -1701,7 +1725,7 @@ fn every_example_round_trips_through_source() {
             continue;
         }
         let src = std::fs::read_to_string(&path).expect("read");
-        let g = build(&src);
+        let g = build_bound(&src);
         let text = score_core::render::source(&g);
         let again =
             parser::parse(&text).unwrap_or_else(|e| panic!("{}: {e}\n{text}", path.display()));
@@ -1717,48 +1741,218 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
-fn a_call_out_is_answered_by_the_host_or_refused_by_name() {
-    let g = build(include_str!("../../../examples/invoke.score"));
+fn a_step_the_table_lacks_is_the_tables_answer_at_the_firing() {
+    // `recall` is not the language's: it is whatever the run's table puts under
+    // that name. The parser reads it, the validator lets it stand, and the table
+    // answers it — or does not, in its own words, when the step fires.
+    let g = build_bound(include_str!("../../../examples/bound.score"));
 
-    // No host: the node is named and the reason is the host, not a typo. That is
-    // the difference between "you spelled it wrong" and "this run cannot reach
-    // the world", and a program that needs the world must never look like it ran.
-    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("a run with no host");
-    assert!(
-        e.contains("`found`") && e.contains("calls out of the graph"),
-        "{e}"
+    // What the program asks for stays readable, because a caller composes its
+    // layers against exactly this list.
+    let wanted = score_core::needs(&g);
+    assert_eq!(wanted.len(), 1, "{wanted:?}");
+    assert_eq!(wanted[0].op, "recall");
+    assert_eq!(wanted[0].ports, vec!["query".to_string()]);
+    assert_eq!(wanted[0].out, "out");
+
+    // The language's own table has no `recall`, and says so where a reader looks:
+    // the node, the line, and the table's own sentence.
+    let e = exec::run(&g, false).expect_err("std has no recall");
+    assert!(e.contains("`hits` (line "), "{e}");
+    assert!(e.contains("no method `recall` in this table"), "{e}");
+
+    // A step nothing answers, on a path that never runs: the run finishes. The
+    // language assumes every name exists, so a dead path costs nothing — the
+    // same trade the caller makes when it checks the graph before loading it.
+    let cold = build_bound(
+        r#"a = lit(value: 1)
+b = collect(n: 2)
+a -> b<x|>
+hits = recall(query: b)
+hits -> len -> print
+"#,
     );
-    assert!(e.contains("has no host"), "{e}");
+    let run = exec::run(&cold, false).expect("a dead path is not a missing method");
+    assert!(
+        !run.order.iter().any(|n| n == "hits"),
+        "the step never fired: {:?}",
+        run.order
+    );
 
-    // A host that answers, and says what it was asked: the ports arrive as the
-    // program wired them, `target` as text and `args` as the record it wrote.
-    struct Echo(std::cell::RefCell<Vec<String>>);
-    impl exec::Host for Echo {
-        fn invoke(&self, node: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            self.0.borrow_mut().push(format!("{node}:{ports:?}"));
-            match ports.get("target") {
-                Some(Value::Text(t)) if t == "memory.recall" => Ok(Value::List(vec![
-                    Value::Int(1),
-                    Value::Int(2),
-                    Value::Int(3),
-                ])),
-                other => Err(format!("unexpected target {other:?}")),
-            }
+    // With the layer in place the ports arrive as the program wired them, and
+    // the value goes on to the next step like any other step's.
+    struct Echo(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl score_core::MethodTable for Echo {
+        fn signatures(&self) -> Vec<score_core::Interface> {
+            vec![score_core::Interface::new(
+                "recall",
+                vec![score_core::Param::new("query", Ty::Text)],
+                Ty::List(Box::new(Ty::Int)),
+            )]
+        }
+        fn invoke(&self, op: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            self.0.borrow_mut().push(format!("{op}:{ports:?}"));
+            Ok(Value::List(vec![
+                Value::Int(1),
+                Value::Int(2),
+                Value::Int(3),
+            ]))
         }
     }
-    let host = Echo(std::cell::RefCell::new(Vec::new()));
-    let run =
-        exec::run_from_hosted(&g, false, &BTreeMap::new(), 0, Some(&host)).expect("with a host");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let table = score_core::Methods::std().layer(Echo(seen.clone()));
+    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("with a layer");
     assert_eq!(
-        run.values.get(&("count".to_string(), "out".to_string())),
+        run.values.get(&("n".to_string(), "out".to_string())),
         Some(&Value::Int(3)),
-        "the host's answer went on to the next step"
+        "the layer's answer went on to the next step"
     );
-    let seen = host.0.borrow();
-    assert_eq!(seen.len(), 1, "one fire is one call: {seen:?}");
-    assert!(seen[0].starts_with("found:"), "{}", seen[0]);
-    assert!(seen[0].contains("memory.recall"), "{}", seen[0]);
+    // One fire is one call: the answer is a value in the run, so the steps after
+    // it read a value rather than calling again.
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "one fire, one call: {seen:?}");
+    assert!(seen[0].starts_with("recall:"), "{}", seen[0]);
     assert!(seen[0].contains("上周的预算"), "{}", seen[0]);
+}
+
+#[test]
+fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
+    // A layer is a name list (or globs) plus a way to run one. The stack is asked
+    // in order, so an earlier layer shadows a later one — including `std`, which
+    // is why a caller may redefine `len` and a run that brings nothing else still
+    // behaves like the language.
+    struct Tag(&'static str, Vec<String>);
+    impl score_core::MethodTable for Tag {
+        fn signatures(&self) -> Vec<score_core::Interface> {
+            self.1
+                .iter()
+                .map(|n| score_core::Interface::new(n, Vec::new(), Ty::Any))
+                .collect()
+        }
+        fn invoke(&self, op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            Ok(Value::Text(format!("{}:{op}", self.0)))
+        }
+    }
+    let table = score_core::Methods::new()
+        .layer(Tag("net", vec!["http.*".to_string()]))
+        .layer(score_core::Std)
+        .fallback(Tag("rest", vec!["*".to_string()]));
+
+    // First match wins, `*` last — and each hit says which layer and what shape.
+    let (layer, sig) = table.resolve("http.get").expect("http.*");
+    assert_eq!((layer, sig.name.as_str()), (0, "http.*"));
+    assert_eq!(table.resolve("len").expect("std").0, 1);
+    let (layer, sig) = table.resolve("recall").expect("the fallback");
+    assert_eq!((layer, sig.name.as_str()), (2, "*"));
+    // The declared shape travels with the hit: `len`'s parameters are std's.
+    let len = table.interface("len").expect("std declares len");
+    assert_eq!(len.params.len(), 1, "{len:?}");
+    // std still runs through the stack: an arity error is std's own, from below
+    // the network layer that did not claim the name.
+    let e = table.invoke("len", &BTreeMap::new()).expect_err("len needs an argument");
+    assert!(!e.contains("no method"), "{e}");
+    assert_eq!(
+        table.invoke("http.get", &BTreeMap::new()).unwrap(),
+        Value::Text("net:http.get".to_string())
+    );
+    // What no layer names falls to the fallback, which answers everything.
+    assert_eq!(
+        table.invoke("recall", &BTreeMap::new()).unwrap(),
+        Value::Text("rest:recall".to_string())
+    );
+
+    // A denied name is not offered by the layers it was denied on: it keeps
+    // falling. `store.*` here is the sandbox's, and the fallback is what decides
+    // what happens to it.
+    let table = score_core::Methods::std().deny("len");
+    let e = table.invoke("len", &BTreeMap::new()).expect_err("denied");
+    assert!(e.contains("denied"), "{e}");
+
+    // And the whole thing on a graph: a program naming something the table has
+    // never heard of still runs, because the fallback answers it.
+    let g = build(r#"x = anything(q: 1)
+x -> print
+"#);
+    let table = score_core::Methods::new().fallback(Tag("rest", vec!["*".to_string()]));
+    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("a fallback");
+    assert_eq!(
+        run.values.get(&("x".to_string(), "out".to_string())),
+        Some(&Value::Text("rest:anything".to_string())),
+        "the fallback answered the step"
+    );
+}
+
+#[test]
+fn a_declared_interface_types_the_node_that_calls_it() {
+    // The node is the method's interface: a layer that declares `query: Text`
+    // makes that parameter a port with a type, so a program that wires an `Int`
+    // into it is refused before it runs — by the table the run would have used,
+    // not by a list the language keeps.
+    struct Typed;
+    impl score_core::MethodTable for Typed {
+        fn signatures(&self) -> Vec<score_core::Interface> {
+            vec![score_core::Interface::new(
+                "recall",
+                vec![score_core::Param::new("query", Ty::Text)],
+                Ty::List(Box::new(Ty::Text)),
+            )]
+        }
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            Ok(Value::List(Vec::new()))
+        }
+    }
+    let table = score_core::Methods::std().layer(Typed);
+
+    let good = parser::parse("hits = recall(query: \"x\")\nn = len(x: hits)\n").expect("parse");
+    validate::validate_with(&good, &table).expect("a text query is what the method takes");
+
+    let bad = parser::parse("hits = recall(query: 1)\n").expect("parse");
+    let e = validate::validate_with(&bad, &table).expect_err("an Int query");
+    assert!(e.contains("query"), "{e}");
+    // And the same program against a table with no declaration is not an error:
+    // nobody said what the shape is, so nothing is claimed.
+    let quiet = score_core::Methods::std();
+    validate::validate_with(&bad, &quiet).expect("no declared shape, no check");
+}
+
+#[test]
+fn a_caller_can_describe_what_it_brings_and_read_json_back() {
+    // The tool list a caller builds from `needs`, and the rendering a model or a
+    // schema consumer takes. Both are library code: the interpreter never reads
+    // either.
+    let g = build_bound(include_str!("../../../examples/bound.score"));
+    let interfaces: Vec<score_core::Interface> = score_core::needs(&g)
+        .iter()
+        .map(|n| {
+            score_core::Interface::new(
+                &n.op,
+                n.ports
+                    .iter()
+                    .map(|p| score_core::Param::new(p, Ty::Text))
+                    .collect(),
+                Ty::List(Box::new(Ty::Text)),
+            )
+            .describe("recall, as this deployment implements it")
+        })
+        .collect();
+    let schema = score_core::Interface::to_tool_calls(&interfaces);
+    assert!(schema.contains("\"name\":\"recall\""), "{schema}");
+    assert!(schema.contains("\"query\""), "{schema}");
+    assert!(schema.contains("\"required\":[\"query\"]"), "{schema}");
+    assert!(schema.contains("\"type\":\"array\""), "{schema}");
+
+    // The value face the other way: a host that is not Rust hands text, score
+    // hands back its own value, and the two round-trip.
+    let v = score_core::value::from_json(r#"{"hits": [1, 2, "three", null, {"k": true}]}"#)
+        .expect("read");
+    let Value::Record(fields) = &v else {
+        panic!("a record: {v:?}");
+    };
+    assert_eq!(fields["hits"].to_json(), r#"[1,2,"three",null,{"k":true}]"#);
+    // A float is refused by name: the language has integers, and rounding would
+    // be the reader inventing an answer.
+    let e = score_core::value::from_json("1.5").expect_err("a float");
+    assert!(e.contains("integers only"), "{e}");
 }
 
 #[test]
@@ -4295,20 +4489,21 @@ fn a_declaration_is_read_before_the_lines_that_use_it() {
         ])))
     );
 
-    // A def whose header does not read is the one case the pre-read cannot
-    // cover, so the name is reported with the line that failed.
+    // A def whose header does not read: the call site is a name like any other
+    // now (score does not refuse names), so the failure is the header's own, at
+    // the line that failed.
     let e = parser::parse(
         "n = lit(value: 1)\nm = foo(x: n)\n\ndef foo(x Int) {\n  out = id(v: x)\n}\n",
     )
     .expect_err("a header that does not read");
-    assert_eq!(
-        e,
-        "line 2: unknown operator or def `foo` — `foo` is on line 4, but that line does not read as a def header; a call needs the parameters from it"
-    );
+    assert_eq!(e, "line 4: `def foo`: `x` needs `: Type`");
 
-    // A name that is not a def anywhere is a typo, and reads like one.
-    let e = parser::parse("n = lit(value: 1)\nm = nosuch(x: n)\n").expect_err("a typo");
-    assert_eq!(e, "line 2: unknown operator or def `nosuch`");
+    // A name nothing declares is a step like any other — read, not refused. What
+    // answers it is the run's table, and the table is not here.
+    let g = parser::parse("n = lit(value: 1)\nm = nosuch(x: n)\n").expect("a name is a name");
+    let e = exec::run(&g, false).expect_err("std has no `nosuch`");
+    assert!(e.contains("`m` (line 2)"), "{e}");
+    assert!(e.contains("no method `nosuch`"), "{e}");
     let e = parser::parse("xs = range(n: 2)\nys = map(xs: xs, f: nosuch)\n").expect_err("a typo");
     assert_eq!(e, "line 2: `map` needs a def as `f`; `nosuch` is not one");
 

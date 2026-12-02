@@ -1,0 +1,97 @@
+# 0001 — 方法表：语言不区分算子和工具
+
+**状态**：在用（2026-12-02）。已落地：方法表、层、glob、deny、fallback。未落地：挂起点（`Answer::Pending`）。**日期**：2026-12-02
+
+设计与动机在 [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)。跨仓的三段：effector `docs/adr/0007-a-carrier-gets-a-table.md`、aura `docs/adr/0055-the-table-is-the-hosts.md`、gravity `docs/adr/0019-schematic-becomes-score.md`。
+
+## 背景
+
+score 的每一步原先都在语言内部算：算子表封闭，值进 journal，重放不需要第二次正确的计算。这个形状让 run 可审计，也让图碰不到世界。把工具做成算子会让算子表变成注册表；让图只有一头一尾会把编排推回宿主。
+
+第三条路：一个节点写的名字，交给一张**按层叠起来的方法表**去回答。名字是不是"算子"不重要——语言自己不区分。
+
+## 裁决
+
+**裁决 —— 每个名字都交给 `Methods`：一层层问，先匹配先答。语言自己的算子就是最底一层（`Std`）。没有"工具"这个类别，也没有"存在与否"这个问题：表里没有就是表的答案。**
+
+### 1. 出口
+
+```rust
+pub trait MethodTable {
+    /// 这层提供哪些接口：名字（可以是 glob：`recall`、`http.*`、`*`）、
+    /// 参数（名 + 类型 + 可选 + 说明）、返回类型、出端口、描述。
+    fn signatures(&self) -> Vec<Interface>;
+    /// 回答一次发火：程序写的名字，接到的值
+    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String>;
+}
+
+pub struct Methods { /* layers, index: Vec<(层, Interface)>, deny */ }
+```
+
+声明形状与执行是同一个接口的两半：`signatures()` 是这层"是谁"，`invoke` 是"怎么做"。所以**节点就是方法的接口**——一层的参数名就是端口名，返回类型就是这个节点的出端口类型；`*` 兜底层声明一个空参数的接口，意思是"端口由节点自己说"，与语言一无所知时的 `Any` 是同一个东西。
+
+- `Methods::std()` = 语言自己的算子那一层。`run` / `run_from` / `resume` 的默认就是它，所以不带来任何东西的调用方行为和以前一样。
+- `.layer(t)` 可以叠任意多次，**按加入顺序问**：先加的遮盖后加的，所以调用方可以把 `std` 放在任何位置，或者覆盖 `len`。
+- `.deny(pattern)` 把名字或 glob 标成本表不提供：匹配时跳过，继续往下落（沙箱用）。要彻底禁止，由 fallback 按名拒绝。
+
+### 2. fallback：不需要 `method_missing` 这个名字
+
+```rust
+Methods::new()
+    .layer(Network)      // index: ["http.*"]
+    .layer(Std)          // index: 全部算子
+    .fallback(Aura)      // index: ["*"]
+```
+
+`fallback` 只是 `layer` 的糖，语义写在一处：**它答前面都没答的**。它声明的接口通常是单个 `*`、没有参数。之所以不需要一个叫 `method_missing` 的钩子：`invoke` 本来就收到名字，所以"负责剩下的"天然是一个层，而不是层里的一个方法。名字也就不用发明——层叫 fallback，模式是 `*`。
+
+匹配支持 `*`（任意串）与 `?`（一个字符），别的一律按字面。
+
+### 3. 语言不问存在
+
+- 解析接受任何名字（`unknown operator or def` 这条拒绝没有了）：一个调用就是一次方法调用，端口是节点自己写的那几个。
+- 校验不查存在，但用得上形状：`validate_with(g, &methods)` 拿这层声明的接口给节点定端口与类型（`hits = recall(query: 1)` 在声明了 `query: Text` 的表下会被拒，在没声明的表下不吭声）；没人声明形状的，端口就是节点写的那些，类型 `Any`。
+- 执行时问表：没有层匹配就是表的话——"no method `x` in this table"，run 失败，报文由驱动层加上节点与行号。
+- 所以 `score` 内部不处理"工具不存在"：它当作都存在。**调用方才知道工具有没有**：它可以在装载前用 `needs(g)` 对着自己的表检查，发现缺就停、或者对外报错；`score` 对此无感。
+- 能恢复就继续：答案回来，run 接着跑；`score` 只是又收到一个值。
+
+### 4. 调用方侧的工具（保留，但不是接缝）
+
+- `needs(g) -> Vec<Needs{op, ports, out}>`：程序要的每个非语言名字、它被接上的端口名、它的出端口。描述，不是声明，解释器从不消费。
+- `interface::{Param, Interface}` + `to_json_schema()` / `to_tool_calls(&[Interface])`：调用方描述自己带来什么（名字、参数类型、返回、描述），渲染成 JSON Schema 或函数调用形状。库函数，解释器从不读。
+- `Value::from_json(&str)` / `to_json()`：非 Rust 宿主交出/收回 JSON 文本。浮点按名拒绝（语言只有整数）。
+
+### 5. 异步：语言不变 async（未落地）
+
+今天宿主可以阻塞（载体在阻塞线程上跑，`ctx.invoke` 就这么做）。下一步是 `Answer::{Value, Pending}` + `resume_value(run, token, value)`：run 带 token 停下、进 journal，答案回来再续。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。
+
+## 后果
+
+- **没有编译期存在性检查**：名字错了在发火时才失败。这是"语言不知道表"的必然，也是调用方用 `needs` 提前查的理由。
+- **层顺序是语义**：同一个名字放不同的层就是不同的程序行为。调用方要为此负责，且必须把表连同 journal 一起记住（同一个 run 续跑时用同一张表）。
+- **错误文本由表给**：`no method` 是 `Methods` 的话，容器/算子的错误仍是 `ops` 的话，都会被驱动层补上节点与行号。
+- **`std` 成为一个可拆的集合**：现在是 `ops::names()` 的一层；要拆成 `std` / `rand` / … 只是多几个层，CLI 按需叠。
+
+## 不做
+
+- 不做 `method_missing` 钩子：fallback 层已经覆盖。
+- 不做名称声明的语法（`extern`），不做存在性检查。
+- 不做流：一步一值。
+
+## 验收
+
+```
+cargo test                    # smoke 170、score-cli 26、doctests 3 + methods 1
+cargo clippy --all-targets -- -D warnings
+```
+
+守它的四个测试：`a_step_the_table_lacks_is_the_tables_answer_at_the_firing`（std 没有 `recall` 时按名失败并带节点；死路径上的陌生名字不花代价；叠一层后值继续往下流、一次发火一次调用）；`layers_shadow_each_other_and_the_fallback_takes_the_rest`（`http.*` → 第一层、`len` → std、陌生名字 → `*`、deny 后落空）；`a_declared_interface_types_the_node_that_calls_it`（声明了 `query: Text` 的层让 `recall(query: 1)` 在校验期被拒，同一张图在没声明的表下不吭声）；`a_caller_can_describe_what_it_brings_and_read_json_back`（`needs` → `Interface` → `to_tool_calls`，`from_json` 往返与浮点拒绝）。
+
+CLI 只带 `std`，所以 `examples/bound.score` 在 CLI 里以 "no method `recall`" 失败——这是它的真实行为，在两处语料测试里钉住。
+
+## 相关记录
+
+- [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)：设计与动机。
+- effector `docs/adr/0007-a-carrier-gets-a-table.md`：载体把宿主的层接上来。
+- aura `docs/adr/0055-the-table-is-the-hosts.md`：宿主把名字变成 booth 调用；查不查归 Job。
+- gravity `docs/adr/0019-schematic-becomes-score.md`：谁写这些程序。

@@ -1,0 +1,5 @@
+# 语言里没有 `recall` 这一步：它是这次 run 带来的绑定
+# score 不知道它做什么，只知道端口是什么形状、值进 journal 后不再重算
+hits = recall(query: "上周的预算")
+n = len(x: hits)
+n -> print

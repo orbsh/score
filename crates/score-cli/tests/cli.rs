@@ -319,12 +319,13 @@ fn a_run_is_the_same_run_twice() {
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (code, once, err) = run(&refs);
-        if src.contains("invoke(") {
-            // A program that calls out has no world in the CLI, and the refusal
-            // names the node: running it twice is not the question, being told
-            // why it cannot run is.
-            assert_ne!(code, 0, "{name}: a call out ran anyway: {once}");
-            assert!(err.contains("has no host"), "{name}: {err}");
+        if name == "bound.score" {
+            // The CLI's table is `std` and nothing else, so a step the language
+            // does not have fails at the firing, in the table's words, naming the
+            // node. Running it twice is not the question here.
+            assert_ne!(code, 0, "{name}: a bound step ran anyway: {once}");
+            assert!(err.contains("no method `recall`"), "{name}: {err}");
+            assert!(err.contains("`hits`"), "{name}: {err}");
             continue;
         }
         assert_eq!(code, 0, "{name}: {err}");
@@ -633,11 +634,14 @@ fn every_example_runs() {
         }
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (code, out, err) = run(&refs);
-        if src.contains("invoke(") {
-            // Same claim as above, from the other side: the CLI has no world, so
-            // a graph that calls out is refused by name and says which node.
-            assert_ne!(code, 0, "{name} ran a call out: {out}");
-            assert!(err.contains("has no host"), "{name}: {err}");
+        if name == "bound.score" {
+            // Same claim as above, from the other side: the CLI's table has no
+            // `recall`, and says so at the firing rather than at the text.
+            assert_ne!(code, 0, "{name} ran a bound step: {out}");
+            assert!(
+                format!("{err}{out}").contains("no method `recall`"),
+                "{name}: {err}{out}"
+            );
             continue;
         }
         assert_eq!(code, 0, "{name} did not run: {err}{out}");
