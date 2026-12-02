@@ -123,7 +123,7 @@ fn attrs(a: Option<&Attrs>) -> String {
             for (name, value) in a {
                 match value {
                     Some(v) => {
-                        let _ = write!(out, " @{name}(\"{v}\")");
+                        let _ = write!(out, " @{name}({})", quoted(v));
                     }
                     None => {
                         let _ = write!(out, " @{name}");
@@ -397,7 +397,7 @@ fn decl_attrs(out: &mut String, a: Option<&Attrs>) {
         for (name, value) in a {
             match value {
                 Some(v) => {
-                    let _ = writeln!(out, "@{name}(\"{v}\")");
+                    let _ = writeln!(out, "@{name}({})", quoted(v));
                 }
                 None => {
                     let _ = writeln!(out, "@{name}");
@@ -407,24 +407,29 @@ fn decl_attrs(out: &mut String, a: Option<&Attrs>) {
     }
 }
 
+/// Text as the reader writes it. Everything that is rendered goes through this,
+/// a value and an attribute alike: `@doc("a "quoted" word")` is not a program
+/// that reads back, and a file this tool wrote should read back.
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// A literal that parses back to the same value: text is quoted and escaped,
 /// which the display form does not bother with.
 fn literal(v: &Value) -> String {
     match v {
-        Value::Text(s) => {
-            let mut out = String::from("\"");
-            for c in s.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\t' => out.push_str("\\t"),
-                    other => out.push(other),
-                }
-            }
-            out.push('"');
-            out
-        }
+        Value::Text(s) => quoted(s),
         // A list or a record is written out the way the reader writes it, and
         // its parts go back through this function: printing the value's own
         // `Display` loses the quotes, and `{sku: a}` does not read back.

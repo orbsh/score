@@ -1620,6 +1620,63 @@ fn every_prefix_of_a_journal_resumes_to_the_same_end() {
 }
 
 #[test]
+fn every_shape_is_written_out_the_way_it_reads_back() {
+    // `source` promises a file this tool wrote reads back into the same graph.
+    // The examples cover the shapes a reader meets, so these are the ones where
+    // writing is easy to get wrong rather than reading: text that holds the
+    // quote and the backslash that delimit it, a value's own spelling for an
+    // empty list, an empty record, a negative number and the largest one, and
+    // an attribute whose value is quoted text — an attribute was written out
+    // raw, so `@doc("says "hi"")` came back as a parse error.
+    let cases: [(&str, &str); 5] = [
+        (
+            "an attribute whose value is quoted text",
+            "@doc(\"says \\\"hi\\\" to whoever, and back\\\\slash\")\n\
+             n = lit(value: 1)\nprint(value: n)\n",
+        ),
+        (
+            "text that holds its own delimiters",
+            "t = lit(value: \"a \\\"quoted\\\" word\")\nu = lit(value: \"back\\\\slash\")\n\
+             v = lit(value: \"line\\nbreak\\ttab\")\nprint(value: t)\nprint(value: u)\nprint(value: v)\n",
+        ),
+        (
+            "the shapes a value can have",
+            "e = lit(value: [])\nr = lit(value: {})\nz = lit(value: -7)\n\
+             big = lit(value: 9223372036854775807)\nprint(value: e)\nprint(value: r)\n\
+             print(value: z)\nprint(value: big)\n",
+        ),
+        (
+            "nested literals and a count taken from a name",
+            "k = lit(value: 2)\na1 = lit(value: 1)\nc = collect(n: k)\na1 -> c<x|>\n\
+             x = lit(value: [{a: [1, 2]}, {a: []}])\nprint(value: c)\nprint(value: x)\n",
+        ),
+        (
+            "a chain, an unnamed step and a gate",
+            "n = lit(value: 8)\nn -> half -> print\ng = add(a: n, b: n, when: false)\n\
+             print(value: g)\ndef half(x: Int) -> (out: Int) {\n  two = lit(value: 2)\n\
+             \x20 out = div(a: x, b: two)\n}\n",
+        ),
+    ];
+    for (what, src) in cases {
+        let g = build(src);
+        let text = score_core::render::source(&g);
+        let again = parser::parse(&text).unwrap_or_else(|e| panic!("{what}: {e}\n{text}"));
+        assert_eq!(
+            g.fingerprint(),
+            again.fingerprint(),
+            "{what}: the source changed the graph\n{text}"
+        );
+        // The listing writes the same values, and an attribute is part of what
+        // the listing shows, so it goes through the same spelling.
+        let listed = score_core::render::graph_text(&g);
+        assert!(
+            !listed.contains("\"hi\""),
+            "{what}: the listing left a quote unescaped\n{listed}"
+        );
+    }
+}
+
+#[test]
 fn every_example_round_trips_through_source() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut seen = 0;
