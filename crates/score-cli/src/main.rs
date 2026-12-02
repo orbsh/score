@@ -56,6 +56,12 @@ fn main() -> ExitCode {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;
             }
+            // `--trace=x` says it takes no value; `--help=x` used to be reported
+            // as an unknown flag, which is the one thing it is not.
+            "--help" | "-h" => {
+                eprintln!("`{flag}` takes no value");
+                return ExitCode::from(2);
+            }
             "--trace" if inline.is_none() => {
                 trace = true;
                 if !run_flags.contains(&"--trace") {
@@ -135,6 +141,14 @@ fn main() -> ExitCode {
     }
     let cmd = &positional[0];
     let path = &positional[1];
+    // The command line is judged before the file is opened: a mistyped command
+    // used to be reported after parsing — or, with a file that could not be
+    // read, not at all, so a typo in the command came back as an error about a
+    // program the reader never asked to run.
+    if !matches!(cmd.as_str(), "validate" | "graph" | "source" | "run") {
+        eprintln!("unknown command `{cmd}`");
+        return ExitCode::from(2);
+    }
     if cmd != "run"
         && let Some(flag) = run_flags.first()
     {
@@ -313,10 +327,8 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        other => {
-            eprintln!("unknown command `{other}`");
-            ExitCode::from(2)
-        }
+        // The command was checked before the file was read.
+        _ => unreachable!("the command line is checked before the file is opened"),
     }
 }
 

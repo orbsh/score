@@ -29,6 +29,42 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
+fn a_mistake_about_the_command_line_is_answered_before_the_file() {
+    // The command used to be dispatched after the file was read and parsed, so a
+    // typo in the command came back as an error about the program — and with a
+    // file that could not be read at all, the typo was never mentioned. A usage
+    // mistake is a usage mistake whatever is on disk.
+    let (code, out, err) = run(&["grahp", "/nonexistent/x.score"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("unknown command `grahp`"), "{err}");
+    assert!(
+        !err.contains("cannot read"),
+        "the file was read anyway: {err}"
+    );
+
+    // Even when the file would have failed on its own.
+    let broken = tmp("typo_command.score");
+    std::fs::write(&broken, "x = broken(\n").expect("write");
+    let (code, out, err) = run(&["grahp", broken.to_str().expect("path")]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("unknown command `grahp`"), "{err}");
+    assert!(
+        !err.contains("parse error"),
+        "the file was parsed anyway: {err}"
+    );
+
+    // A known flag is not an unknown one, even when it is given a value it does
+    // not take: `--trace=x` already said so, and `--help=x` said "unknown flag".
+    let (code, out, err) = run(&["--help=x"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("`--help` takes no value"), "{err}");
+    assert!(!err.contains("unknown flag"), "{err}");
+}
+
+#[test]
 fn a_journal_that_cannot_be_written_is_refused_before_the_run() {
     // The path was checked after the run, so the program printed everything it
     // had to say and was then told its journal went nowhere.
