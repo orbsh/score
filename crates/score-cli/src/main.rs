@@ -208,6 +208,21 @@ fn main() -> ExitCode {
                 back = Some(entries);
             }
 
+            // A journal path that cannot be written is a mistake about the
+            // command line, not about the program: it is found before the run,
+            // not after the run has printed everything it had to say. Opening
+            // in append mode checks the path without truncating a journal that
+            // is already there.
+            if let Some(path) = &journal_out
+                && let Err(e) = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+            {
+                eprintln!("cannot write {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+
             match exec::input_seed(&graph, &inputs) {
                 Ok(given) => seed.extend(given),
                 Err(e) => {

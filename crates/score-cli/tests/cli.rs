@@ -29,6 +29,28 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
+fn a_journal_that_cannot_be_written_is_refused_before_the_run() {
+    // The path was checked after the run, so the program printed everything it
+    // had to say and was then told its journal went nowhere.
+    let sum = example("sum.score");
+    let (code, out, err) = run(&["run", &sum, "--journal", "/nonexistent/dir/x.jsonl"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "the run happened anyway:\n{out}");
+    assert!(err.starts_with("cannot write "), "{err}");
+
+    // A journal already on that path keeps its content when the run fails: the
+    // check opens for append rather than truncating.
+    let path = tmp("kept.jsonl");
+    std::fs::write(&path, "keep me\n").expect("write");
+    let broken = tmp("broken.score");
+    std::fs::write(&broken, "boom = div(a: 1, b: 0)\n").expect("write");
+    let flag = format!("--journal={}", path.display());
+    let (code, _, err) = run(&["run", broken.to_str().expect("path"), &flag]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "keep me\n");
+}
+
+#[test]
 fn asking_for_help_is_not_a_mistake() {
     // Asking is not a misuse: it goes to stdout and exits 0, unlike every other
     // way the command line can be wrong.

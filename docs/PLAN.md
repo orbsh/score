@@ -16,7 +16,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：131 测试（smoke 121 + cli 7 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：132 测试（smoke 121 + cli 8 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
@@ -52,7 +52,7 @@
 ## 日志与续跑
 
 - 日志是每次发火一行 JSON（`seq`、`node`、`op`、`port`、`value`），头部带图的指纹与这次 run 在入口拿到的值（`{"version":3,"graph":…,"in":{…}}`）。`op` 就是节点携带的算子名——一次调用记在它的 def 名下，续跑才拿它和图对上。只记根帧：def 体里发多少次火都只合成一条。`version 2` 的旧日志仍读得进来（`in` 为空）。
-- 续跑**重放投递**（`exec::resume`）：逐条重放每个 entry 的「落值 → 标记入参已用 → `collect` 扣批（`n` 从声明读）→ 沿边投递（守卫按当时的值重估）→ 从队列补位」，不重算任何节点。所以一个还压着未取走到达的槽，重放后仍然压着——打断在两次 `collect` 之间的程序能接着拿到它欠的那一批；`batch.score` 截在第 7 条以前是 `ok (0 steps)` 且少一批，现在 `[3,4]` 与整跑一致；测试 `a_journal_cut_between_two_batches_still_owes_the_second` 在截 2 / 4 / 6 条三处钉住「已记下的批 + 续跑产出的批 = 整跑的两批，各一次」。完整日志什么也不做；截断的环从停下的地方接着转。
+- 续跑**重放投递**（`exec::resume`）：逐条重放每个 entry 的「落值 → 标记入参已用 → `collect` 扣批（`n` 从声明读）→ 沿边投递（守卫按当时的值重估）→ 从队列补位」，不重算任何节点。所以一个还压着未取走到达的槽，重放后仍然压着——打断在两次 `collect` 之间的程序能接着拿到它欠的那一批；`batch.score` 截在第 7 条以前是 `ok (0 steps)` 且少一批，现在 `[3,4]` 与整跑一致；测试 `a_journal_cut_between_two_batches_still_owes_the_second` 在截 2 / 4 / 6 条三处钉住「已记下的批 + 续跑产出的批 = 整跑的两批，各一次」。完整日志什么也不做；截断的环从停下的地方接着转。**日志是跑完一次写的**（`fs::write`），所以真崩溃什么也不留，`--resume` 今天只能续手截的残片——要让它真能救崩溃，执行器得每发一次火就把 entry 交出来（`trace: bool` 换成回调），那是 `score-core` 的 API 改动，未做；命令行这一侧先补了「路径在开跑前验」（append 打开、不截断已存在的日志），写不了当场退 1，不再等输出印完才报。
 - 种子节点要不要再发火，用内核本来就有的判据：种子时记下它的 marks（`marks_of` 与 `next_action` 同一套算法，含「没有值的可选端口跳过」），此后 `fired == marks` 就不再发火，有新值落到它身上才发。`Frame::new` 里的 `settle_seeded` 统一做这件事，def 体帧（参数种子）也走同一条。
 - 指纹不同直接拒绝，所以改过的程序不会被拿旧值续跑；`--in` 与头部不一致也拒（换一个入口等于换一次 run 沿用同一段历史）。效果是读回来而不是重做：`rand` 把摇出的数记进日志，续跑接着用那个数。
 - 排队有上限：一个槽 1024 个等待值（`collect` 按自己的 `n` 抬到更高），超了报 `the producer runs ahead of its consumer` 并停。last-wins 不做——静默丢值会把速率不匹配藏起来。
