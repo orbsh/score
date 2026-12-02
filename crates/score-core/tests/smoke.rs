@@ -3628,7 +3628,7 @@ fn a_complaint_about_an_edge_says_which_line_it_is_on() {
     // one place for the whole loop now, and this holds every sentence to it.
     let ring = "n = lit(value: 3)\nseed = lit(value: 0)\nacc = add()\nseed -> acc<b|>\n\
                 n -> acc<a|>\nacc -> acc<b|>\nacc -[*]-> print<value|>\n";
-    let cases: [(&str, &str, &str, &str); 6] = [
+    let cases: [(&str, &str, &str, &str); 9] = [
         (
             "a type that does not fit",
             "t = lit(value: \"x\")\nn = add(a: 0, b: 0)\nt -> n<a|>\nb = lit(value: 1)\n\
@@ -3660,6 +3660,24 @@ fn a_complaint_about_an_edge_says_which_line_it_is_on() {
              n -> c\nprint(value: c)\n",
             "n -> c",
             "`c` is a `Circle`: a constructor is built from its fields",
+        ),
+        (
+            "a condition that is not Bool",
+            "xs = lit(value: 1)\nxs -[! out]-> print\n",
+            "xs -[! out]-> print",
+            "`!` wants Bool, got Int",
+        ),
+        (
+            "an `&&` with a side that is not Bool",
+            "xs = lit(value: 1)\nxs -[out > 1 && out]-> print\n",
+            "xs -[out > 1 && out]-> print",
+            "`&&` wants Bool, got Bool and Int",
+        ),
+        (
+            "an `||` with a side that is not Bool",
+            "xs = lit(value: 1)\nxs -[out > 1 || out]-> print\n",
+            "xs -[out > 1 || out]-> print",
+            "`||` wants Bool, got Bool and Int",
         ),
         (
             "an edge into a match",
