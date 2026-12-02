@@ -155,6 +155,198 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
     }
 
     for e in &g.edges {
+        let at = e.line;
+        // An edge is written on one line, and every complaint about it is a
+        // complaint about that line. Adding the line once here — the way the node
+        // loop above does — keeps it out of eight sentences that each have to
+        // remember: a guard's sentence carried the line while a type that does
+        // not fit, a node that does not exist and a port that is not there came
+        // back with no line at all.
+        let checked = (|| -> Result<(), String> {
+            let sn = by_name
+                .get(e.from.0.as_str())
+                .ok_or_else(|| format!("edge from unknown node `{}`", e.from.0))?;
+            let tn = by_name
+                .get(e.to.0.as_str())
+                .ok_or_else(|| format!("edge to unknown node `{}`", e.to.0))?;
+            let tports = ports(g, &tn.op);
+            if g.ctors.contains_key(&sn.op) && e.from.1 != sn.op {
+                return Err(format!(
+                    "`{}` only has the port `{}`, not `{}`",
+                    sn.op, sn.op, e.from.1
+                ));
+            }
+            if g.structs.contains_key(&sn.op) && e.from.1 != "out" {
+                return Err(format!("`{}` only has the port `out`", sn.op));
+            }
+            let sty = known_ty(g, &by_name, sn, 0);
+            if g.ctors.contains_key(&tn.op) || g.structs.contains_key(&tn.op) {
+                return Err(format!(
+                    "`{}` is a constructor; it takes no input edge",
+                    tn.op
+                ));
+            }
+            let tty: Ty = if tn.op == "match" {
+                if e.to.1 != "on" {
+                    return Err(format!("`{}` only takes `on`", tn.name));
+                }
+                Ty::Any
+            } else {
+                let (ins, _) =
+                    tports.ok_or_else(|| format!("unknown operator or def `{}`", tn.op))?;
+                ins.iter()
+                    .find(|(p, _)| *p == e.to.1)
+                    .map(|(_, t)| t.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "`{}` has no input port `{}`; it takes {}",
+                            tn.op,
+                            e.to.1,
+                            ops::port_names(&ins)
+                        )
+                    })?
+            };
+            if !accepts(&tty, &sty) {
+                return Err(format!(
+                    "edge `{}.{}` -> `{}.{}` feeds {} into {}",
+                    e.from.0,
+                    e.from.1,
+                    e.to.0,
+                    e.to.1,
+                    sty.name(),
+                    tty.name()
+                ));
+            }
+            if reaches(g, &e.to.0, &e.from.0) && !matches!(e.guard, Guard::When(_)) {
+                return Err(format!(
+                    "edge `{}.{}` -> `{}.{}` closes a ring; a back edge ends on its condition: `-[out < 3]->`",
+                    e.from.0, e.from.1, e.to.0, e.to.1
+                ));
+            }
+            if let Guard::When(expr) = &e.guard
+                && let Some((_, outs)) = ports(g, &sn.op)
+            {
+                // The condition reads the port this edge leaves, and the checker's
+                // own type for that node is the sharper one — `lit` is `Int`, not
+                // `Any` — which is what makes a bad guard a reading error.
+                let outs: Vec<(String, Ty)> = outs
+                    .into_iter()
+                    .map(|(p, t)| {
+                        if p == e.from.1 {
+                            (p, sty.clone())
+                        } else {
+                            (p, t)
+                        }
+                    })
+                    .collect();
+                let names: Vec<String> = outs.iter().map(|(p, _)| p.clone()).collect();
+                check_expr(expr, &e.from.0, &names)?;
+                // The types as well, since both sides are known here: a guard that
+                // compares an Int port to a text, or that is not a Bool at all, used
+                // to be accepted and then die at the first arrival with a message
+                // naming no line. A reading error belongs to the reading.
+                let ty = ty_of_expr(expr, &outs)?;
+                if !accepts(&Ty::Bool, &ty) {
+                    return Err(format!("a condition must be Bool, got {}", ty.name()));
+                }
+            }
+            Ok(())
+        })();
+        checked.map_err(|m| place(at, m))?;
+    }
+
+    for n in &g.nodes {
+        let at = n.line;
+        let checked = (|| -> Result<(), String> {
+            if g.ctors.contains_key(&n.op) || g.structs.contains_key(&n.op) {
+                // A constructor's arguments were checked by the parser.
+                return Ok(());
+            }
+            if n.op == "match" {
+                check_match(g, n, &by_name)?;
+                return Ok(());
+            }
+            let (ins, outs) =
+                ports(g, &n.op).ok_or_else(|| format!("unknown operator or def `{}`", n.op))?;
+            if !outs.iter().any(|(p, _)| *p == n.out_port) && n.op != "param" {
+                return Err(format!(
+                    "`{}` has no output port `{}`; it leaves through {}",
+                    n.op,
+                    n.out_port,
+                    ops::port_names(&outs)
+                ));
+            }
+            if n.op == "get" {
+                check_field(g, &by_name, n)?;
+            }
+            for (port, arg) in &n.args {
+                if ops::is_variadic(&n.op) {
+                    if let Arg::Ref(r) = arg
+                        && !by_name.contains_key(r.as_str())
+                    {
+                        return Err(unknown(g, r));
+                    }
+                    continue;
+                }
+                // `when` is the node's own condition, not a port: it is a Bool it
+                // reads before it fires, and the parser already refused a def.
+                if port == "when" {
+                    let got = match arg {
+                        Arg::Lit(v) => type_of(v),
+                        Arg::Sub(_) => {
+                            return Err(format!("`{}.when` takes a value, not a def", n.name));
+                        }
+                        Arg::Ref(r) => {
+                            let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
+                            known_ty(g, &by_name, rn, 0)
+                        }
+                    };
+                    if !accepts(&Ty::Bool, &got) {
+                        return Err(format!("`{}.when` wants Bool, got {}", n.name, got.name()));
+                    }
+                    continue;
+                }
+                // A container's extra parameters are named after the def's
+                // parameters, not after the operator's ports; the parser has
+                // already checked them against the def.
+                let Some((_, want)) = ins.iter().find(|(p, _)| *p == port.as_str()) else {
+                    if ops::is_container(&n.op) {
+                        continue;
+                    }
+                    return Err(format!(
+                        "`{}` has no input port `{}`; it takes {}",
+                        n.op,
+                        port,
+                        ops::port_names(&ins)
+                    ));
+                };
+                if let Arg::Sub(sub) = arg {
+                    validate(&sub.graph)?;
+                    continue;
+                }
+                let got = match arg {
+                    Arg::Lit(v) => type_of(v),
+                    Arg::Sub(_) => Ty::Any,
+                    Arg::Ref(r) => {
+                        let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
+                        known_ty(g, &by_name, rn, 0)
+                    }
+                };
+                if !accepts(want, &got) {
+                    return Err(format!(
+                        "`{}.{port}` wants {}, got {}",
+                        n.name,
+                        want.name(),
+                        got.name()
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        checked.map_err(|e| place(at, e))?;
+    }
+
+    for e in &g.edges {
         let sn = by_name
             .get(e.from.0.as_str())
             .ok_or_else(|| format!("edge from unknown node `{}`", e.from.0))?;

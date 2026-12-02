@@ -1332,6 +1332,27 @@ fn parse_step(
                         _ => None,
                     }),
                     None => {
+                        // An edge into a node whose op is not an operator is a
+                        // mistake about that node, not about the operator table:
+                        // a constructor and a struct are built from their fields,
+                        // and a `match` takes its value in `on:`. Saying "not an
+                        // operator" sent the reader looking for a typo in a name
+                        // that was spelled right.
+                        if g.ctors.contains_key(&node_op) {
+                            return Err(format!(
+                                "`{op}` is a `{node_op}`: a constructor is built from its fields (`{op} = {node_op}(…)`), so it takes no input edge"
+                            ));
+                        }
+                        if g.structs.contains_key(&node_op) {
+                            return Err(format!(
+                                "`{op}` is a `{node_op}`: a struct is built from its fields (`{op} = {node_op}(…)`), so it takes no input edge"
+                            ));
+                        }
+                        if node_op == "match" {
+                            return Err(format!(
+                                "`{op}` is a `match`: what it matches on is an argument (`on: …`), and a match takes no input edge"
+                            ));
+                        }
                         return Err(format!(
                             "`{node_op}` is not an operator{}",
                             later(walk.defs, &node_op)

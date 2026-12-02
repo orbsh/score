@@ -3620,7 +3620,76 @@ fn a_type_is_checked_on_what_it_names() {
 }
 
 #[test]
-fn a_failure_names_the_line_the_node_is_written_on() {
+fn a_complaint_about_an_edge_says_which_line_it_is_on() {
+    // An edge is written on one line, and a reader's fix is on that line: widen a
+    // type, rename a port, add a condition. The guard's complaint carried the
+    // line while a type that does not fit, a port that is not there and a ring
+    // without a condition came back with no line at all — so the line is added in
+    // one place for the whole loop now, and this holds every sentence to it.
+    let ring = "n = lit(value: 3)\nseed = lit(value: 0)\nacc = add()\nseed -> acc<b|>\n\
+                n -> acc<a|>\nacc -> acc<b|>\nacc -[*]-> print<value|>\n";
+    let cases: [(&str, &str, &str, &str); 6] = [
+        (
+            "a type that does not fit",
+            "t = lit(value: \"x\")\nn = add(a: 0, b: 0)\nt -> n<a|>\nb = lit(value: 1)\n\
+             b -> n<b|>\nprint(value: n)\n",
+            "t -> n<a|>",
+            "edge `t.out` -> `n.a` feeds Text into Int",
+        ),
+        (
+            "a port that is not there",
+            "n = lit(value: 1)\np = print()\nn -> p<nope|>\n",
+            "n -> p<nope|>",
+            "`print` has no input port `nope`; it takes `value`",
+        ),
+        (
+            "a ring whose back edge has no condition",
+            ring,
+            "acc -> acc<b|>",
+            "edge `acc.out` -> `acc.b` closes a ring; a back edge ends on its condition",
+        ),
+        (
+            "a condition that compares two kinds",
+            "xs = lit(value: 1)\nxs -[out > \"x\"]-> print\n",
+            "xs -[out > \"x\"]-> print",
+            "`>` compares Int with Int or Text with Text, got Int and Text",
+        ),
+        (
+            "an edge into a constructor",
+            "enum Shape {\n  Circle { r: Int }\n}\nn = lit(value: 1)\nc = Circle(r: 1)\n\
+             n -> c\nprint(value: c)\n",
+            "n -> c",
+            "`c` is a `Circle`: a constructor is built from its fields",
+        ),
+        (
+            "an edge into a match",
+            "enum Shape {\n  Circle { r: Int }\n}\ndef show(r: Int) -> (out: Int) {\n\
+             \x20 out = add(a: r, b: 1)\n}\nc = Circle(r: 1)\n\
+             m = match(on: c, Circle: show)\nxs = lit(value: 1)\nxs -> m\nprint(value: m)\n",
+            "xs -> m",
+            "`m` is a `match`: what it matches on is an argument",
+        ),
+    ];
+    for (what, src, marker, want) in cases {
+        let line = src
+            .lines()
+            .position(|l| l.contains(marker))
+            .unwrap_or_else(|| panic!("{what}: no line holds {marker:?}"))
+            + 1;
+        // The refusal comes from one pass or the other — a constructor takes no
+        // input edge, and the parser is the first to know — so both are asked and
+        // the first answer is the one a reader would see.
+        let e = match parser::parse(src) {
+            Err(e) => e,
+            Ok(g) => validate::validate(&g).expect_err(what),
+        };
+        let want = format!("line {line}: {want}");
+        assert!(e.starts_with(&want), "{what}: wanted {want:?}, got {e:?}");
+    }
+}
+
+#[test]
+fn a_complaint_about_a_node_says_which_line_it_is_on() {
     // The line number is the one thing a reader can grep: a name the parser
     // invented (`print_1`) or a clone's (`ys/out`) is not in the file. So the
     // number is taken from the source itself here rather than written down, and
