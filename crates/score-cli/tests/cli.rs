@@ -277,6 +277,39 @@ fn a_run_is_the_same_run_twice() {
 }
 
 #[test]
+fn a_call_body_follows_its_call_one_frame_deeper() {
+    // The trace of a recursion is the run as it nests: the call has no line of its
+    // own, its body's firings follow indented two spaces a frame, and the same
+    // nodes appear again at each depth. Nothing held the indentation to anything.
+    let (code, out, err) = run(&["run", &example("recursion.score"), "--trace"]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some("five (lit) -> 5"),
+        "the root frame comes first: {out}"
+    );
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    assert!(
+        lines.iter().all(|l| indent(l) % 2 == 0),
+        "a trace is indented two spaces a frame:\n{out}"
+    );
+    // Six calls deep — 5, 4, 3, 2, 1, 0 — and the deepest line is the body's own
+    // node again, so the trace says how far the recursion went.
+    let deepest = lines.iter().map(|l| indent(l)).max().expect("lines");
+    assert_eq!(deepest, 12, "six calls, two spaces each:\n{out}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| indent(l) == 12 && l.trim_start().starts_with("zero (lit)")),
+        "the deepest frame is the body's first node:\n{out}"
+    );
+    // `ok (N steps)` counts the root frame only; the firings inside are in the
+    // trace and not in this number.
+    assert!(out.ends_with("ok (3 steps, 0 skipped)\n"), "{out}");
+}
+
+#[test]
 fn the_help_is_the_help() {
     // The flag list is the one place the tool explains itself, and it is read in a
     // hurry: what each command is, what each flag takes, which commands the flags

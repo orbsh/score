@@ -123,6 +123,25 @@ fn two_lists_of_different_element_types_make_one_list() {
 }
 
 #[test]
+fn a_recursion_with_no_arm_that_stops_is_stopped_by_its_frames() {
+    // The claim is that the ceiling is frames, not memory: a body that never takes
+    // an arm that stops it is refused at a thousand frames and named. Nothing
+    // asserted this, so a runaway recursion was only ever known to end somehow.
+    let g = build(
+        "def down(n: Int) -> (out: Int) {\n  m = sub(a: n, b: 1)\n  r = down(n: m)\n  \
+         out = id(v: r)\n}\nstart = lit(value: 3)\nnever = down(n: start)\n",
+    );
+    let e = match exec::run(&g, false) {
+        Ok(_) => panic!("a recursion with no way out must be stopped"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        e,
+        "`down` went more than 1000 frames deep; the recursion is not terminating"
+    );
+}
+
+#[test]
 fn a_body_may_take_more_than_the_element() {
     // A container hands the element to the body's first parameter (the
     // accumulator's second), and everything after that is named at the call site
