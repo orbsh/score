@@ -18,11 +18,12 @@
 - **入口的名字被一步占用时说清是谁**：`input a: Int` 后面写 `a = lit(value: 5)`，原来报 `` `a` is bound twice ``——把入口当成一次普通绑定。现在是 `` `a` is this program's input; a step cannot take that name ``，绑定两次仍报「bound twice」，`a_name_declared_twice_is_refused_not_overwritten` 里多了这一条。
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
+- **排版不进指纹**：声明写成一行或摊成多行、链写成 `x -> y<v|> -> z<v|>` 或拆成两行，指纹都一样（`layout_does_not_change_the_graph`）。这是日志能在程序被重新排版后仍然有效的原因——行号不进指纹，布局也不进。
 - **端口把值交给一支臂**：端口上只要有守卫，几条臂是一起判的——第一条成立的守卫拿走值，`[*]` 只在都不成立时拿（`exec::deliver` 的 `exclusive`），所以带守卫的环用 `[*]` 打印只得收尾一次；没有守卫时值送到每条边（扇出）。同一端口上第二条 `[*]` 现在 validate 期拒（以前静默跳过，`skipped` 里多一个节点），报文说清「第一条拿走守卫没拿的全部，其余永远不发火」。
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：145 测试（smoke 130 + cli 12 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：146 测试（smoke 131 + cli 12 + nonsense 3）、clippy `-D warnings` 0、42 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
@@ -34,7 +35,7 @@
 - 环靠条件终止：回边是带条件的臂，条件不成立那一轮不投递；初值来自同端口的普通边（没有单独的 seed 节点）。无条件回边被 validate 拒。条件永不失败的环是 service run（[92](ideas/92-streams-and-batches.md)），未做；100 万次发火上限只是解释器的安全网。
 - 递归用 `when:` 收住：任何节点都能带 `when: <Bool>`（节点自己的一根入参，不是端口），不成立就整轮不发火。`select` 是选值（两条臂都算完），与 `when` 不是一回事。汇合点是「一个参数的一条入边」：两路接进同一端口，哪条臂发火就用哪个值（[89](ideas/89-edges.md) 的 OR 汇合）。
 - 入口是声明：`input name: Type` 造一个没有入边的源节点，一个程序只能有一个；值由 run 给（`--in`），不给拒、类型不合也拒。`--in` 的名字先查：给一个没声明的名字报「it takes `budget`」（什么都不收的程序直说 it declares none），所以名字写错与值没给是两个问题、先答名字那个；`--in` 同名两遍直接拒。它是 `ops` 表里的一行但 `apply` 到它是错误——它不是一步，值只能来自 run。入口是静态与动态的交界：声明成 `struct` 的值按形状查（`admits()`，逐字段递归，**不设深度上限**——走的深度由声明本身决定，有上限就会悄悄停止检查），list 逐元素递归（错点出 `xs[1]` 这样的下标），和类型按变体查（标签必须属于这个和、字段必须是该变体声明的那些，`examples/policy.score` 的 `Order` 带着一个 `Tier` 字段从入口进来）。
-- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析；值按读者写法印——文本带引号、引用带 `@`、记录印成 `{sku: "a"}`），`source` 是源码（41 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
+- 导出两条出口：`graph` 是清单（分段、给人读、带 def 体，不保证能再解析；值按读者写法印——文本带引号、引用带 `@`、记录印成 `{sku: "a"}`），`source` 是源码（42 个 example 导回来指纹相同，测试钉住；`const` 也作为声明原样保留——`const` 不进指纹是有意的，值改了它就被替换进字面量，图本身变了）。
 - 属性只有 `@doc` / `@tag`；消费方是渲染与导出，不进指纹、不影响运行。能落的位置是声明（`def` / `enum` / `struct`）与一行里的第一个节点；字段上没有。
 - 声明可以写在一行（`enum S { A { x: Int } B { y: Int } }`、`struct P { n: Text, a: Int }`）或摊成多行，两种写法指纹相同。同名声明一律拒（见「报错」）。
 

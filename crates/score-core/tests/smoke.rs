@@ -1626,6 +1626,26 @@ fn a_call_is_journaled_under_its_defs_name() {
 }
 
 #[test]
+fn layout_does_not_change_the_graph() {
+    // A declaration on one line and the same declaration spread out are one
+    // declaration; a chain on one line and the same chain written down in steps
+    // are one graph. Line numbers and layout are not in the fingerprint, which
+    // is what lets a program be reformatted without its journal going stale.
+    let flat = build(
+        "enum S { A { x: Int } B { y: Int } }\nstruct P { n: Text, a: Int }\np = print()\nt = lit(value: 1)\nt -> p<value|>\n",
+    );
+    let spread = build(
+        "enum S {\n  A { x: Int }\n  B { y: Int }\n}\nstruct P {\n  n: Text,\n  a: Int\n}\np = print()\nt = lit(value: 1)\nt -> p<value|>\n",
+    );
+    assert_eq!(flat.fingerprint(), spread.fingerprint());
+
+    let chain = build("x = lit(value: 1)\ny = id()\nz = id()\nx -> y<v|> -> z<v|>\n");
+    let stepped = build("x = lit(value: 1)\ny = id()\nz = id()\nx -> y<v|>\n-> z<v|>\n");
+    assert_eq!(chain.fingerprint(), stepped.fingerprint());
+    assert_eq!(chain.edges.len(), 2);
+}
+
+#[test]
 fn a_name_declared_twice_is_refused_not_overwritten() {
     // Every one of these used to keep the second declaration and say nothing,
     // so the file said two things and the machine quietly picked one.
