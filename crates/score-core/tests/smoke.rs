@@ -794,6 +794,54 @@ fn collect_waits_for_n_then_fires_once() {
 }
 
 #[test]
+fn a_journal_cut_between_two_batches_still_owes_the_second() {
+    // A crash between two batches: the values that filled the first batch are on
+    // record, and so is the batch — but the ones queued behind it are only in
+    // the queue, which is not in the file. They have to come back, and a batch
+    // already taken must not happen twice.
+    let g = build(include_str!("../../../examples/batch.score"));
+    let full = exec::run(&g, false).expect("run");
+    let text = score_core::journal::write(g.fingerprint(), &full.entries);
+    let back = score_core::journal::read(&text).expect("read");
+    let batches = |entries: &[exec::Entry]| -> Vec<Value> {
+        entries
+            .iter()
+            .filter(|e| e.node == "batch")
+            .map(|e| e.value.clone())
+            .collect()
+    };
+    let first = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let second = Value::List(vec![Value::Int(3), Value::Int(4)]);
+    assert_eq!(batches(&full.entries), vec![first.clone(), second.clone()]);
+
+    // Cut after 2, 4 and 6 entries: before the first batch, after its four
+    // values, and after the batch itself. What was on record plus what the
+    // resume does is the whole run, in order, once each.
+    for cut_after in [2, 4, 6] {
+        let cut: Vec<exec::Entry> = back
+            .entries
+            .iter()
+            .filter(|e| e.seq <= cut_after)
+            .cloned()
+            .collect();
+        let again = exec::resume(&g, false, &cut, &BTreeMap::new(), cut.len()).expect("resume");
+        let mut seen = batches(&cut);
+        seen.extend(batches(&again.entries));
+        assert_eq!(
+            seen,
+            vec![first.clone(), second.clone()],
+            "cut at {cut_after}"
+        );
+        // The fifth value is still one short of a batch, as it was before.
+        assert!(
+            again.waiting.iter().any(|(node, _)| node == "batch"),
+            "cut at {cut_after}: {:?}",
+            again.waiting
+        );
+    }
+}
+
+#[test]
 fn zip_pairs_one_from_each_side_in_order() {
     let g = build(include_str!("../../../examples/zip.score"));
     let run = exec::run(&g, false).expect("run");
