@@ -852,7 +852,7 @@ fn text_comes_apart_and_goes_back_together() {
     let g = build(
         "line = trim(text: \"  a, b  \")\nparts = split(text: line, on: \", \")\n\
          dashed = replace(text: line, from: \", \", to: \"-\")\n\
-         has = contains(text: line, needle: \"b\")\nn = len(x: parts)\n",
+         found = contains(text: line, needle: \"b\")\nn = len(x: parts)\n",
     );
     let run = exec::run(&g, false).expect("run");
     let out = |run: &exec::Run, node: &str| {
@@ -869,7 +869,7 @@ fn text_comes_apart_and_goes_back_together() {
         ]))
     );
     assert_eq!(out(&run, "dashed"), Some(Value::Text("a-b".to_string())));
-    assert_eq!(out(&run, "has"), Some(Value::Bool(true)));
+    assert_eq!(out(&run, "found"), Some(Value::Bool(true)));
     assert_eq!(out(&run, "n"), Some(Value::Int(2)));
 
     // An empty text splits into one empty piece, so the pieces always join
@@ -2110,7 +2110,7 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
         ),
         (
             "def f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\nf = lit(value: 3)\n",
-            "`f` is already a def or a type; a step cannot take that name",
+            "`f` is already a def; a step cannot take that name",
         ),
         (
             "def f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\ndef f(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\n",
@@ -2126,7 +2126,7 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
         ),
         (
             "enum E { A }\nenum E { B }\n",
-            "`E` is already declared as something else",
+            "`E` is already an enum; an enum cannot take that name",
         ),
         (
             "enum E { A }\nenum F { A }\n",
@@ -2160,6 +2160,78 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
         (
             "@doc(\"a\")\n@doc(\"b\")\nx = lit(value: 1)\n",
             "`@doc` is given twice",
+        ),
+        // One name covers one thing, and the operators are in that namespace
+        // too: each of these used to be accepted, and the table read first won
+        // — `def add` made every `add(…)` in the file a call of that def, while
+        // `struct add` left the operator uncallable, and neither said a word.
+        (
+            "def add(a: Int, b: Int) -> (out: Int) {\n  out = mul(a: a, b: b)\n}\n",
+            "`add` is already an operator; a def cannot take that name",
+        ),
+        (
+            "struct add { a: Int, b: Int }\n",
+            "`add` is already an operator; a struct cannot take that name",
+        ),
+        (
+            "enum E { add { a: Int } }\n",
+            "`add` is already an operator; a variant cannot take that name",
+        ),
+        (
+            "add = lit(value: 1)\n",
+            "`add` is already an operator; a step cannot take that name",
+        ),
+        (
+            "const get = 1\n",
+            "`get` is already an operator; a const cannot take that name",
+        ),
+        (
+            "input add: Int\n",
+            "`add` is already an operator; the entry cannot take that name",
+        ),
+        // `match` is handled beside the operator table rather than in it, and
+        // its name is just as taken.
+        (
+            "match = lit(value: 1)\n",
+            "`match` is already an operator; a step cannot take that name",
+        ),
+        // The same namespace across the declarations themselves: whether the
+        // type or the value came first used to decide which one a use meant.
+        (
+            "struct Circle { r: Int }\nenum Shape { Circle { r: Int } }\n",
+            "`Circle` is already a struct; a variant cannot take that name",
+        ),
+        (
+            "def Foo(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\nenum E { Foo { x: Int } }\n",
+            "`Foo` is already a def; a variant cannot take that name",
+        ),
+        (
+            "Foo = lit(value: 1)\nenum E { Foo { x: Int } }\n",
+            "`Foo` is already a step; a variant cannot take that name",
+        ),
+        (
+            "S = lit(value: 1)\nenum S { A { x: Int } }\n",
+            "`S` is already a step; an enum cannot take that name",
+        ),
+        (
+            "enum E { A { x: Int } }\nconst A = 1\n",
+            "`A` is already a variant of `E`; a const cannot take that name",
+        ),
+        (
+            "input Circle: Int\nstruct Circle { r: Int }\n",
+            "`Circle` is already this program's input; a struct cannot take that name",
+        ),
+        // A parameter is a name in the body's graph, and it is checked there:
+        // `add(…)` would reach the operator while `add` alone read the
+        // parameter, and a parameter named after a def would make `g(…)` the
+        // def in its own body.
+        (
+            "def f(add: Int) -> (out: Int) {\n  out = id(v: add)\n}\n",
+            "`add` is already an operator; a parameter cannot take that name",
+        ),
+        (
+            "def g(x: Int) -> (out: Int) {\n  out = id(v: x)\n}\ndef f(g: Int) -> (out: Int) {\n  out = id(v: g)\n}\n",
+            "`g` is already a def; a parameter cannot take that name",
         ),
     ];
     for (src, want) in cases {

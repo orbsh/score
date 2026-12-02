@@ -331,6 +331,13 @@ fn parse_lines(
     };
     if let Some(ps) = params {
         for (name, ty) in ps {
+            // A parameter is a name in the body's graph, so it is held to the
+            // same namespace as everything else: `def f(add: Int)` would give
+            // the body two things called `add`, and `add(…)` would reach the
+            // operator while `add` alone reads the parameter.
+            if let Some(h) = held(&g, defs, consts, name) {
+                return Err(taken(name, &h, "a parameter"));
+            }
             g.nodes.push(Node {
                 name: name.clone(),
                 op: "param".to_string(),
@@ -400,10 +407,8 @@ fn parse_lines(
                     if consts.contains_key(&name) {
                         return Err(format!("`const {name}` is declared twice"));
                     }
-                    if g.node(&name).is_some() {
-                        return Err(format!(
-                            "`{name}` is already a step; a const cannot take that name"
-                        ));
+                    if let Some(h) = held(&g, defs, consts, &name) {
+                        return Err(taken(&name, &h, "a const"));
                     }
                     consts.insert(name, value);
                 }
@@ -426,6 +431,9 @@ fn parse_lines(
                         Some(Tok::Ident(n)) => n.clone(),
                         _ => return Err("`input` needs a name".to_string()),
                     };
+                    if let Some(h) = held(&g, defs, consts, &name) {
+                        return Err(taken(&name, &h, "the entry"));
+                    }
                     if !matches!(line.get(2), Some(Tok::Colon)) {
                         return Err(format!("`input {name}` needs `: Type`"));
                     }
@@ -459,13 +467,12 @@ fn parse_lines(
                     if defs.defs.contains_key(&name) && !defs.pre.remove(&name) {
                         return Err(format!("`def {name}` is declared twice"));
                     }
-                    if g.node(&name).is_some()
-                        || g.structs.contains_key(&name)
-                        || g.ctors.keys().any(|t| t == &name)
+                    // The pre-read put this def's own signature in `defs`, so a hit there is
+                    // this line, not a collision.
+                    if let Some(h) =
+                        held(&g, defs, consts, &name).filter(|h| !matches!(h, Held::Def))
                     {
-                        return Err(format!(
-                            "`{name}` is already a step or a type; a def cannot take that name"
-                        ));
+                        return Err(taken(&name, &h, "a def"));
                     }
                     // The signature goes in before the body is read: a body may
                     // call its own def, and that is the whole point of a call node.
@@ -559,11 +566,8 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::LBrace)) {
                         return Err(format!("`enum {name}` needs `{{`"));
                     }
-                    if g.ctors.values().any(|c| c.sum == name)
-                        || g.structs.contains_key(&name)
-                        || defs.defs.contains_key(&name)
-                    {
-                        return Err(format!("`{name}` is already declared as something else"));
+                    if let Some(h) = held(&g, defs, consts, &name) {
+                        return Err(taken(&name, &h, "an enum"));
                     }
                     let (_, variants, j) = read_enum(lines, i)?;
                     for (tag, fields) in variants {
@@ -576,6 +580,9 @@ fn parse_lines(
                         // which asks the graph, not the parser's own tables.
                         if let Some(same) = g.ctors.get(&tag) {
                             return Err(format!("`{tag}` is already a variant of `{}`", same.sum));
+                        }
+                        if let Some(h) = held(&g, defs, consts, &tag) {
+                            return Err(taken(&tag, &h, "a variant"));
                         }
                         g.ctors.insert(tag.clone(), ctor.clone());
                         defs.ctors.insert(tag, ctor);
@@ -598,8 +605,8 @@ fn parse_lines(
                     if g.structs.contains_key(&name) {
                         return Err(format!("`struct {name}` is declared twice"));
                     }
-                    if g.ctors.keys().any(|t| t == &name) || defs.defs.contains_key(&name) {
-                        return Err(format!("`{name}` is already declared as something else"));
+                    if let Some(h) = held(&g, defs, consts, &name) {
+                        return Err(taken(&name, &h, "a struct"));
                     }
                     g.structs.insert(name.clone(), fields.clone());
                     defs.structs.insert(name.clone(), fields);
@@ -910,6 +917,78 @@ fn alias_target(toks: &[Tok]) -> Option<String> {
         // A call: `b = f(x: 1)`.
         _ => None,
     }
+}
+
+/// Where a name already lives. A program's names — an operator's, a step's, a
+/// def's, a type's, a variant's, a const's, the entry's — are one namespace, and
+/// a declaration that took a name already in it used to be settled by whichever
+/// table was read first: the file said two things and the machine picked one
+/// without a word. Every declaring line asks this, and says what it hit.
+enum Held {
+    Operator,
+    Step,
+    Input,
+    Param,
+    Def,
+    Struct,
+    Variant(String),
+    Enum,
+    Const,
+}
+
+impl Held {
+    fn words(&self) -> String {
+        match self {
+            Held::Operator => "an operator".to_string(),
+            Held::Step => "a step".to_string(),
+            Held::Input => "this program's input".to_string(),
+            Held::Param => "a parameter".to_string(),
+            Held::Def => "a def".to_string(),
+            Held::Struct => "a struct".to_string(),
+            Held::Variant(sum) => format!("a variant of `{sum}`"),
+            Held::Enum => "an enum".to_string(),
+            Held::Const => "a const".to_string(),
+        }
+    }
+}
+
+/// What already holds `name`. `match` sits beside the operator table instead of
+/// in it, and its name is just as taken; a def's own signature is already in
+/// `defs` when its body is read, so that site rules itself out.
+fn held(g: &Graph, defs: &Decls, consts: &BTreeMap<String, Value>, name: &str) -> Option<Held> {
+    if ops::signature(name).is_some() || name == "match" {
+        return Some(Held::Operator);
+    }
+    if defs.defs.contains_key(name) {
+        return Some(Held::Def);
+    }
+    if g.structs.contains_key(name) {
+        return Some(Held::Struct);
+    }
+    if let Some(ctor) = g.ctors.get(name) {
+        return Some(Held::Variant(ctor.sum.clone()));
+    }
+    if g.ctors.values().any(|c| c.sum == name) {
+        return Some(Held::Enum);
+    }
+    if consts.contains_key(name) {
+        return Some(Held::Const);
+    }
+    match g.node(name) {
+        Some(n) if n.op == "input" => Some(Held::Input),
+        Some(n) if n.op == "param" => Some(Held::Param),
+        Some(_) => Some(Held::Step),
+        None => None,
+    }
+}
+
+/// The sentence a declaration gets when the name it wants is taken. `kind`
+/// carries its own article, because `an enum` is not `a enum`.
+fn taken(name: &str, held: &Held, kind: &str) -> String {
+    format!(
+        "`{name}` is already {}; {kind} cannot take that name",
+        held.words()
+    )
 }
 
 fn parse_step(
@@ -1436,15 +1515,8 @@ fn parse_step(
             format!("`{name}` is bound twice")
         });
     }
-    if defs.defs.contains_key(&name) || g.structs.contains_key(&name) {
-        return Err(format!(
-            "`{name}` is already a def or a type; a step cannot take that name"
-        ));
-    }
-    if consts.contains_key(&name) {
-        return Err(format!(
-            "`{name}` is already a const; a step cannot take that name"
-        ));
+    if let Some(h) = held(g, defs, consts, &name) {
+        return Err(taken(&name, &h, "a step"));
     }
     g.nodes.push(Node {
         name: name.clone(),
