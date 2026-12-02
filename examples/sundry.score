@@ -1,0 +1,44 @@
+# 表里还有几个算子没在别处露过面：比大小、取绝对、比相等、变大写、取变体名
+enum Level {
+  Low { n: Int }
+  High { n: Int }
+}
+
+def describe(t: Text) -> (out: Text) {
+  out = upper(text: t)
+}
+
+x = lit(value: -7)
+lo = lit(value: 2)
+hi = lit(value: 9)
+
+big = abs(x: x)
+top = max(a: big, b: hi)
+bot = min(a: big, b: hi)
+
+over = ge(a: big, b: hi)
+same = eq(a: big, b: bot)
+other = ne(a: big, b: top)
+
+name = lit(value: "a level")
+loud = describe(t: name)
+v = High(n: 3)
+which = tag(v: v)
+
+p1 = print()
+p2 = print()
+p3 = print()
+p4 = print()
+p5 = print()
+p6 = print()
+p7 = print()
+p8 = print()
+
+big -> p1<value|>
+top -> p2<value|>
+bot -> p3<value|>
+over -> p4<value|>
+same -> p5<value|>
+other -> p6<value|>
+which -> p7<value|>
+loud -> p8<value|>

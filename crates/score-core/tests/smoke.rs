@@ -946,6 +946,37 @@ fn every_example_runs() {
 }
 
 #[test]
+fn every_operator_appears_in_an_example() {
+    // The examples are how the language is shown, and an operator no example
+    // calls is one a reader never sees used. `input` and `param` are node kinds,
+    // not steps, so they are not called anywhere by design.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut text = String::new();
+    let mut seen = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("the examples directory") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_some_and(|e| e == "score") {
+            text.push_str(&std::fs::read_to_string(&path).expect("a readable example"));
+            text.push('\n');
+            seen += 1;
+        }
+    }
+    assert!(seen > 40, "read {seen} examples from {}", dir.display());
+    let mut unshown: Vec<&str> = score_core::ops::names()
+        .into_iter()
+        .filter(|op| *op != "input" && *op != "param")
+        .filter(|op| !text.contains(&format!("{op}(")) && !text.contains(&format!("{op}<")))
+        .collect();
+    unshown.push("match"); // not in the table, but a call like any other
+    unshown.retain(|op| !text.contains(&format!("{op}(")) && !text.contains(&format!("{op}<")));
+    assert!(
+        unshown.is_empty(),
+        "no example calls: {}",
+        unshown.join(", ")
+    );
+}
+
+#[test]
 fn every_example_round_trips_through_source() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut seen = 0;
