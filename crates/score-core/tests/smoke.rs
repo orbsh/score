@@ -1107,6 +1107,47 @@ fn a_journal_from_another_version_is_not_replayed() {
 }
 
 #[test]
+fn a_port_hands_one_value_to_one_arm_unless_no_arm_is_guarded() {
+    // No guard on the port is not a decision: the value goes to every edge, and
+    // that is how fan-out is written.
+    let g = build("a = lit(value: 7)\nc = print()\nd = print()\na -> c<value|>\na -> d<value|>\n");
+    let run = exec::run(&g, false).expect("run");
+    for node in ["c", "d"] {
+        assert_eq!(
+            run.values.get(&(node.to_string(), "value".to_string())),
+            Some(&Value::Int(7)),
+            "{node}"
+        );
+    }
+
+    // A guarded port is a decision taken together: while the back edge holds,
+    // the `[*]` arm does not, so a ring prints once, at the end, not per turn.
+    let g = build(
+        "const N = 4\nzero = lit(value: 0)\none = lit(value: 1)\ni = add(b: one)\np = print()\nzero -> i<a|>\ni -[out < N]-> i<a|>\ni -[*]-> p<value|>\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    let prints = run.entries.iter().filter(|e| e.node == "p").count();
+    assert_eq!(prints, 1, "the `[*]` arm took the last value only");
+    assert_eq!(
+        run.values.get(&("p".to_string(), "value".to_string())),
+        Some(&Value::Int(4))
+    );
+}
+
+#[test]
+fn a_second_default_arm_is_refused() {
+    // It would never fire: the first `[*]` takes every value the guards did not,
+    // so the edge would be a line that does nothing.
+    let g = build(
+        "a = lit(value: 1)\nc = print()\nd = print()\na -[*]-> c<value|>\na -[*]-> d<value|>\n",
+    );
+    assert_eq!(
+        validate::validate(&g).expect_err("must refuse"),
+        "line 4: `a.out` has 2 `[*]` arms, and a port takes one: the first written takes every value the guards did not, and the others would never fire"
+    );
+}
+
+#[test]
 fn select_takes_one_of_two_values_that_were_both_computed() {
     // There is no branch to skip: both sides are values before `select` fires, so
     // the unchosen one fired too.

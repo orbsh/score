@@ -304,6 +304,22 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>) -> Result<(), String> {
                 ),
             ));
         }
+        // One value goes to one arm, and the `[*]` arm is the one that takes it
+        // when no guard held: a second one would never fire, and an edge that
+        // cannot fire is a program that reads one way and runs another.
+        let fallbacks = guards
+            .iter()
+            .filter(|(_, g)| matches!(g, Guard::Fallback))
+            .count();
+        if fallbacks > 1 {
+            return Err(place(
+                at,
+                format!(
+                    "`{}.{}` has {fallbacks} `[*]` arms, and a port takes one: the first written takes every value the guards did not, and the others would never fire",
+                    port.0, port.1
+                ),
+            ));
+        }
     }
 
     // A body knows its own parameters and defs but not the program's declared
