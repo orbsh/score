@@ -2262,6 +2262,42 @@ fn a_runtime_refusal_says_which_node_and_which_line() {
 }
 
 #[test]
+fn unnamed_steps_are_numbered_once_across_the_file() {
+    // The README said a step without a name is "named after its operator and a
+    // number from one — `print_1`, `print_2`", which reads as one count per
+    // operator. It is one count per file: after `a -> dbl -> print`, the print is
+    // `print_2` and it is the only print written. These names are what a trace, a
+    // journal and an error carry, so the rule has to be the one the code uses.
+    let one = build(
+        "def dbl(x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n\
+         a = lit(value: 1)\na -> dbl -> print\n",
+    );
+    let names = |g: &Graph| g.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+    assert!(
+        names(&one).contains(&"dbl_1".to_string()),
+        "{:?}",
+        names(&one)
+    );
+    assert!(
+        names(&one).contains(&"print_2".to_string()),
+        "the number counts unnamed steps, not prints: {:?}",
+        names(&one)
+    );
+
+    // A chain step that joins a node already made takes that name and no number,
+    // so the unnamed steps after it do not skip.
+    let joined = build(
+        "a = lit(value: 1)\nb = lit(value: 2)\nbig = add(a: a)\n\
+         a -> print\nb -> big<b|> -> print\n",
+    );
+    let got = names(&joined);
+    assert!(got.contains(&"print_1".to_string()), "{got:?}");
+    assert!(got.contains(&"print_2".to_string()), "{got:?}");
+    let run = exec::run(&joined, false).expect("run");
+    assert_eq!(run.entries.len(), 5, "a, b, big, print_1, print_2");
+}
+
+#[test]
 fn a_node_s_move_down_the_file_is_not_a_change() {
     // README: "The line is not part of what a node is: moving a node down the
     // file leaves the fingerprint alone, so a journal still resumes the program."
