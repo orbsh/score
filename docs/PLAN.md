@@ -19,6 +19,7 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **一百万次发火是最后一道网**：守卫恒真的环靠 `fires > 1_000_000` 收住，报文 `` the run passed 1,000,000 firings and nothing settled ``。这条路径以前没有测试——一百万次发火在 debug 下要 11 秒，所以测试是 `#[ignore]`（`a_run_that_never_settles_stops_at_a_million_firings`），`cargo test -- --ignored` 才跑；release 下这个测试 2.6 秒。
+- **`skipped` 与 `waiting` 不互斥，文档却说成像互斥**：`skipped` 数的是「没发火的节点」（`!fired && !seeded`），所以压着到达却一次没发火的节点**两边都算**——3 个到达、`collect(n: 5)` 的程序报 `ok (3 steps, 2 skipped)`，同时 `waiting:` 点名 `batch`；README 原文把两者写成对照（「根本没轮到的才算 skipped，只有压着到达的才叫 waiting」），读者会去找两个根本不存在的节点。行为是对的（`p` 既没值也没发火，必须出现在跳过里），改的是措辞：`skipped` 数是没发火的、入口不算（它是被给值的），waiting 是其中还压着东西的那部分，两者不互斥。`a_node_that_never_fires_is_skipped_even_when_it_waits` 钉住 skipped 的两个名字与 waiting 的条数。
 - **同一程序跑两次是同一运行**：README 此前**没有**说过「同样的程序加同样的入口值是确定的」——用户裁决「全局是确定的，不确定是因为决定的那部分不能观测」，而文档和测试都没接住这句。`a_run_is_the_same_run_twice` 把 42 个 example 各带 `--trace` 跑两遍、逐字节比对（发火顺序也在内），并断言唯一用到 `rand` 的示例是 `roll.score`，第二个摇骰子的示例出现就红。README 中英各补一句，并把 `rand` 说成唯一的第二个答案来源（它把数记进日志，所以续跑不重摇）。
 - **「跑完的日志续跑是 0 步」也扩到整个语料**：`every_example_runs` 现在对 43 个 example 各跑两遍——先记日志，再原地续跑，要求续跑的第一条 `ok` 是 `ok (0 steps,` 且**没有任何 `print: ` 行**（副作用没被重做）。只有一条不严格相等：`branch.score` 续跑报 `ok (0 steps, 1 skipped)`——回放会把被守卫拒下的那个到达再走一遍，于是 skipped 重算一次，但不发火；测试按前缀断言并在注释里写明这个差别。PLAN 原来就写着这条承诺，没有测试走过。
 - **日志的两个承诺一直没被验过**：README 说「这个工具不认识的版本直接拒绝…而上一个版本——头上没有入口值的那种——仍然能读」，测试却只钉了两个**拒绝**（v4、v1），`*v == OLDEST` 这条接受路径从没被走过；现在 `a_journal_from_another_version_is_not_replayed` 里把真日志改成 v2（去掉 `,"in":{}`）并读回，断言指纹相同、入口为空、条目数不变。第二个承诺是头上那个入口值真被用于续跑：入口节点从不进条目（值只在头上），`a_resume_takes_the_entry_from_the_journal` 只留头行续跑，输出与首跑逐字相同。
@@ -38,7 +39,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：159 测试（smoke 138 + cli 18 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：160 测试（smoke 139 + cli 18 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 

@@ -123,6 +123,28 @@ fn two_lists_of_different_element_types_make_one_list() {
 }
 
 #[test]
+fn a_node_that_never_fires_is_skipped_even_when_it_waits() {
+    // The two numbers a run reports are not exclusive, and the reader who takes
+    // them for exclusive will read `2 skipped` and go looking for two nodes that
+    // never came up. `batch` holds three arrivals it has not used — the
+    // `waiting:` line names it for that — and it also never fired, which is what
+    // skipped counts. `p` comes after it and never came up at all.
+    let g = build(
+        "a1 = lit(value: 1)\na2 = lit(value: 2)\na3 = lit(value: 3)\n\
+         batch = collect(n: 5)\na1 -> batch<x|>\na2 -> batch<x|>\na3 -> batch<x|>\n\
+         p = print()\nbatch -> p<value|>\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.skipped, vec!["batch".to_string(), "p".to_string()]);
+    assert_eq!(run.waiting.len(), 1, "only `batch` holds an arrival");
+    assert!(
+        run.order.len() == 3,
+        "the three literals fired: {:?}",
+        run.order
+    );
+}
+
+#[test]
 fn push_refuses_a_non_list() {
     // A literal carries its own type, so this is refused while the program is
     // read rather than when `push` is about to run.
