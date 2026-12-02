@@ -50,6 +50,31 @@ pub fn input_seed(
     g: &Graph,
     inputs: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<(String, String), Value>, String> {
+    // What the program declares, in order: an unknown name is usually a typo
+    // in the name the caller typed, and saying which names exist is the fix.
+    let declared: Vec<&str> = g
+        .nodes
+        .iter()
+        .filter(|n| n.op == "input")
+        .map(|n| n.name.as_str())
+        .collect();
+    for name in inputs.keys() {
+        if !declared.contains(&name.as_str()) {
+            if declared.is_empty() {
+                return Err(format!(
+                    "`{name}` is not this program's input; it declares none"
+                ));
+            }
+            let takes = declared
+                .iter()
+                .map(|d| format!("`{d}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "this program has no input `{name}`; it takes {takes}"
+            ));
+        }
+    }
     let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
     for n in &g.nodes {
         if n.op != "input" {
@@ -65,11 +90,6 @@ pub fn input_seed(
             admits(g, t, v, &n.name)?;
         }
         seed.insert((n.name.clone(), n.out_port.clone()), v.clone());
-    }
-    for name in inputs.keys() {
-        if !g.nodes.iter().any(|n| n.op == "input" && n.name == *name) {
-            return Err(format!("this program has no input `{name}`"));
-        }
     }
     Ok(seed)
 }

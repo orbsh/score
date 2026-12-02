@@ -77,6 +77,29 @@ fn a_flag_without_its_value_says_so() {
 }
 
 #[test]
+fn an_input_name_the_program_does_not_declare_is_answered_with_the_ones_it_does() {
+    // A name typed wrong is the common case, so the answer is the list of names
+    // there are — not a complaint about the value the program did not get.
+    let program = tmp("one_input.score");
+    std::fs::write(&program, "input budget: Int\nprint(value: budget)\n").expect("write");
+    let (code, _, err) = run(&["run", &program.display().to_string(), "--in", "nope=1"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("this program has no input `nope`; it takes `budget`"),
+        "{err}"
+    );
+
+    // And a program that takes nothing says that instead of naming an empty list.
+    let sum = example("sum.score");
+    let (code, _, err) = run(&["run", &sum, "--in", "x=1"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("`x` is not this program's input; it declares none"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_journal_from_another_program_is_refused() {
     let path = tmp("other.j");
     let _ = std::fs::remove_file(&path);

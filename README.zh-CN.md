@@ -34,6 +34,8 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 守卫是读出来的，不是托付出去的：比较的两边都是静态的——端口的类型与字面量的类型——所以 `` n -[out > "x"]-> `` 在第 2 行就被拒（`>` compares Int with Int or Text with Text, got Int and Text），`` -[out]-> `` 被拒成「条件不是 Bool」，而不是两个都等到第一次到达才死在一句没有行号的错里。端口是动态的（`Record`、`Any`、联合）时读不出来，那就交给运行时回答。
 
+给程序一个它没声明过的名字，是名字写错了，所以答案是「有哪些名字」：`` this program has no input `nope`; it takes `budget` ``——一个什么都不收的程序则直说它没有入口，而不是列一个空表。名字的问题先回答，值的引用问题其次。
+
 端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
 
 一次 run 在什么都不发火时结束，这不是错误：分支没走的那一支、队列里还压着一个值，都算正常。但运行结束时还压着到达的节点会被报出来，而不是让人去猜——`waiting:` 那一行点名它缺什么：``waiting: `c` (`collect` has 2 of 5)``、``waiting: `z` (waiting on `b`)``。一个根本没轮到输入的节点算 `skipped`（就像分支没选中的那一支）；只有压着一个到达的才叫 waiting，也只有它解释了「什么都没打印」是为什么。
