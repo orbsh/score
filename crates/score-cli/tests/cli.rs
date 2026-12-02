@@ -170,6 +170,21 @@ fn the_source_is_the_canonical_form() {
 }
 
 #[test]
+fn a_container_body_is_one_line_in_the_trace() {
+    // A def call shows its body indented; a container does not. `map` runs its
+    // body once per element inside a templated sub-run whose firings are thrown
+    // away, so the only line is the node's own — one line for five elements, and
+    // the same reason the body is outside the journal and a run cannot stop in
+    // the middle of it.
+    let (code, out, err) = run(&["run", &example("containers.score"), "--trace"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "xs (range) -> [0, 1, 2, 3, 4]\nys (map) -> [1, 2, 3, 4, 5]\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
+    );
+}
+
+#[test]
 fn the_graph_listing_is_the_graph() {
     // A listing a person reads: the fingerprint, the nodes with their ports and
     // arguments (`@name` is another node's output, not a literal), the edges.
