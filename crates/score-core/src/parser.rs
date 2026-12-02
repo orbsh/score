@@ -934,8 +934,13 @@ fn parse_step(
         other => return Err(format!("expected an operator, got {}", spelled(other))),
     };
     i += 1;
+    let joined = ops::signature(&op).is_none() && g.node(&op).is_some();
     let name = match binding.take() {
         Some(n) => n,
+        // A chain step that names a node already made joins it and makes no
+        // node of its own, so it takes no number: `a -> c<v|>` between two
+        // unnamed steps used to leave a gap (`print_1`, then `print_3`).
+        None if joined => op.clone(),
         None => {
             *auto += 1;
             format!("{op}_{}", *auto)

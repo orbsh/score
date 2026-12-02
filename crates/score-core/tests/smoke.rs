@@ -1424,9 +1424,12 @@ fn a_port_hands_one_value_to_one_arm_unless_no_arm_is_guarded() {
 fn a_second_default_arm_is_refused() {
     // It would never fire: the first `[*]` takes every value the guards did not,
     // so the edge would be a line that does nothing.
-    let g = build(
+    // Parsed but not built: the program is meant to fail validation, and `build`
+    // insists that it passes.
+    let g = parser::parse(
         "a = lit(value: 1)\nc = print()\nd = print()\na -[*]-> c<value|>\na -[*]-> d<value|>\n",
-    );
+    )
+    .expect("parse");
     assert_eq!(
         validate::validate(&g).expect_err("must refuse"),
         "line 4: `a.out` has 2 `[*]` arms, and a port takes one: the first written takes every value the guards did not, and the others would never fire"
@@ -1810,6 +1813,21 @@ fn layout_does_not_change_the_graph() {
     let stepped = build("x = lit(value: 1)\ny = id()\nz = id()\nx -> y<v|>\n-> z<v|>\n");
     assert_eq!(chain.fingerprint(), stepped.fingerprint());
     assert_eq!(chain.edges.len(), 2);
+}
+
+#[test]
+fn an_unnamed_step_takes_the_next_number() {
+    // A chain step that names a node already made (`a -> c<v|>`) joins it and
+    // makes nothing, so it must not take a number — the names would skip and a
+    // trace would look as though a step were missing.
+    let g = build("a = lit(value: 1)\na -> print\nc = id()\na -> c<v|>\nc -> print\n");
+    let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "print_1", "c", "print_2"]);
+
+    // And they start at one, with no bare `print`.
+    let g = build("a = lit(value: 1)\na -> print\na -> print\n");
+    let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "print_1", "print_2"]);
 }
 
 #[test]
@@ -3051,7 +3069,10 @@ fn a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet() {
     let after_first = full
         .entries
         .iter()
-        .find(|e| e.node == "print_6")
+        // The step that prints the first batch, found by what it is rather than
+        // by the name it was given: unnamed steps are numbered, and a test that
+        // hard-codes the number breaks when the numbering changes.
+        .find(|e| e.op == "print")
         .expect("the first batch was printed")
         .seq;
     let upto: Vec<exec::Entry> = back

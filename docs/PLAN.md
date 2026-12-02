@@ -19,6 +19,8 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与 1000 帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **一百万次发火是最后一道网**：守卫恒真的环靠 `fires > 1_000_000` 收住，报文 `` the run passed 1,000,000 firings and nothing settled ``。这条路径以前没有测试——一百万次发火在 debug 下要 11 秒，所以测试是 `#[ignore]`（`a_run_that_never_settles_stops_at_a_million_firings`），`cargo test -- --ignored` 才跑；release 下这个测试 2.6 秒。
+- **两条红了很久的测试**：`a_second_default_arm_is_refused` 用 `build()`（它要求 validate 通过）去验一个「必须被 validate 拒」的程序，构造上必红，从写下的那次提交起就是红的；`a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet` 找 `print_6` 这个节点名，而自动起名早已改成按无名字段从 1 数（现在是 `print_1`），改成按 `op == "print"` 找。两条一直没被发现，是因为验收时用 `awk` 把 `test result` 行的 passed 数加起来报了总数——`FAILED` 那一列不算进去。现在验收看的是 `grep 'test result: FAILED'` 为空。
+- **自动起名不跳号**：没有名字的一步按 `算子_序号` 起名（从 1 开始，`print_1`、`print_2`）。链上汇入已有节点的那一步（`a -> c<v|>`）不造节点，但原来的写法先生成名字再发现是汇入，于是白占一个号——`print_1` 之后接 `print_3`。现在先判「是不是汇入」，是就不占号（`an_unnamed_step_takes_the_next_number`）。README 中英补了两句：没名字的一步怎么起名、调用在 trace 里没有自己的行（体的发火按帧缩进）而 `ok (N steps)` 只数根帧。
 - **`print` 的渲染写进文档**：表 `[1, b, {k: 1}]`、记录 `{qty: 2, sku: a}`（字段按名字排序）、变体 `Full {v: 7}`、文本原样不带引号——`a_value_prints_as_text_and_that_is_not_json` 五种形状各一条（另加 `to_json` 的两条对照），并钉住后果：`to_text(3)` 与 `to_text("3")` 相同，`to_json` 才分得开（`3` 与 `"3"`）。README 中英此前只说 `to_text` 渲染得像 `print`，没说 `print` 长什么样。
 - **`waiting:` 说清是哪道门关的**：每个端口都到齐、却因为 `when` 为假而没发火的节点，原来报 `` holding an arrival ``——读者会去找一个并不缺的值。现在报 `` its `when` said false ``；`when:` 写常量（`zip(when: false)`）与写名字（`zip(when: no)`，`Arg::Ref` 的取值在源节点的出口上）两条路都覆盖，`a_run_says_what_it_left_waiting` 里各一条。
 - **队列上限有名有姓**：一个槽位最多压 1024 个没被用掉的值，第 1025 个到就停下并点名——`` `z.a` already holds 1024 values its node has not used (limit 1024): the producer runs ahead of its consumer ``；`collect(n:)` 把自己的 n 抬成该槽位的上限（1100 个值的批次可以攒，`a_collect_lifts_the_limit_to_its_own_n`）。两个测试都程序化生成 1025/1026/1100 条边：恰好压到 1024 仍算通过，多一个才拒（`a_slot_that_goes_past_its_limit_names_itself`）。README 早就写了这条，代码里也一直是这么做的，只是没人钉过。
@@ -28,7 +30,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：150 测试（smoke 135 + cli 12 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：152 测试（smoke 137 + cli 12 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
