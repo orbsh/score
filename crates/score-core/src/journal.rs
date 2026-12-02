@@ -457,8 +457,26 @@ impl Parser<'_> {
             return Ok(map);
         }
         loop {
+            self.ws();
+            // A key written the way program text writes it — `--in x={a: 1}`.
+            // The boundary reads JSON, and the whole difference is the quotes, so
+            // the sentence says that instead of `expected `"` at byte 1`, which
+            // points at a byte and not at the thing to change.
+            if self
+                .peek()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            {
+                return Err(
+                    "a record here is `{\"name\": value}`: a key keeps its quotes at the boundary, where program text writes `{name: value}`"
+                        .to_string(),
+                );
+            }
             let key = self.string()?;
-            self.expect(b':')?;
+            // `{"a" 1}` and `{"a" 1, "b": 2}` are one keystroke apart from what
+            // works, and `expected `:` at byte 5` names a byte instead of the
+            // missing `: <value>`.
+            self.expect(b':')
+                .map_err(|_| format!("`{key}` needs `: <value>` in a record"))?;
             let value = self.value()?;
             map.insert(key, value);
             self.ws();
@@ -468,7 +486,13 @@ impl Parser<'_> {
                     self.i += 1;
                     return Ok(map);
                 }
-                _ => return Err("expected `,` or `}`".to_string()),
+                None => return Err("a record is not closed: `}` is missing".to_string()),
+                Some(c) => {
+                    return Err(format!(
+                        "a field ends with `,` or `}}`, and this one has `{}`",
+                        c as char
+                    ));
+                }
             }
         }
     }

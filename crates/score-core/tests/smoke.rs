@@ -5057,3 +5057,34 @@ fn a_guard_is_written_with_the_brackets_the_tree_needs() {
         );
     }
 }
+
+#[test]
+fn a_record_at_the_boundary_is_json_and_says_so() {
+    // A `--in` value is read by the same reader the journal uses, so it is JSON:
+    // a key keeps its quotes. A program writes the same record without them
+    // (`{a: 1}`), and that is the one mistake a reader is going to carry across,
+    // so each way it can go wrong gets a sentence instead of a byte offset.
+    let bare_key = journal::value_text("{a: 1}").expect_err("program spelling");
+    assert_eq!(
+        bare_key,
+        "a record here is `{\"name\": value}`: a key keeps its quotes at the boundary, where program text writes `{name: value}`"
+    );
+    assert_eq!(
+        journal::value_text("{\"a\": 1").expect_err("unclosed"),
+        "a record is not closed: `}` is missing"
+    );
+    assert_eq!(
+        journal::value_text("{\"a\" 1}").expect_err("no colon"),
+        "`a` needs `: <value>` in a record"
+    );
+    assert_eq!(
+        journal::value_text("{\"a\": 1 \"b\": 2}").expect_err("no comma"),
+        "a field ends with `,` or `}`, and this one has `\"`"
+    );
+    let mut fields = BTreeMap::new();
+    fields.insert("a".to_string(), Value::Int(1));
+    assert_eq!(
+        journal::value_text("{\"a\": 1}").expect("the JSON spelling"),
+        Value::Record(fields)
+    );
+}
