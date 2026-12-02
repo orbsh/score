@@ -150,6 +150,20 @@ fn an_input_name_the_program_does_not_declare_is_answered_with_the_ones_it_does(
 }
 
 #[test]
+fn the_trace_says_which_node_fired_and_what_it_produced() {
+    // The line is `node (op) -> value`, one per firing, in the order they fired.
+    // A node that says something of its own has said it first: the text comes out
+    // during the firing, and the line reports what the firing produced.
+    let sum = example("sum.score");
+    let (code, out, err) = run(&["run", &sum, "--trace"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "a (lit) -> 2\nb (lit) -> 3\ntotal (add) -> 5\nprint: 5\nprint_1 (print) -> unit\nok (4 steps, 0 skipped)\n"
+    );
+}
+
+#[test]
 fn an_input_value_is_asked_for_once_and_in_its_own_type() {
     // The entry is the one thing a run cannot invent, so it is the one flag a
     // person gets wrong quietly.
