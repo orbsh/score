@@ -80,7 +80,9 @@
 ## 已知缺口
 
 - 前向引用（def）：整份文件的 def 表头在逐行解析前读完（`def_headers` 同时给行号表 `ahead` 和签名 `defs`），声明行到达时填体而不是报重名（`Decls.pre`）。于是调用、函数体内的调用、`map` 的 `f`、`match` 的臂都可以指向写在下面的 def：容器与臂的**签名检查**（元数、容器额外形参、臂类型一致、`map` 输出类型）全部用表头完成，只有**克隆体**（`subgraph_from`）排到整份文件读完之后（`Decls.pending_subs` → `resolve_pending`，按 `owner` 落回顶层图或某个体里）。运行期判「这是不是算子」问根图（`root.sigs`/`ctors`/`structs`、`ins_of(root,…)`），不问帧的图——帧的图是一个体或一个克隆，只带它被读到时可见的声明（这条同时修好了体内调用后声明 def 报「unknown operator」）。体内构造 struct 时字段取自形参也走 `types::known_ty`：形参类型在 `node_tys`，不在算子表，旧写法会报「`param` has no output `name`」。
-- 仍有的顺序约束：`struct` / `enum` / `const` 用在后声明之前报错（值/类型还没读到）；一个 def 的表头若写错，预读跳过后调用点会报「`{name}` is on line N, but that line does not read as a def header」。
+- 类型也前向了：`read_declarations` 预读 `struct` / `enum`（`read_struct` / `read_enum` 与主 pass 共用一份读取，主 pass 只做注册与重名检查），所以 `a = A(v: n)` 可以写在 `enum S {…}` 之前，`p = P(n: n)` 可以写在 `struct P` 之前。
+- 唯一剩下的顺序约束是值：`const` 与「步」都要写在读到它们的那一行之前。违反时不再是 `unknown node`——预读记下两者的行号（`const_lines` / `steps`），报文说「`n` is a step on line 2, and a step's value is read after it fires: the line that reads it goes below it」/「`K` is a const on line 6, and a const has to be written above the line that reads it」。
+- 一个 def 的表头若写错，预读跳过后调用点会报「`{name}` is on line N, but that line does not read as a def header」。
 - 值仍是从上往下流的：`m = double(x: n)` 写在 `n = lit(…)` 上面报「unknown node `n`」——这不是 def 的问题，是单遍前端和数据流方向的问题。
 - okm 查询层只是想法，先不做；okm 源汇与压实也未做。
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。

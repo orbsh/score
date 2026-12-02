@@ -1846,11 +1846,44 @@ fn a_declaration_is_read_before_the_lines_that_use_it() {
         Some(&Value::Int(4))
     );
 
-    // A value still has to exist before the step that reads it: that is the
-    // data flow, and no amount of reading ahead changes it.
+    // A struct and a sum may be written below the value built from one.
+    let g = build("n = lit(value: 1)\na = A(v: n)\nprint(value: a)\n\nenum S { A { v: Int } }\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("a".to_string(), "A".to_string())),
+        Some(&Value::Variant {
+            tag: "A".to_string(),
+            fields: BTreeMap::from([("v".to_string(), Value::Int(1))]),
+        })
+    );
+    let g =
+        build("n = lit(value: \"ada\")\np = P(n: n)\nprint(value: p)\n\nstruct P { n: Text }\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("p".to_string(), "out".to_string())),
+        Some(&Value::Record(BTreeMap::from([(
+            "n".to_string(),
+            Value::Text("ada".to_string())
+        )])))
+    );
+
+    // A value still has to exist before the step that reads it: that is the one
+    // ordering rule left, and it says so — which line the value is on, rather
+    // than that the name does not exist.
     let e = parser::parse("m = double(x: n)\nn = lit(value: 3)\n\ndef double(x: Int) -> (result: Int) {\n  result = add(a: x, b: x)\n}\n")
         .expect_err("the input is not built yet");
-    assert_eq!(e, "line 1: unknown node `n`");
+    assert_eq!(
+        e,
+        "line 1: `n` is a step on line 2, and a step's value is read after it fires: the line that reads it goes below it"
+    );
+
+    // The same for a `const`, which is a value like any other.
+    let e = parser::parse("def f(x: Int) -> (out: Int) {\n  out = add(a: x, b: K)\n}\nn = lit(value: 3)\nr = f(x: n)\nconst K = 5\n")
+        .expect_err("the const is below");
+    assert_eq!(
+        e,
+        "line 2: `K` is a const on line 6, and a const has to be written above the line that reads it"
+    );
 
     // A struct built inside a body takes its fields from parameters, whose
     // types are the def's declaration and not an entry in the operator table.

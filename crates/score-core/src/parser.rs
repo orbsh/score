@@ -45,14 +45,11 @@ pub fn parse(src: &str) -> Result<Graph, String> {
         where_.push(cur_line);
     }
 
-    let (ahead, headers) = def_headers(&lines, &where_);
-    let pre = headers.keys().cloned().collect();
-    let mut decls = Decls {
-        ahead,
-        defs: headers,
-        pre,
-        ..Decls::default()
-    };
+    let mut decls = Decls::default();
+    read_declarations(&lines, &where_, &mut decls);
+    // The defs the pre-read put in: the line that declares one fills in the
+    // body rather than reporting a second declaration.
+    decls.pre = decls.defs.keys().cloned().collect();
     let mut consts: BTreeMap<String, Value> = BTreeMap::new();
     let mut g = parse_lines(
         &lines,
@@ -128,6 +125,12 @@ struct Decls {
     /// declares one fills in the body instead of reporting it as a second
     /// declaration.
     pre: BTreeSet<String>,
+    /// Where each `const` and each step is written. A value has to be above the
+    /// line that reads it — that is the one ordering rule left — so a name that
+    /// is read too early can say where its line is instead of being reported as
+    /// a name that does not exist.
+    const_lines: BTreeMap<String, usize>,
+    steps: BTreeMap<String, usize>,
     /// A `map` body or a `match` arm whose def is written below the line that
     /// names it. The body is cloned as the line is read, and a clone needs the
     /// body, so the job waits until the file has been read and every body is
@@ -210,24 +213,57 @@ fn merge_attrs(into: &mut Attrs, from: Attrs) -> Result<(), String> {
 /// The `def` headers of a whole file, by name: (line). Only names and lines are
 /// read here — a malformed header is left for the pass that parses it, so this
 /// can never turn a good program into a bad one.
-fn def_headers(
-    lines: &[Vec<Tok>],
-    where_: &[usize],
-) -> (BTreeMap<String, usize>, BTreeMap<String, Def>) {
-    let mut out: BTreeMap<String, usize> = BTreeMap::new();
-    let mut sigs: BTreeMap<String, Def> = BTreeMap::new();
+/// Read the declarations of the whole file before any line is walked: the def
+/// headers (so a call may name a def written below it), the structs and the
+/// sums (so a value may be built from a type written below it), and the line
+/// each of them sits on. Bodies are not read here — a body belongs to the line
+/// that declares it — and neither are `const`s, which are values.
+fn read_declarations(lines: &[Vec<Tok>], where_: &[usize], decls: &mut Decls) {
     let mut depth = 0usize;
     for (i, line) in lines.iter().enumerate() {
-        if depth == 0
-            && matches!(line.first(), Some(Tok::Def))
-            && let Some(Tok::Ident(name)) = line.get(1)
-        {
-            out.entry(name.clone()).or_insert(where_[i]);
-            // A header that does not read is left to the line that declares
-            // it: that pass knows which line to blame and what else is wrong.
-            if let Ok((name, params, outs)) = parse_def_header(&line[1..]) {
-                sigs.entry(name).or_insert(Def { params, outs });
+        if depth == 0 {
+            match line.first() {
+                Some(Tok::Def) => {
+                    if let Some(Tok::Ident(name)) = line.get(1) {
+                        decls.ahead.entry(name.clone()).or_insert(where_[i]);
+                    }
+                    // A header that does not read is left to the line that
+                    // declares it: that pass knows which line to blame and what
+                    // else is wrong.
+                    if let Ok((name, params, outs)) = parse_def_header(&line[1..]) {
+                        decls.defs.entry(name).or_insert(Def { params, outs });
+                    }
+                }
+                // A type written below the value built from it. A declaration
+                // that does not read is the declaring line's business.
+                Some(Tok::Ident(word)) if word == "struct" => {
+                    if let Ok((name, fields, _)) = read_struct(lines, i) {
+                        decls.structs.entry(name).or_insert(fields);
+                    }
+                }
+                Some(Tok::Ident(word)) if word == "enum" => {
+                    if let Ok((name, variants, _)) = read_enum(lines, i) {
+                        for (tag, fields) in variants {
+                            decls.ctors.entry(tag).or_insert(Ctor {
+                                sum: name.clone(),
+                                fields,
+                            });
+                        }
+                    }
+                }
+                _ => {}
             }
+        }
+        // `const K = …` and `x = …` are values: where they are is all a reader
+        // needs to be told when one is read too early.
+        match (line.first(), line.get(1)) {
+            (Some(Tok::Const), Some(Tok::Ident(n))) => {
+                decls.const_lines.entry(n.clone()).or_insert(where_[i]);
+            }
+            (Some(Tok::Ident(n)), Some(Tok::Eq)) => {
+                decls.steps.entry(n.clone()).or_insert(where_[i]);
+            }
+            _ => {}
         }
         for t in line {
             match t {
@@ -237,7 +273,6 @@ fn def_headers(
             }
         }
     }
-    (out, sigs)
 }
 
 /// A def is read before it is used: the file is walked front to back, so a call
@@ -494,48 +529,8 @@ fn parse_lines(
                     {
                         return Err(format!("`{name}` is already declared as something else"));
                     }
-                    // Variants are read as a token stream rather than line by
-                    // line, so `enum Shape { Circle { r: Int } Rect { w: Int } }`
-                    // and one variant per line are the same declaration.
-                    let (body, j) = brace_body(lines, i, 3)
-                        .ok_or_else(|| format!("`enum {name}` has no closing `}}`"))?;
-                    let mut tags: Vec<String> = Vec::new();
-                    let mut k = 0usize;
-                    while k < body.len() {
-                        let tag = match &body[k] {
-                            Tok::Ident(t) => t.clone(),
-                            other => {
-                                return Err(format!(
-                                    "`enum {name}`: expected a variant, got {other:?}"
-                                ));
-                            }
-                        };
-                        k += 1;
-                        let mut fields: Vec<(String, Ty)> = Vec::new();
-                        if body.get(k) == Some(&Tok::LBrace) {
-                            let start = k + 1;
-                            let mut end = start;
-                            let mut depth = 1usize;
-                            while end < body.len() {
-                                match body[end] {
-                                    Tok::LBrace => depth += 1,
-                                    Tok::RBrace => {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            break;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                end += 1;
-                            }
-                            if end >= body.len() {
-                                return Err(format!("`enum {name}.{tag}`: close its `}}`"));
-                            }
-                            fields = parse_fields(&body[start..end])?;
-                            k = end + 1;
-                        }
-                        tags.push(tag.clone());
+                    let (_, variants, j) = read_enum(lines, i)?;
+                    for (tag, fields) in variants {
                         let ctor = Ctor {
                             sum: name.clone(),
                             fields,
@@ -548,9 +543,6 @@ fn parse_lines(
                         }
                         g.ctors.insert(tag.clone(), ctor.clone());
                         defs.ctors.insert(tag, ctor);
-                    }
-                    if tags.is_empty() {
-                        return Err(format!("`enum {name}` has no variants"));
                     }
                     let decorated = std::mem::take(&mut attrs);
                     if !decorated.is_empty() {
@@ -566,27 +558,7 @@ fn parse_lines(
                     if !matches!(line.get(2), Some(Tok::LBrace)) {
                         return Err(format!("`struct {name}` needs `{{`"));
                     }
-                    // Fields are one per line, with or without commas; the whole
-                    // declaration may also fit on its line, where the commas are
-                    // what separate them.
-                    let tail = &line[3..];
-                    let mut fields: Vec<(String, Ty)> = Vec::new();
-                    let mut j = i;
-                    if let Some(end) = tail.iter().position(|t| *t == Tok::RBrace) {
-                        fields = parse_fields(&tail[..end])?;
-                    } else {
-                        fields.extend(parse_fields(tail)?);
-                        j += 1;
-                        while j < lines.len()
-                            && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace)
-                        {
-                            fields.extend(parse_fields(&lines[j])?);
-                            j += 1;
-                        }
-                        if j == lines.len() {
-                            return Err(format!("`struct {name}` has no closing `}}`"));
-                        }
-                    }
+                    let (_, fields, j) = read_struct(lines, i)?;
                     if g.structs.contains_key(&name) {
                         return Err(format!("`struct {name}` is declared twice"));
                     }
@@ -967,7 +939,7 @@ fn parse_step(
                 return Err(format!("expected `:` after `{port}`"));
             }
             i += 2;
-            let (arg, next) = arg_value(toks, i, consts)?;
+            let (arg, next) = arg_value(g, toks, i, consts, defs)?;
             i = next;
             if args.contains_key(&port) {
                 return Err(format!("`{port}` is given twice"));
@@ -1463,6 +1435,101 @@ fn brace_body(lines: &[Vec<Tok>], start: usize, from: usize) -> Option<(Vec<Tok>
     None
 }
 
+/// `struct Name { … }` → its name, its fields, and the line it ends on. Fields
+/// are one per line, with or without commas; the whole declaration may also fit
+/// on its line, where the commas are what separate them.
+fn read_struct(lines: &[Vec<Tok>], i: usize) -> Result<(String, Fields, usize), String> {
+    let line = &lines[i];
+    let name = match line.get(1) {
+        Some(Tok::Ident(n)) => n.clone(),
+        _ => return Err("`struct` needs a name".to_string()),
+    };
+    if !matches!(line.get(2), Some(Tok::LBrace)) {
+        return Err(format!("`struct {name}` needs `{{`"));
+    }
+    let tail = &line[3..];
+    let mut fields: Fields = Vec::new();
+    let mut j = i;
+    if let Some(end) = tail.iter().position(|t| *t == Tok::RBrace) {
+        fields = parse_fields(&tail[..end])?;
+    } else {
+        fields.extend(parse_fields(tail)?);
+        j += 1;
+        while j < lines.len() && !(lines[j].len() == 1 && lines[j][0] == Tok::RBrace) {
+            fields.extend(parse_fields(&lines[j])?);
+            j += 1;
+        }
+        if j == lines.len() {
+            return Err(format!("`struct {name}` has no closing `}}`"));
+        }
+    }
+    Ok((name, fields, j))
+}
+
+/// A struct's or a variant's fields.
+type Fields = Vec<(String, Ty)>;
+
+/// A variant's tag and its fields.
+type Variant = (String, Fields);
+
+/// `enum Name { A { x: Int } B }` → its name, its variants, and the line it ends
+/// on. Variants are read as a token stream rather than line by line, so
+/// `enum S { A { v: Int } B }` and one variant per line are the same
+/// declaration. Reading is separate from registering so that the declarations
+/// of the whole file can be read before any line is walked.
+fn read_enum(lines: &[Vec<Tok>], i: usize) -> Result<(String, Vec<Variant>, usize), String> {
+    let line = &lines[i];
+    let name = match line.get(1) {
+        Some(Tok::Ident(n)) => n.clone(),
+        _ => return Err("`enum` needs a name".to_string()),
+    };
+    if !matches!(line.get(2), Some(Tok::LBrace)) {
+        return Err(format!("`enum {name}` needs `{{`"));
+    }
+    let (body, j) =
+        brace_body(lines, i, 3).ok_or_else(|| format!("`enum {name}` has no closing `}}`"))?;
+    let mut variants: Vec<Variant> = Vec::new();
+    let mut k = 0usize;
+    while k < body.len() {
+        let tag = match &body[k] {
+            Tok::Ident(t) => t.clone(),
+            other => {
+                return Err(format!("`enum {name}`: expected a variant, got {other:?}"));
+            }
+        };
+        k += 1;
+        let mut fields: Vec<(String, Ty)> = Vec::new();
+        if body.get(k) == Some(&Tok::LBrace) {
+            let start = k + 1;
+            let mut end = start;
+            let mut depth = 1usize;
+            while end < body.len() {
+                match body[end] {
+                    Tok::LBrace => depth += 1,
+                    Tok::RBrace => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            if end >= body.len() {
+                return Err(format!("`enum {name}.{tag}`: close its `}}`"));
+            }
+            fields = parse_fields(&body[start..end])?;
+            k = end + 1;
+        }
+        variants.push((tag, fields));
+    }
+    if variants.is_empty() {
+        return Err(format!("`enum {name}` has no variants"));
+    }
+    Ok((name, variants, j))
+}
+
 fn parse_fields(toks: &[Tok]) -> Result<Vec<(String, Ty)>, String> {
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -1776,9 +1843,11 @@ fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
 /// There are no expressions in this position, so a list's elements are literals
 /// too — nesting is the only structure a literal can have.
 fn arg_value(
+    g: &Graph,
     toks: &[Tok],
     i: usize,
     consts: &BTreeMap<String, Value>,
+    decls: &Decls,
 ) -> Result<(Arg, usize), String> {
     let tok = toks
         .get(i)
@@ -1806,7 +1875,24 @@ fn arg_value(
         Tok::Ident(n) if n == "false" => Ok((Arg::Lit(Value::Bool(false)), i + 1)),
         Tok::Ident(n) => match consts.get(n) {
             Some(v) => Ok((Arg::Lit(v.clone()), i + 1)),
-            None => Ok((Arg::Ref(n.clone()), i + 1)),
+            None => {
+                // A name that is not a node here is either a typo or a value
+                // written below — the one ordering rule left. Saying which is
+                // the difference between "does not exist" and "move it up".
+                if g.node(n).is_none() {
+                    if let Some(line) = decls.const_lines.get(n) {
+                        return Err(format!(
+                            "`{n}` is a const on line {line}, and a const has to be written above the line that reads it"
+                        ));
+                    }
+                    if let Some(line) = decls.steps.get(n) {
+                        return Err(format!(
+                            "`{n}` is a step on line {line}, and a step's value is read after it fires: the line that reads it goes below it"
+                        ));
+                    }
+                }
+                Ok((Arg::Ref(n.clone()), i + 1))
+            }
         },
         other => Err(format!("bad argument value {other:?}")),
     }
