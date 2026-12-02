@@ -277,6 +277,45 @@ fn a_run_is_the_same_run_twice() {
 }
 
 #[test]
+fn the_help_is_the_help() {
+    // The flag list is the one place the tool explains itself, and it is read in a
+    // hurry: what each command is, what each flag takes, which commands the flags
+    // belong to, and what each exit code means. Word checks let a line go missing
+    // without a word going missing, so the whole text is here.
+    let (code, out, err) = run(&["--help"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
+         \n\
+         \x20 validate  parse the file and check it, then say how many nodes and edges it has\n\
+         \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
+         \x20 source    the graph again as text, not the file you gave (a program round-trips to the same graph)\n\
+         \x20 run       run it; nothing is printed unless the program prints\n\
+         \n\
+         \x20 --in name=value    the value the entry takes, written the way a value is written:\n\
+         \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\
+         \x20 --journal <path>   write every firing to a file\n\
+         \x20 --resume <path>    replay a journal and carry on from where it stopped\n\
+         \x20 --trace            print each firing as it happens\n\
+         \n\
+         those four belong to `run`: a command that does not run the program refuses them.\n\
+         \n\
+         exit 0: it worked. exit 1: the file or the program. exit 2: the command line.\n\
+         \n\
+         the surface a program is written in is README.md, \"Running the slice\".\n"
+    );
+
+    // The one-line usage a bare command line gets is the help's first line, so the
+    // two descriptions cannot drift apart.
+    let first = out.lines().next().expect("a usage line");
+    let (code, printed, err) = run(&[]);
+    assert_eq!(code, 2);
+    assert!(printed.is_empty(), "{printed}");
+    assert_eq!(err, format!("{first}\n"));
+}
+
+#[test]
 fn a_path_given_twice_is_a_mistake() {
     // `--in` refuses the same name twice because the second value would win and
     // the run would not be the one either flag asked for. A path is the same
