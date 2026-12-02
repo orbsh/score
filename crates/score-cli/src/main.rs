@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use score_core::{Value, exec, journal, parser, render, validate};
+use score_core::{Value, collections, exec, journal, parser, render, validate};
 
 const USAGE: &str = "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
 
@@ -156,6 +156,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // The stack the command line runs with: the language's operators plus the
+    // `rand` collection. A host composes its own the same way, which is why
+    // nothing here is special — the flags and the commands are the same whatever
+    // the stack holds.
+    let methods = score_core::Methods::std().layer(collections::Rand::new());
+
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -170,7 +176,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = validate::validate(&graph) {
+    if let Err(e) = validate::validate_with(&graph, &methods) {
         eprintln!("invalid: {e}");
         return ExitCode::FAILURE;
     }
@@ -282,8 +288,10 @@ fn main() -> ExitCode {
             }
 
             let run = match &back {
-                Some(entries) => exec::resume(&graph, trace, entries, &seed, seq_base),
-                None => exec::run_from(&graph, trace, &seed, seq_base),
+                Some(entries) => {
+                    exec::resume_with(&graph, trace, entries, &seed, seq_base, &methods)
+                }
+                None => exec::run_from_methods(&graph, trace, &seed, seq_base, &methods),
             };
             let run = match run {
                 Ok(r) => r,

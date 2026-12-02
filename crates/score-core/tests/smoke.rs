@@ -1883,6 +1883,84 @@ x -> print
 }
 
 #[test]
+fn the_rand_collection_is_a_layer_the_language_does_not_carry() {
+    // `rand.int` and `rand.pick` are a collection, not operators: they sit in a
+    // table of their own, so a host opts in by stacking it and a program naming
+    // them runs only where that layer is. The stack the CLI builds has this
+    // shape, and this is the test that says so without going through the CLI.
+    let table = score_core::Methods::std().layer(score_core::Rand::seeded(7));
+
+    // Who declares the names is the point: `std` does not, the layer does.
+    assert!(
+        score_core::Methods::std().interface("rand.int").is_none(),
+        "the language should not carry rand itself"
+    );
+    let declared = table
+        .interface("rand.int")
+        .expect("the layer declares rand.int");
+    assert_eq!(declared.params.len(), 2, "{declared:?}");
+    assert_eq!(
+        table.resolve("rand.pick").expect("rand.pick").0,
+        1,
+        "the layer, above std"
+    );
+
+    // Two steps, two draws: each answer is inside the half-open range, which is
+    // the whole promise `rand.int` makes. The seed fixes the sequence, not the
+    // assertion: a range this wide would have to be broken to fail by chance.
+    let g = build(
+        r#"a = rand.int(lo: 10, hi: 20)
+b = rand.int(lo: 10, hi: 20)
+"#,
+    );
+    validate::validate_with(&g, &table).expect("the declared interface types the nodes");
+    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("run");
+    for node in ["a", "b"] {
+        let v = run
+            .values
+            .get(&(node.to_string(), "out".to_string()))
+            .unwrap_or_else(|| panic!("`{node}` never fired: {:?}", run.order));
+        match v {
+            Value::Int(n) => assert!((10..20).contains(n), "`{node}` rolled {n}"),
+            other => panic!("`{node}` is not an Int: {other:?}"),
+        }
+    }
+
+    // A pick is one of the list's own elements, not a new value of the same
+    // shape.
+    let pick = build(
+        r#"xs = lit(value: [10, 20, 30])
+picked = rand.pick(of: xs)
+"#,
+    );
+    let run = exec::run_with_methods(&pick, false, &BTreeMap::new(), &table).expect("run");
+    let picked = run
+        .values
+        .get(&("picked".to_string(), "out".to_string()))
+        .expect("the pick fired");
+    assert!(
+        matches!(picked, Value::Int(10 | 20 | 30)),
+        "not an element of the list: {picked:?}"
+    );
+
+    // Nothing to pick from is the method's own failure, said in its own name.
+    let empty = build("xs = lit(value: [])\nempty = rand.pick(of: xs)\n");
+    let e = exec::run_with_methods(&empty, false, &BTreeMap::new(), &table)
+        .expect_err("an empty list has no element to pick");
+    assert!(e.contains("`rand.pick`"), "{e}");
+
+    // And an empty range is refused rather than answered with `lo`, which is
+    // what the exclusive `hi` would have to mean.
+    let e = table
+        .invoke(
+            "rand.int",
+            &BTreeMap::from([("lo", Value::Int(5)), ("hi", Value::Int(5))]),
+        )
+        .expect_err("an empty range has no answer");
+    assert!(e.contains("`rand.int`"), "{e}");
+}
+
+#[test]
 fn a_declared_interface_types_the_node_that_calls_it() {
     // The node is the method's interface: a layer that declares `query: Text`
     // makes that parameter a port with a type, so a program that wires an `Int`
@@ -5322,5 +5400,39 @@ fn a_value_that_stops_early_says_what_is_missing() {
     assert_eq!(
         journal::value_text("tru\"x").expect_err("not a value"),
         "`tru\"x` is not a value: a text is written with quotes (`\"tru\\\"x\"`), a number as `5`, a list as `[1, 2]`, a record as `{\"a\": 1}`"
+    );
+}
+
+#[test]
+fn an_interface_with_no_parameters_takes_the_ports_the_node_names() {
+    // A layer that answers everything (`*`) cannot enumerate what a call looks
+    // like, so it declares no parameters — the shape the effector bridge gives.
+    // That must read as "ports come from the node", not as "this step takes
+    // none": the difference is the whole reason a host can answer a step whose
+    // arguments nobody described.
+    struct Loose;
+    impl score_core::MethodTable for Loose {
+        fn signatures(&self) -> Vec<score_core::Interface> {
+            vec![score_core::Interface::new("*", Vec::new(), Ty::Any)]
+        }
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            Ok(Value::Unit)
+        }
+    }
+    let table = score_core::Methods::std().layer(Loose);
+    let g = parser::parse(
+        r#"hits = anything(query: "x", k: 2)
+out = id(v: hits)
+"#,
+    )
+    .expect("parse");
+    validate::validate_with(&g, &table).expect("no declared shape claims nothing");
+
+    // And the run reaches the layer: the step fires and the layer answers.
+    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("run");
+    assert!(run.order.contains(&"hits".to_string()), "{:?}", run.order);
+    assert_eq!(
+        run.values.get(&("hits".to_string(), "out".to_string())),
+        Some(&Value::Unit)
     );
 }

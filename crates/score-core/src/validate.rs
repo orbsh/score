@@ -104,9 +104,13 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             {
                 ports(g, &n.op).unwrap_or_else(|| bound_ports(n))
             } else {
+                // An interface with no parameters is "ports are whatever the node
+                // names" — the shape a `*` fallback and a host bridge both give,
+                // since neither can enumerate what a call looks like. Only a
+                // declared parameter list says a step takes exactly these ports.
                 match methods.interface(&n.op) {
-                    Some(i) => interface_ports(n, &i),
-                    None => bound_ports(n),
+                    Some(i) if !i.params.is_empty() => interface_ports(n, &i),
+                    _ => bound_ports(n),
                 }
             };
             if !outs.iter().any(|(p, _)| *p == n.out_port) && n.op != "param" {

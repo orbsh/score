@@ -320,9 +320,10 @@ fn a_run_is_the_same_run_twice() {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (code, once, err) = run(&refs);
         if name == "bound.score" {
-            // The CLI's table is `std` and nothing else, so a step the language
-            // does not have fails at the firing, in the table's words, naming the
-            // node. Running it twice is not the question here.
+            // The CLI's table is `std` plus the `rand` collection, and no
+            // `recall`, so a step the language does not have fails at the
+            // firing, in the table's words, naming the node. Running it twice is
+            // not the question here.
             assert_ne!(code, 0, "{name}: a bound step ran anyway: {once}");
             assert!(err.contains("no method `recall`"), "{name}: {err}");
             assert!(err.contains("`hits`"), "{name}: {err}");
@@ -344,6 +345,29 @@ fn a_run_is_the_same_run_twice() {
         vec!["roll.score".to_string()],
         "who rolls dice moved"
     );
+}
+
+#[test]
+fn the_command_line_brings_the_rand_collection() {
+    // A collection is a layer the host stacks, and the CLI's stack carries it:
+    // a file naming `rand.int` runs from the command line although the language
+    // itself does not have it. The range is the promise, so the number is
+    // checked against it rather than for a value a seeded generator happened to
+    // give.
+    let path = tmp("rand_cli.score");
+    std::fs::write(&path, "n = rand.int(lo: 1, hi: 7)\nprint(value: n)\n").expect("write");
+    let (code, out, err) = run(&["run", path.to_str().expect("path")]);
+    assert_eq!(code, 0, "{err}");
+    let printed = out
+        .lines()
+        .find(|l| l.starts_with("print: "))
+        .unwrap_or_else(|| panic!("the program said nothing: {out}"));
+    let n: i64 = printed
+        .trim_start_matches("print: ")
+        .parse()
+        .unwrap_or_else(|_| panic!("not an Int: {printed}"));
+    assert!((1..7).contains(&n), "outside `1..7`: {n}");
+    assert!(out.contains("ok (2 steps"), "{out}");
 }
 
 #[test]

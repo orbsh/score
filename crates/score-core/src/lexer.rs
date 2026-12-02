@@ -45,6 +45,16 @@ pub enum Tok {
     Input,
 }
 
+/// Where the name segment starting at `from` ends: letters, digits and `_`.
+/// A dot is not part of a segment; it is the joiner between two of them.
+fn segment_end(b: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+        i += 1;
+    }
+    i
+}
+
 /// A token as the reader wrote it, for a message that says what it found.
 ///
 /// `Debug` is for tests and structs: a refusal that reads `got Some(Int(0))` is
@@ -182,8 +192,17 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = i;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                    i += 1;
+                i = segment_end(b, i);
+                // A method's name may be namespaced: `rand.int` is one name, so a
+                // table can declare `http.*` and a program can write `rand.int`
+                // and be answered by it. Only a dot between two name segments
+                // joins; anywhere else it is still the mistake the arm below
+                // explains, because a dot never means "read a field".
+                while i + 1 < b.len()
+                    && b[i] == b'.'
+                    && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_')
+                {
+                    i = segment_end(b, i + 1);
                 }
                 // The run is ASCII by construction: both ends are one byte.
                 let text = &src[start..i];
@@ -328,7 +347,7 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
             // reads a field with `get` and a condition names a port bare.
             '.' => {
                 return Err(format!(
-                    "line {line}: a path is not written with dots: read a field with `get(r: ..., key: \"...\")`, and a condition names the ports of the node it leaves (`out > 1`)"
+                    "line {line}: a dot joins two parts of a name (`rand.int`), and never reads a field: read one with `get(r: ..., key: \"...\")`, and a condition names the ports of the node it leaves (`out > 1`)"
                 ));
             }
             other if !other.is_ascii() => {

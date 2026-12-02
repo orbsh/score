@@ -87,7 +87,7 @@ cargo clippy --all-targets -- -D warnings
 
 守它的四个测试：`a_step_the_table_lacks_is_the_tables_answer_at_the_firing`（std 没有 `recall` 时按名失败并带节点；死路径上的陌生名字不花代价；叠一层后值继续往下流、一次发火一次调用）；`layers_shadow_each_other_and_the_fallback_takes_the_rest`（`http.*` → 第一层、`len` → std、陌生名字 → `*`、deny 后落空）；`a_declared_interface_types_the_node_that_calls_it`（声明了 `query: Text` 的层让 `recall(query: 1)` 在校验期被拒，同一张图在没声明的表下不吭声）；`a_caller_can_describe_what_it_brings_and_read_json_back`（`needs` → `Interface` → `to_tool_calls`，`from_json` 往返与浮点拒绝）。
 
-CLI 只带 `std`，所以 `examples/bound.score` 在 CLI 里以 "no method `recall`" 失败——这是它的真实行为，在两处语料测试里钉住。
+CLI 带 `std` 和它上面的一小层 `rand` 集合，没有 `recall`，所以 `examples/bound.score` 在 CLI 里以 "no method `recall`" 失败——这是它的真实行为，在两处语料测试里钉住。
 
 ## 相关记录
 
