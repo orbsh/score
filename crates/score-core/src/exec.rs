@@ -81,13 +81,17 @@ pub fn input_seed(
             continue;
         }
         let v = inputs.get(&n.name).ok_or_else(|| {
-            format!(
-                "`{}` is this program's input; this run gives it no value",
-                n.name
+            placed(
+                &n.name,
+                n.line,
+                "is this program's input; this run gives it no value",
             )
         })?;
         if let Some(t) = g.node_tys.get(&n.name) {
-            admits(g, t, v, &n.name)?;
+            // The value comes from the command line, but the promise about its
+            // shape is written in the file: a refusal names the path *and* the
+            // line the `input` was declared on, the same way a run's failures do.
+            admits(g, t, v, &n.name).map_err(|e| placed(&n.name, n.line, &e))?;
         }
         seed.insert((n.name.clone(), n.out_port.clone()), v.clone());
     }

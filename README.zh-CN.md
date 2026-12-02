@@ -46,7 +46,7 @@ cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析
 
 实参里写比较是读者在读到规则之前的另一种写法：实参位置没有表达式，而条件根本不是实参。`` `when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out > 1]-> y`) ``——换成端口时同一句话去掉 `when`。
 
-端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。容器体里失败还要说清是哪个元素——一份模板按元素跑 N 遍，只有下标指得出是哪一遍：`` `ys` (line 5): `map` on `xs[1]`: `ys/out` (line 3): `to_int` cannot read `x` as an integer ``，下标 0 起，与入口的 `` `xs[1]` `` 同一套；`match` 用同样的形状说清是哪条臂跑了（`` `match` on `A`: … ``，标签没有自己的臂而走默认臂时是 `` `match` on `B` (the default arm): … ``）。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
+端口名写错几乎总是笔误，所以错误直接列出这一步有哪些端口——`` line 2: `at` has no input port `i`; it takes `xs`, `index` ``，容器还会把体的额外形参一并列上。跑起来才失败的错说清是哪个节点、在哪一行：`` `big` (line 2): `add` overflows: 9223372036854775807 + 1 ``。容器体里失败还要说清是哪个元素——一份模板按元素跑 N 遍，只有下标指得出是哪一遍：`` `ys` (line 5): `map` on `xs[1]`: `ys/out` (line 3): `to_int` cannot read `x` as an integer ``，下标 0 起，与入口的 `` `xs[1]` `` 同一套；`match` 用同样的形状说清是哪条臂跑了（`` `match` on `A`: … ``，标签没有自己的臂而走默认臂时是 `` `match` on `B` (the default arm): … ``）。入口拒一个值的时候，点出它不合的路径**和 `input` 声明在哪一行**——值来自命令行，但它必须有的形状写在文件里：`` `purchase` (line 9): `purchase.buyer.name` is missing: `Buyer` declares it as Text ``。行号不是节点的一部分：把节点往文件下面挪，指纹不变，日志照样能续跑。
 
 一个端口把**一个值交给一支臂**。只要这个端口上有任何一条边带守卫，几条臂就是**一起做的同一个决定**：第一条成立的守卫拿走这个值，`[*]` 臂只在谁都不成立时拿走——所以一个值不会同时到两条臂，这就是「回边带守卫的环」用 `[*]` 打印时只在收尾印一次、而不是每轮印一次的原因。同一个端口上第二条 `[*]` 被拒，理由相同：它永远不会发火。没有任何守卫的端口不是一个决定——值会送到每一条边，扇出就是这样写的。以 `-->` 开头的一行写的是同一个扇出，但不用把头再写一遍：`v -> enrich` 之后另起一行写 `--> archive`，两条边都从 `v` 出发；写成 `-> archive` 则是接在 `enrich` 后面。
 

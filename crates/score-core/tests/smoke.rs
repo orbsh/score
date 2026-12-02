@@ -3509,12 +3509,105 @@ fn a_def_has_one_exit() {
 }
 
 #[test]
+fn a_failure_names_the_line_the_node_is_written_on() {
+    // The line number is the one thing a reader can grep: a name the parser
+    // invented (`print_1`) or a clone's (`ys/out`) is not in the file. So the
+    // number is taken from the source itself here rather than written down, and
+    // the shapes that renumber are the ones worth holding: a body (its lines are
+    // the file's, not the body's), a clone (one body, many copies), a clone
+    // inside a clone, and a `match` arm (one def per variant).
+    let div =
+        "def half(x: Int) -> (out: Int) {\n  zero = lit(value: 0)\n  out = div(a: x, b: zero)\n}\n";
+    let direct = format!("{div}n = lit(value: 8)\nr = half(x: n)\nprint(value: r)\n");
+    let container =
+        format!("{div}xs = lit(value: [8, 4])\nys = map(f: half, xs: xs)\nprint(value: ys)\n");
+    let nested = "def inner(x: Int) -> (out: Int) {\n  zero = lit(value: 0)\n  out = div(a: x, b: zero)\n}\n\
+                  def outer(xs: List<Int>) -> (out: List<Int>) {\n  out = map(f: inner, xs: xs)\n}\n\
+                  groups = lit(value: [[1, 2]])\nys = map(f: outer, xs: groups)\nprint(value: ys)\n";
+    let arm = "enum Shape {\n  Circle { r: Int }\n  Square { s: Int }\n}\n\
+               def circle(r: Int) -> (out: Int) {\n  zero = lit(value: 0)\n  out = div(a: r, b: zero)\n}\n\
+               def square(s: Int) -> (out: Int) {\n  out = mul(a: s, b: s)\n}\n\
+               def area(sh: Shape) -> (out: Int) {\n  out = match(on: sh, Circle: circle, Square: square)\n}\n\
+               c = Circle(r: 4)\na = area(sh: c)\nprint(value: a)\n";
+
+    // What the run says about a node, and the line the node is written on: the
+    // line is looked up in the source, because writing it down would test the
+    // test rather than the tool.
+    struct Case<'a> {
+        what: &'a str,
+        src: &'a str,
+        wants: &'a [(&'a str, &'a str)],
+    }
+    let cases = [
+        Case {
+            what: "a body, called",
+            src: &direct,
+            wants: &[("out = div", "out")],
+        },
+        Case {
+            what: "a body, copied by a container",
+            src: &container,
+            wants: &[("ys = map", "ys"), ("out = div", "ys/out")],
+        },
+        Case {
+            what: "a body, copied by a container inside a container",
+            src: nested,
+            wants: &[
+                ("ys = map", "ys"),
+                ("out = map", "ys/out"),
+                ("out = div", "out/out"),
+            ],
+        },
+        Case {
+            what: "a body, run as a match arm",
+            src: arm,
+            wants: &[("out = match", "out"), ("out = div", "out.Circle/out")],
+        },
+    ];
+    for Case { what, src, wants } in cases {
+        let g = build(src);
+        let e = exec::run(&g, false).expect_err(what);
+        for (marker, node) in wants {
+            let line = src
+                .lines()
+                .position(|l| l.contains(marker))
+                .unwrap_or_else(|| panic!("{what}: no line holds {marker:?}"))
+                + 1;
+            let want = format!("`{node}` (line {line})");
+            assert!(e.contains(&want), "{what}: wanted {want:?} in {e}");
+        }
+    }
+
+    // The entry is given from outside, but the shape it has to have is written
+    // in the file: a refusal names the declaration's line, like any other.
+    let entry = "struct Buyer {\n  name: Text\n}\nstruct Purchase {\n  sku: Text\n  buyer: Buyer\n}\n\
+                 input purchase: Purchase\nprint(value: purchase)\n";
+    let g = build(entry);
+    let mut given = BTreeMap::new();
+    given.insert(
+        "purchase".to_string(),
+        score_core::journal::value_text("{\"sku\":\"a\",\"buyer\":{}}").expect("a value"),
+    );
+    let e = exec::run_with(&g, false, &given).expect_err("must be refused");
+    let input_line = entry
+        .lines()
+        .position(|l| l.starts_with("input purchase"))
+        .expect("the entry line")
+        + 1;
+    let want = format!("`purchase` (line {input_line}): `purchase.buyer.name` is missing");
+    assert!(e.contains(&want), "wanted {want:?} in {e}");
+}
+
+#[test]
 fn a_run_is_given_its_entry_and_nothing_else_will_do() {
     // A program declares one entry, of a declared type; a run that does not
     // supply it is refused rather than run on a guess.
     let g = build(include_str!("../../../examples/entry.score"));
     let e = exec::run(&g, false).expect_err("must be refused");
-    assert!(e.contains("`budget` is this program's input"), "{e}");
+    assert!(
+        e.contains("`budget` (line 4): is this program's input"),
+        "{e}"
+    );
 
     let mut inputs = BTreeMap::new();
     inputs.insert("budget".to_string(), Value::Int(2));

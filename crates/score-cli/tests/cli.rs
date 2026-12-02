@@ -386,7 +386,7 @@ fn an_answer_written_as_json_is_read_back_by_the_command_line() {
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         err.trim_end(),
-        "run failed: `s.r` is missing: `Shape.Circle` declares it as Int"
+        "run failed: `s` (line 6): `s.r` is missing: `Shape.Circle` declares it as Int"
     );
 }
 
@@ -431,7 +431,7 @@ fn a_value_on_the_command_line_is_read_the_way_a_value_is_written() {
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         err.trim_end(),
-        "run failed: `budget` is Int here, and this run gives it Unit"
+        "run failed: `budget` (line 4): `budget` is Int here, and this run gives it Unit"
     );
 }
 
@@ -740,7 +740,7 @@ fn an_input_value_is_asked_for_once_and_in_its_own_type() {
     assert!(out.is_empty(), "the run started without its entry:\n{out}");
     assert_eq!(
         err.trim_end(),
-        "run failed: `n` is this program's input; this run gives it no value"
+        "run failed: `n` (line 1): is this program's input; this run gives it no value"
     );
 
     // Twice is a mistake about the command line, not about the program, so it
@@ -754,7 +754,7 @@ fn an_input_value_is_asked_for_once_and_in_its_own_type() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         err.trim_end(),
-        "run failed: `n` is Int here, and this run gives it Text"
+        "run failed: `n` (line 1): `n` is Int here, and this run gives it Text"
     );
 
     let (code, out, err) = run(&["run", path, "--in", "n=2"]);
