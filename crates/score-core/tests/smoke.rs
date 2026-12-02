@@ -870,6 +870,38 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_condition_reads_ports_of_its_own_node_a_literal_or_a_const() {
+    // A `const` is a value the reader already knows, so it belongs in a guard.
+    let g = build(
+        "const N = 3\nzero = lit(value: 0)\none = lit(value: 1)\ni = add(b: one)\nzero -> i<a|>\ni -[out < N]-> i<a|>\ni -[*]-> print\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("i".to_string(), "out".to_string())),
+        Some(&Value::Int(3))
+    );
+
+    // Another node's value does not: it has not necessarily arrived when the
+    // guard is asked, so the refusal says what a guard may compare instead of
+    // calling the name a bad port.
+    let g = parser::parse(
+        "xs = lit(value: [4, 5, 6])\nzero = lit(value: 0)\none = lit(value: 1)\nn = len(x: xs)\ni = add(b: one)\nzero -> i<a|>\ni -[out < n]-> i<a|>\ni -[*]-> print\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("a step is not readable in a guard");
+    assert!(
+        e.contains(
+            "`n` is not a port of `i`: a condition reads the ports of the node the arrow leaves"
+        ),
+        "{e}"
+    );
+    assert!(
+        e.contains("another node's value is not there to read"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_failure_in_an_arm_says_which_arm_it_was() {
     // A `match` runs one arm, so its failure names that arm — the same shape a
     // container uses for the element it was working on.

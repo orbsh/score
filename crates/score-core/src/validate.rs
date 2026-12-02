@@ -590,7 +590,9 @@ fn check_expr(e: &Expr, src: &str, outs: &[String]) -> Result<(), String> {
             if outs.iter().any(|p| p == name) {
                 Ok(())
             } else {
-                Err(format!("`{name}` is not a port of `{src}`"))
+                Err(format!(
+                    "`{name}` is not a port of `{src}`: a condition reads the ports of the node the arrow leaves — `[out < 5]`, or `[out < LIMIT]` with `LIMIT` a `const`; another node's value is not there to read"
+                ))
             }
         }
         Expr::Not(x) => check_expr(x, src, outs),

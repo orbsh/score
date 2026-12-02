@@ -1383,7 +1383,9 @@ fn eval(e: &Expr, src: &str, values: &BTreeMap<(String, String), Value>) -> Resu
         Expr::Local(name) => values
             .get(&(src.to_string(), name.clone()))
             .cloned()
-            .ok_or_else(|| format!("`{name}` is not a port of `{src}`")),
+            .ok_or_else(|| {
+                format!("`{name}` is not a port of `{src}`: a condition reads the ports of the node the arrow leaves — `[out < 5]`, or `[out < LIMIT]` with `LIMIT` a `const`; another node's value is not there to read")
+            }),
         Expr::Not(x) => Ok(Value::Bool(!truthy(&eval(x, src, values)?)?)),
         Expr::Bin(op, a, b) => {
             let a = eval(a, src, values)?;
