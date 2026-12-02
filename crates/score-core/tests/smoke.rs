@@ -123,6 +123,46 @@ fn two_lists_of_different_element_types_make_one_list() {
 }
 
 #[test]
+fn a_line_that_does_not_parse_says_what_is_missing() {
+    // The parser meets the same handful of mistakes over and over — a body that
+    // declares an entry, a second entry, a bracket left open, a const that is not
+    // a literal — and each one has its own sentence. None of these was asserted.
+    for (src, want) in [
+        (
+            "def f() -> (out: Int) {\n  input x: Int\n  out = lit(value: 1)\n}\n",
+            "line 2: a def body cannot declare an `input`",
+        ),
+        (
+            "input a: Int\ninput b: Int\n",
+            "line 2: this program already declares an input; a program has one entry",
+        ),
+        (
+            "xs = lit(value: [1, 2\n",
+            "line 1: expected `,` or `]` in a list, got the end of the line",
+        ),
+        (
+            "r = lit(value: {a: 1\n",
+            "line 1: expected `,` or `}` in a record, got the end of the line",
+        ),
+        (
+            "def f(x: List<Int) -> (out: Int) { out = len(x: x) }\n",
+            "line 1: `List<…>` needs a closing `>`",
+        ),
+        (
+            "a = lit(value: 1) b\n",
+            "line 1: trailing tokens after the call to `a`",
+        ),
+        (
+            "a = lit(value: 1)\na ->\n",
+            "line 2: an arrow needs a step after it",
+        ),
+        ("const K = x\n", "line 1: `const K` needs a literal"),
+    ] {
+        assert_eq!(parser::parse(src).expect_err("must refuse"), want);
+    }
+}
+
+#[test]
 fn what_a_value_or_a_shape_is_wrong_about_says_which() {
     // Every complaint here is reachable from an ordinary program and none of them
     // was in a test: a field that is not there, a `get` on something that is not
@@ -153,6 +193,18 @@ fn what_a_value_or_a_shape_is_wrong_about_says_which() {
         (
             "r = record(a: 1)\nd = del(r: r, key: \"b\")\n",
             "`d` (line 2): `del`: the record has no field `b`",
+        ),
+        (
+            "xs = lit(value: [{k: 1}, {k: \"a\"}])\n\
+             def keyk(r: Record) -> (out: Any) {\n  out = get(r: r, key: \"k\")\n}\n\
+             s = sort_by(xs: xs, f: keyk)\n",
+            "`s` (line 5): `sort_by` keys mix Int and Text: a list cannot be ordered two ways",
+        ),
+        (
+            "xs = lit(value: [{k: [1]}])\n\
+             def keyk(r: Record) -> (out: Any) {\n  out = get(r: r, key: \"k\")\n}\n\
+             s = sort_by(xs: xs, f: keyk)\n",
+            "`s` (line 5): `sort_by` wants an Int or a Text key, got List<Int>",
         ),
     ] {
         let e = exec::run(&build(src), false).expect_err("must refuse");
