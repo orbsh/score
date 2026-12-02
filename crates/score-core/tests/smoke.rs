@@ -4879,3 +4879,77 @@ fn an_index_outside_the_list_names_the_index_and_the_length() {
         );
     }
 }
+
+#[test]
+fn a_guard_the_reading_could_not_see_is_refused_in_the_same_words() {
+    // When both sides are known, the reading refuses the guard. When a port is
+    // dynamic — here an `Any` out of `get` — the reading cannot tell, and the run
+    // answers instead. It used to answer in another language: `cannot apply Gt
+    // to Text and Int`, the variant name, while the same mistake read from the
+    // file said `` `>` compares Int with Int or Text with Text ``. One mistake
+    // gets one sentence, and it speaks the operator the file writes.
+    let static_src = "t = lit(value: \"x\")\nt -[out > 5]-> print\nt -[*]-> print<value|>\n";
+    let read = parser::parse(static_src).expect("parse");
+    let e = validate::validate(&read).expect_err("the reading refuses it");
+    assert_eq!(
+        e,
+        "line 2: `>` compares Int with Int or Text with Text, got Text and Int"
+    );
+
+    let hidden = "r = lit(value: {a: \"x\"})\ng = get(r: r, key: \"a\")\n\
+                  g -[out > 5]-> print\ng -[*]-> print<value|>\n";
+    let g = build(hidden);
+    validate::validate(&g).expect("the reading cannot see a `get`'s type, so it passes");
+    let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("the run refuses it");
+    assert_eq!(
+        e,
+        "`g` (line 3): `>` compares Int with Int or Text with Text, got Text and Int"
+    );
+}
+
+#[test]
+fn a_plus_over_two_texts_is_refused_even_when_the_type_was_hidden() {
+    // `+` is integer arithmetic; `cat(a, b)` is what joins two texts. A guard over
+    // a known Text was always refused at the reading, while the same guard over a
+    // value that turned out to be Text — the type was behind an `Any` — was
+    // concatenated at run time and the guard evaluated. Same program, two answers,
+    // decided by whether the reader could see a type.
+    let hidden = "r = lit(value: {a: \"x\"})\ng = get(r: r, key: \"a\")\n\
+                  g -[out + \"y\" == \"xy\"]-> print\ng -[*]-> print<value|>\n";
+    let e = exec::run_from(&build(hidden), false, &BTreeMap::new(), 0).expect_err("refused");
+    assert_eq!(
+        e,
+        "`g` (line 3): `+` works on Int, got Text and Text, and `cat(a, b)` is what joins two texts"
+    );
+}
+
+#[test]
+fn a_complaint_from_a_body_carries_its_own_line_and_the_call_site() {
+    // A container body is checked as its own graph, so its sentences already name
+    // the body's line — the line the reader has to open. The call site went on top
+    // of that, and the report read `line 8: line 2: …`: two numbers with nothing
+    // saying which was the answer.
+    let src = "def k(v: Int) -> (out: Int) {\n  n = add(b: 0)\n  two = lit(value: 2)\n\
+               two -> n<b|>\n  out = add(a: n, b: v)\n}\nxs = lit(value: [1])\n\
+               m = map(f: k, xs: xs)\nprint(value: m)\n";
+    let e = validate::validate(&parser::parse(src).expect("parse")).expect_err("the body is wrong");
+    assert_eq!(
+        e,
+        "line 2: input `m/n.a` has no source (reached from line 8)"
+    );
+}
+
+#[test]
+fn a_run_time_failure_inside_a_container_names_the_element() {
+    // A templated sub-run is the same body run once per element, so the line alone
+    // cannot say which pass failed. The index is part of where.
+    let src = "def k(v: Int) -> (out: Int) {\n  r = lit(value: {a: \"x\"})\n\
+               g = get(r: r, key: \"a\")\n  n = add(b: 0)\n  g -[out > 5]-> n<a|>\n\
+               g -[*]-> n<a|>\n  out = add(a: n, b: v)\n}\nxs = lit(value: [1, 2])\n\
+               m = map(f: k, xs: xs)\nprint(value: m)\n";
+    let e = exec::run_from(&build(src), false, &BTreeMap::new(), 0).expect_err("it fails");
+    assert_eq!(
+        e,
+        "`m` (line 10): `map` on `xs[0]`: `m/g`: `>` compares Int with Int or Text with Text, got Text and Int"
+    );
+}

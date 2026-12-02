@@ -53,6 +53,61 @@ pub enum BinOp {
     Or,
 }
 
+impl BinOp {
+    /// The operator as a file writes it. A sentence that says `Gt` is talking to
+    /// the compiler, and the reader wrote `>`.
+    pub fn spelled(self) -> &'static str {
+        use BinOp::*;
+        match self {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Eq => "==",
+            Ne => "!=",
+            Lt => "<",
+            Le => "<=",
+            Gt => ">",
+            Ge => ">=",
+            And => "&&",
+            Or => "||",
+        }
+    }
+
+    /// What this operator does to its two sides, in the words a reading uses.
+    fn does(self) -> &'static str {
+        use BinOp::*;
+        match self {
+            Add | Sub | Mul | Div => "works on Int",
+            And | Or => "wants Bool",
+            Lt | Le | Gt | Ge => "compares Int with Int or Text with Text",
+            Eq | Ne => "compares values of any kind",
+        }
+    }
+
+    /// The sentence for two sides this operator cannot take.
+    ///
+    /// One sentence, two callers: a reading that can see both types when it reads
+    /// the guard, and a run that could not and only finds out when the values
+    /// arrive. Two voices for one mistake is how a reader learns that the same
+    /// `+` is refused on line 3 in one program and quietly concatenates in
+    /// another — the second only because the type was behind an `Any`.
+    pub fn sides_error(self, a: &str, b: &str) -> String {
+        // The one mistake a reader is likely to have meant: joining two texts is
+        // `cat`, and a guard is where `+` looks like it should do it.
+        let hint = if matches!(self, BinOp::Add) && a == "Text" && b == "Text" {
+            ", and `cat(a, b)` is what joins two texts"
+        } else {
+            ""
+        };
+        format!(
+            "`{}` {}, got {a} and {b}{hint}",
+            self.spelled(),
+            self.does()
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Lit(Value),

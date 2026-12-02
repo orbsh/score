@@ -22,6 +22,17 @@ pub struct Run {
 }
 
 #[derive(Debug, Clone)]
+/// What a graph may ask the outside world to do. One method, because the
+/// language has exactly one step that leaves it: `invoke`. The node's name goes
+/// with the call so a host can say which step it was, and the ports arrive as
+/// they were wired — `target` and, if the program supplied it, `args`.
+///
+/// A host is a run's companion, not the language's: nothing in this crate calls
+/// one, and a run without one refuses an `invoke` node instead of guessing.
+pub trait Host {
+    fn invoke(&self, node: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String>;
+}
+
 pub struct Entry {
     pub seq: usize,
     pub node: String,
@@ -257,6 +268,10 @@ struct Frame<'a> {
     fired_in_pass: bool,
     caller: Caller,
     order: Vec<String>,
+    /// Who answers an `invoke`. Carried on the frame rather than passed down
+    /// every call, because a def's body runs in a frame of its own and must
+    /// still be able to leave the graph the same way its caller could.
+    host: Option<&'a dyn Host>,
 }
 
 impl<'a> Frame<'a> {
@@ -281,6 +296,7 @@ impl<'a> Frame<'a> {
             fired_in_pass: false,
             caller,
             order: Vec::new(),
+            host: None,
         };
         // A seeded node is not a node to run: it is state. It runs again only
         // if something lands on it, which the marks will then show.
@@ -494,7 +510,7 @@ fn next_action<'a>(
         } else {
             // A failure inside an operator says which node and line it was:
             // "`add` overflows" alone leaves the reader grepping a policy.
-            eval_node(f.g, node, &inputs, &subs).map_err(|e| {
+            eval_node(f.g, f.host, node, &inputs, &subs).map_err(|e| {
                 if node.line == 0 {
                     format!("`{}`: {e}", node.name)
                 } else {
@@ -525,6 +541,7 @@ fn next_action<'a>(
 
 fn eval_node(
     g: &Graph,
+    host: Option<&dyn Host>,
     node: &Node,
     inputs: &BTreeMap<String, Value>,
     subs: &BTreeMap<String, SubGraph>,
@@ -562,6 +579,17 @@ fn eval_node(
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
+    if ops::is_hosted(&node.op) {
+        let Some(host) = host else {
+            return Err(format!(
+                "`{}` (line {}) calls out of the graph, and this run has no host",
+                node.name, node.line
+            ));
+        };
+        return host
+            .invoke(&node.name, &borrowed)
+            .map_err(|e| format!("`{}` (line {}): {e}", node.name, node.line));
+    }
     ops::apply(&node.op, &borrowed)
 }
 
@@ -572,6 +600,29 @@ pub fn run_from(
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
+) -> Result<Run, String> {
+    run_from_hosted(g, trace, seed, seq_base, None)
+}
+
+/// A run with a host: the one way a graph can leave itself. `invoke` is refused
+/// with the node's name when there is none, so a program that needs the world
+/// never appears to have run.
+pub fn run_with_host<'a>(
+    g: &'a Graph,
+    trace: bool,
+    inputs: &BTreeMap<String, Value>,
+    host: &'a dyn Host,
+) -> Result<Run, String> {
+    let seed = input_seed(g, inputs)?;
+    run_from_hosted(g, trace, &seed, 0, Some(host))
+}
+
+pub fn run_from_hosted<'a>(
+    g: &'a Graph,
+    trace: bool,
+    seed: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    host: Option<&'a dyn Host>,
 ) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
@@ -585,6 +636,7 @@ pub fn run_from(
         }
     }
     let mut f = Frame::new(g, seed, None);
+    f.host = host;
     for (slot, v) in seed {
         deliver(
             g,
@@ -1050,7 +1102,8 @@ fn drive<'a>(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let child = Frame::new(&body.graph, &seed_child, Some(caller));
+                let mut child = Frame::new(&body.graph, &seed_child, Some(caller));
+                child.host = stack[idx].host;
                 stack.push(child);
             }
         }
@@ -1503,7 +1556,6 @@ fn bin(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
             .checked_div(*y)
             .map(Value::Int)
             .ok_or_else(|| format!("`/` overflows: {x} / {y}")),
-        (Add, Value::Text(x), Value::Text(y)) => Ok(Value::Text(format!("{x}{y}"))),
         (Eq, x, y) => Ok(Value::Bool(x == y)),
         (Ne, x, y) => Ok(Value::Bool(x != y)),
         (Lt, Value::Int(x), Value::Int(y)) => Ok(Value::Bool(x < y)),
@@ -1516,10 +1568,10 @@ fn bin(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
         (Ge, Value::Text(x), Value::Text(y)) => Ok(Value::Bool(x >= y)),
         (And, Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(*x && *y)),
         (Or, Value::Bool(x), Value::Bool(y)) => Ok(Value::Bool(*x || *y)),
-        _ => Err(format!(
-            "cannot apply {op:?} to {} and {}",
-            type_of(a).name(),
-            type_of(b).name()
-        )),
+        // The types were not known when the guard was read — that is the only
+        // way to get here — so the sentence is the one the reading would have
+        // used, built in one place. `+` on two texts used to concatenate here
+        // while the same guard over a known Text was refused on its line.
+        _ => Err(op.sides_error(&type_of(a).name(), &type_of(b).name())),
     }
 }
