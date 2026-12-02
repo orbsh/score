@@ -1,0 +1,27 @@
+# 从一段文本读一张账单：每行 `sku:qty:unit`，冒号分列，空行跳过
+input raw: Text
+
+def not_blank(s: Text) -> (out: Bool) {
+  t = trim(text: s)
+  n = len(x: t)
+  out = gt(a: n, b: 0)
+}
+
+# 一行折成三列，取后两列算这一行的金额
+def line_total(s: Text) -> (out: Int) {
+  parts = split(text: s, on: ":")
+  q = at(xs: parts, index: 1)
+  u = at(xs: parts, index: 2)
+  n = to_int(text: q)
+  p = to_int(text: u)
+  out = mul(a: n, b: p)
+}
+
+lines = split(text: raw, on: "\n")
+rows = filter(xs: lines, f: not_blank)
+totals = map(xs: rows, f: line_total)
+grand = sum(xs: totals)
+kept = len(x: rows)
+report = record(lines: kept, total: grand)
+text = to_json(v: report)
+print(value: text)

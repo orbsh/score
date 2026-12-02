@@ -870,6 +870,39 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_text_blob_is_split_into_rows_and_summed() {
+    // The shape a program that reads text has: one `Text` at the entry, split
+    // into lines, blank lines dropped, each row split again, and the parts
+    // turned into numbers. Nothing here needs a new operator — it is `split`,
+    // `trim`, `to_int` and a container body.
+    let g = build(include_str!("../../../examples/ledger.score"));
+    let mut entry = BTreeMap::new();
+    entry.insert(
+        ("raw".to_string(), "out".to_string()),
+        Value::Text("a:2:100\nb:3:50\n\nc:1:25".to_string()),
+    );
+    let run = exec::run_from(&g, false, &entry, 0).expect("run");
+    assert_eq!(
+        run.values.get(&("text".to_string(), "out".to_string())),
+        Some(&Value::Text("{\"lines\":3,\"total\":375}".to_string()))
+    );
+
+    // A row that is not a number names the element it came from — an index into
+    // the list the body was handed, which is not the file's line number once a
+    // blank line has been dropped.
+    let mut entry = BTreeMap::new();
+    entry.insert(
+        ("raw".to_string(), "out".to_string()),
+        Value::Text("a:2:100\nb:x:50".to_string()),
+    );
+    let e = exec::run_from(&g, false, &entry, 0).expect_err("must fail");
+    assert_eq!(
+        e,
+        "`totals` (line 22): `map` on `xs[1]`: `totals/n` (line 15): `to_int` cannot read `x` as an integer"
+    );
+}
+
+#[test]
 fn a_value_written_by_hand_says_how_to_write_it() {
     // The reader wrote `--in name=ada`. The answer is how a text is written, not
     // the parser's own word for what went wrong.
