@@ -3,6 +3,30 @@ use std::process::ExitCode;
 
 use score_core::{Value, exec, journal, parser, render, validate};
 
+const USAGE: &str = "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
+
+// `--help` is the one place the tool explains itself. It goes to stdout and
+// exits 0, because asking is not a mistake; every other use of the command
+// line that cannot be honoured goes to stderr and exits 2.
+const HELP: &str = "\
+usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
+
+  validate  parse the file and check it, then say how many nodes and edges it has
+  graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
+  source    the graph again as text, not the file you gave (a program round-trips to the same graph)
+  run       run it; nothing is printed unless the program prints
+
+  --in name=value    the value the entry takes, written the way a value is written:
+                     \"text\", 5, [1, 2], {\"a\": 1}
+  --journal <path>   write every firing to a file
+  --resume <path>    replay a journal and carry on from where it stopped
+  --trace            print each firing as it happens
+
+exit 0: it worked. exit 1: the file or the program. exit 2: the command line.
+
+the surface a program is written in is README.md, \"Running the slice\".
+";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut trace = false;
@@ -21,6 +45,10 @@ fn main() -> ExitCode {
             _ => (args[i].clone(), None),
         };
         match flag.as_str() {
+            "--help" | "-h" if inline.is_none() => {
+                print!("{HELP}");
+                return ExitCode::SUCCESS;
+            }
             "--trace" if inline.is_none() => trace = true,
             "--trace" => {
                 eprintln!("`--trace` takes no value");
@@ -60,9 +88,7 @@ fn main() -> ExitCode {
                 None => return ExitCode::from(2),
             },
             other if other.starts_with("--") => {
-                eprintln!(
-                    "unknown flag `{other}`\nusage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]"
-                );
+                eprintln!("unknown flag `{other}`\n{USAGE}");
                 return ExitCode::from(2);
             }
             other => positional.push(other.to_string()),
@@ -70,9 +96,7 @@ fn main() -> ExitCode {
         i += 1;
     }
     if positional.len() < 2 {
-        eprintln!(
-            "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]"
-        );
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     if positional.len() > 2 {

@@ -29,6 +29,34 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
+fn asking_for_help_is_not_a_mistake() {
+    // Asking is not a misuse: it goes to stdout and exits 0, unlike every other
+    // way the command line can be wrong.
+    let (code, out, err) = run(&["--help"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.is_empty(), "the help went to stderr: {err}");
+    for word in [
+        "validate",
+        "graph",
+        "source",
+        "run",
+        "--in",
+        "--journal",
+        "--resume",
+        "--trace",
+        "exit 0",
+    ] {
+        assert!(
+            out.contains(word),
+            "the help does not mention {word}:\n{out}"
+        );
+    }
+    let (code, short, _) = run(&["-h"]);
+    assert_eq!(code, 0);
+    assert_eq!(short, out, "`-h` and `--help` say different things");
+}
+
+#[test]
 fn a_flag_written_with_an_equals_is_the_same_flag() {
     let path = tmp("equals.j");
     let _ = std::fs::remove_file(&path);

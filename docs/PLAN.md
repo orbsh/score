@@ -16,7 +16,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：130 测试（smoke 121 + cli 6 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：131 测试（smoke 121 + cli 7 + nonsense 3）、clippy `-D warnings` 0、41 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
@@ -75,7 +75,7 @@
 - 守卫在 validate 里连类型一起查（`ty_of_expr`）：算术要 Int、`&&`/`||`/`!` 要 Bool、比较要同是 Int 或同是 Text，整条条件必须是 Bool；端口类型取 `known_ty` 的锐利版本（`lit` 是 Int，不是签名上的 `Any`），动态类型（`Any` / `Record` / 联合）不判、留给运行时。这两类以前要到运行期才炸，而且不带行号。
 - 形状不对时直接给写法：`a condition ends early` 取代 `bad expression at None`（把解析器内部端给读者看）；`p.name` 报「a path is not written with dots」，因为工具自己吐的值就带点路径。
 - 重名一律拒（以前是静默覆盖）：同名 `def` / `struct` / `enum` / `const` / 步骤、同 struct 里的同名字段、同 enum 里的同名变体、步骤占用 def 或类型的名字、同一实参给两遍（含 `match` 的同变体双臂）、签名里形参写两遍、形参与出口同名、`const` 与步骤共名、同一元素同一属性两遍。都在解析期带行号——`struct P { a: Int, a: Text }` 不再被读成「第二个字段赢」然后在调用点报一个看不懂的类型错。
-- CLI 的开关两种写法都支持（`--journal <p>` 与 `--journal=<p>`），不认识的开关拒掉而不是当位置参数收下（`--journal=/x` 曾被当成文件路径，日志根本没写），多出来的位置参数也拒；`tests/cli.rs` 用 `CARGO_BIN_EXE_score` 跑真二进制钉住这几条。
+- CLI 的开关两种写法都支持（`--journal <p>` 与 `--journal=<p>`），不认识的开关拒掉而不是当位置参数收下（`--journal=/x` 曾被当成文件路径，日志根本没写），多出来的位置参数也拒；`--help` / `-h` 是唯一「问一句」的形态——印命令、开关、退出码到 stdout 并退出 0（其余照办不了的命令行一律 stderr + 2）；`tests/cli.rs` 用 `CARGO_BIN_EXE_score` 跑真二进制钉住这几条。
 
 ## 已知缺口
 
