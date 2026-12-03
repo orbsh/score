@@ -1,0 +1,24 @@
+# 类型变量：一份 def 服务不同元素类型，调用点绑定 `T`
+def head<T>(xs: List<T>) -> (out: T) {
+  out = at(xs: xs, index: 0)
+}
+
+def twice<T>(x: T) -> (out: T) {
+  out = id(v: x)
+}
+
+def biggest<T>(xs: List<T>) -> (out: T) {
+  sorted = sort(xs: xs)
+  out = at(xs: sorted, index: 0)
+}
+
+nums = lit(value: [3, 1, 2])
+words = lit(value: ["p", "q"])
+first_num = head(xs: nums)
+first_word = head(xs: words)
+last_word = biggest(xs: words)
+same = twice(x: nums)
+print(value: first_num)
+print(value: first_word)
+print(value: last_word)
+print(value: same)

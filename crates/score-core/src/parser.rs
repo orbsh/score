@@ -1890,6 +1890,44 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
         other => return Err(format!("expected a def name, got {}", spelled(other))),
     };
     i += 1;
+    let mut vars: Vec<String> = Vec::new();
+    if matches!(toks.get(i), Some(Tok::Lt)) {
+        i += 1;
+        loop {
+            match toks.get(i) {
+                Some(Tok::Ident(v)) => {
+                    let v = v.clone();
+                    if vars.contains(&v) {
+                        return Err(format!("`def {name}` declares `{v}` twice"));
+                    }
+                    vars.push(v);
+                    i += 1;
+                    match toks.get(i) {
+                        Some(Tok::Comma) => i += 1,
+                        Some(Tok::Gt) => {
+                            i += 1;
+                            break;
+                        }
+                        other => {
+                            return Err(format!(
+                                "`def {name}<…>` wants `,` or `>`, got {}",
+                                spelled(other)
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "`def {name}<…>` wants a type variable, got {}",
+                        spelled(other)
+                    ));
+                }
+            }
+        }
+        if vars.is_empty() {
+            return Err(format!("`def {name}<>` declares no type variable"));
+        }
+    }
     if !matches!(toks.get(i), Some(Tok::LParen)) {
         return Err(format!("`def {name}` needs a parameter list"));
     }
@@ -1906,7 +1944,7 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                 if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
                     return Err(format!("`def {name}`: `{p}` needs `: Type`"));
                 }
-                let (ty, next) = parse_ty(toks, i + 2)?;
+                let (ty, next) = parse_ty_in(toks, i + 2, &vars)?;
                 if params.iter().any(|(had, _)| *had == p) {
                     return Err(format!("`def {name}` declares `{p}` twice"));
                 }
@@ -1949,7 +1987,7 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
             Some(Tok::Ident(o)) => {
                 let o = o.clone();
                 let ty = if matches!(toks.get(i + 1), Some(Tok::Colon)) {
-                    let (t, next) = parse_ty(toks, i + 2)?;
+                    let (t, next) = parse_ty_in(toks, i + 2, &vars)?;
                     i = next;
                     t
                 } else {
@@ -2007,10 +2045,16 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
 }
 
 fn parse_ty(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
-    let (first, mut next) = parse_ty_atom(toks, i)?;
+    parse_ty_in(toks, i, &[])
+}
+
+/// The same, with the type variables a `def` header declared: an identifier in
+/// that list is the variable, not a name the program declares.
+fn parse_ty_in(toks: &[Tok], i: usize, vars: &[String]) -> Result<(Ty, usize), String> {
+    let (first, mut next) = parse_ty_atom(toks, i, vars)?;
     let mut members = vec![first];
     while matches!(toks.get(next), Some(Tok::Pipe)) {
-        let (t, after) = parse_ty_atom(toks, next + 1)?;
+        let (t, after) = parse_ty_atom(toks, next + 1, vars)?;
         members.push(t);
         next = after;
     }
@@ -2021,13 +2065,13 @@ fn parse_ty(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
     }
 }
 
-fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
+fn parse_ty_atom(toks: &[Tok], i: usize, vars: &[String]) -> Result<(Ty, usize), String> {
     let name = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
         other => return Err(format!("expected a type, got {}", spelled(other))),
     };
     if name == "List" && matches!(toks.get(i + 1), Some(Tok::Lt)) {
-        let (elem, next) = parse_ty(toks, i + 2)?;
+        let (elem, next) = parse_ty_in(toks, i + 2, vars)?;
         if !matches!(toks.get(next), Some(Tok::Gt)) {
             return Err("`List<…>` needs a closing `>`".to_string());
         }
@@ -2049,8 +2093,9 @@ fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
                     .to_string(),
             );
         }
-        // Anything else names a type the program declares with `enum` or
-        // `struct`; validate checks that the name exists.
+        // A type variable the header declared, or a name the program declares
+        // with `enum` or `struct` — validate checks that one exists.
+        other if vars.iter().any(|v| v == other) => Ty::Var(other.to_string()),
         other => Ty::Named(other.to_string()),
     };
     Ok((ty, i + 1))

@@ -175,6 +175,8 @@
 
 - **宿主方法的类型由绑定说，不由检查器猜**：`recall` 这类方法程序文本里只有调用，形状在宿主那边——所以 `Graph.method_tys` 记「方法名 → 返回类型」，`score_core::interface::bind(&mut g, &interfaces)` 从 `needs()` 拿到的接口里填进去（同时清掉绑定前算过的 `Dyn`，否则旧答案赢），`known_ty` 在回落 `Dyn` 之前先查这张表。绑了 `List<Text>`，`len(x: hits)` 与它下面每个端口都受检；绑了 `Int`，`len` 在读程序时就被拒。没绑就是 `Dyn`——那不是检查器的耸肩，是「这个方法的实现不在程序里」。这张表不进指纹：绑定不是程序文本。守它的是 `a_host_that_describes_its_methods_types_their_nodes`。
 
+- **类型变量只做「一次调用一个类型」，不做推断**：`def head<T>(xs: List<T>) -> (out: T)` 里 `T` 是开放的，调用点按实参绑定（`bind_vars` 走 `List<T>` 对 `List<Int>`），绑完代入声明就是节点的类型；没绑上的变量是 `Dyn`（`subst`）。一次调用里把同一个变量绑成两种类型在读的时候就被拒：`` `pair` (pair): `T` is one type per call, and this one binds it to Text at `b` and to Int before that ``。这条路刻意窄：没有跨节点求解、没有隐式泛化，`types.rs` 的「这是查表不是推断」仍然成立——对一个节点的答案只来自它的声明与它的实参。`select` 不需要变量：两条臂类型一致时它本来就是那个类型，不一致时放宽成并集（`Int | Text`），变量只能把「放宽」换成「拒绝」，而这个语言里并集是合法的端口类型，没有理由拒。守它的是 `a_generic_def_is_read_at_the_call_site`（两种实例 + 未绑定 → `Dyn` + 冲突整句）与 `examples/generic.score`（进语料，跑得到、`source` 往返同指纹）。
+
 ## 验收总览
 
 ```

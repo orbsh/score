@@ -123,6 +123,12 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             if n.op == "get" {
                 check_field(g, &by_name, n)?;
             }
+            // A call to a generic def binds its open types from the arguments;
+            // one type bound two ways is a program that asks the def to be two
+            // things at once, and it is refused here rather than at the exit.
+            if g.defs.contains_key(&n.op) {
+                crate::types::bind_call(g, &by_name, n, 0)?;
+            }
             for (port, arg) in &n.args {
                 if ops::is_variadic(&n.op) {
                     if let Arg::Ref(r) = arg

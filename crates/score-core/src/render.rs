@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use crate::value::Ty;
+
 use crate::ast::{Arg, Attrs, BinOp, Edge, Expr, Fields, Graph, Guard, Node};
 use crate::value::Value;
 
@@ -23,9 +25,10 @@ pub fn graph_text(g: &Graph) -> String {
             .iter()
             .map(|(p, t)| format!("{p}: {}", t.name()))
             .collect();
+        let vars = ty_vars(&g.sigs[name]);
         let _ = writeln!(
             out,
-            "def {name}({}) -> ({}){}",
+            "def {name}{vars}({}) -> ({}){}",
             params.join(", "),
             outs.join(", "),
             attrs(g.decl_attrs.get(name))
@@ -102,6 +105,31 @@ fn node_line(g: &Graph, n: &Node) -> String {
         args(n),
         attrs(g.node_attrs.get(&n.name))
     )
+}
+
+/// The open types a def declares, in the order they first appear: `def head<T>`.
+fn ty_vars(sig: &crate::ast::Signature) -> String {
+    fn walk(t: &Ty, seen: &mut Vec<String>) {
+        match t {
+            Ty::Var(v) => {
+                if !seen.contains(v) {
+                    seen.push(v.clone());
+                }
+            }
+            Ty::List(inner) => walk(inner, seen),
+            Ty::Union(ms) => ms.iter().for_each(|m| walk(m, seen)),
+            _ => {}
+        }
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for (_, t) in sig.0.iter().chain(sig.1.iter()) {
+        walk(t, &mut seen);
+    }
+    if seen.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", seen.join(", "))
+    }
 }
 
 fn sums(g: &Graph) -> BTreeMap<String, Vec<(String, Fields)>> {
@@ -269,7 +297,7 @@ pub fn source(g: &Graph) -> String {
             .node_tys
             .get(&n.name)
             .map(|t| t.name().to_string())
-            .unwrap_or_else(|| "Any".to_string());
+            .unwrap_or_else(|| "Dyn".to_string());
         let _ = writeln!(out, "input {}: {ty}", n.name);
     }
     if g.nodes.iter().any(|n| n.op == "input") {
@@ -346,7 +374,7 @@ fn source_def(out: &mut String, g: &Graph, name: &str, body: &crate::ast::Body) 
                 .get(name)
                 .and_then(|(p, _)| p.get(i))
                 .map(|(_, t)| t.name().to_string())
-                .unwrap_or_else(|| "Any".to_string());
+                .unwrap_or_else(|| "Dyn".to_string());
             format!("{node}: {ty}")
         })
         .collect();
@@ -360,13 +388,14 @@ fn source_def(out: &mut String, g: &Graph, name: &str, body: &crate::ast::Body) 
                 .get(name)
                 .and_then(|(_, o)| o.get(i))
                 .map(|(_, t)| t.name().to_string())
-                .unwrap_or_else(|| "Any".to_string());
+                .unwrap_or_else(|| "Dyn".to_string());
             format!("{out_name}: {ty}")
         })
         .collect();
+    let vars = g.sigs.get(name).map(ty_vars).unwrap_or_default();
     let _ = writeln!(
         out,
-        "def {name}({}) -> ({}) {{",
+        "def {name}{vars}({}) -> ({}) {{",
         params.join(", "),
         outs.join(", ")
     );

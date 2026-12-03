@@ -34,6 +34,12 @@ pub enum Ty {
     Dyn,
     /// A type the program declared with `enum` or `struct`.
     Named(String),
+    /// A type a def leaves open: `def head<T>(xs: List<T>) -> (out: T)`. It is
+    /// bound at the call site from the arguments — one node, local — and a
+    /// variable no argument binds is the dynamic type. It is not inference: the
+    /// answer for a node is still a lookup, of what its def promises under the
+    /// types it was handed.
+    Var(String),
     /// An unnamed sum: a port that takes either of these. The tag is the
     /// value's own kind, not a name the program writes, so this is not a way
     /// to declare a sum — `enum` is. It exists so one operator can answer for
@@ -66,6 +72,7 @@ impl Ty {
             Ty::Record => "Record".to_string(),
             Ty::Dyn => "Dyn".to_string(),
             Ty::Named(n) => n.clone(),
+            Ty::Var(name) => name.clone(),
             Ty::Union(ts) => ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(" | "),
         }
     }
@@ -111,6 +118,10 @@ pub fn accepts(declared: &Ty, actual: &Ty) -> bool {
         // checker because both of its sides have to agree.
         (Ty::Union(members), _) => members.iter().any(|m| accepts(m, actual)),
         (_, Ty::Union(members)) => members.iter().all(|m| accepts(declared, m)),
+        // A type a def left open takes whatever the call site bound it to;
+        // `bind_vars` is where a def's promise meets its arguments, and a
+        // variable nothing binds is `Dyn` by the time it is checked here.
+        (Ty::Var(_), _) | (_, Ty::Var(_)) => true,
         (Ty::List(d), Ty::List(a)) => accepts(d, a),
         _ => declared == actual,
     }

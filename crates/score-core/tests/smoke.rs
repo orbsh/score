@@ -543,6 +543,48 @@ fn no_value_has_an_unknown_type() {
     assert!(seen >= 18, "only {seen} examples");
 }
 #[test]
+fn a_generic_def_is_read_at_the_call_site() {
+    // `T` is one type per call, bound from what the call was handed: one def
+    // serves a list of Ints and a list of Texts, and each call is checked
+    // against the binding it made.
+    let g = build(
+        "def head<T>(xs: List<T>) -> (out: T) {\n  out = at(xs: xs, index: 0)\n}\n\
+         nums = lit(value: [1, 2])\nwords = lit(value: [\"a\"])\n\
+         h = head(xs: nums)\nw = head(xs: words)\n",
+    );
+    let text = score_core::render::graph_text(&g);
+    assert!(
+        text.contains("def head<T>(xs: List<T>) -> (out: T)"),
+        "{text}"
+    );
+    assert!(text.contains("h  head  .out: Int"), "{text}");
+    assert!(text.contains("w  head  .out: Text"), "{text}");
+
+    // What no argument binds stays open, and open is `Dyn`.
+    let g = build(
+        "def head<T>(xs: List<T>) -> (out: T) {\n  out = at(xs: xs, index: 0)\n}\n\
+         r = record(a: 1)\nv = get(r: r, key: \"a\")\nh = head(xs: v)\n",
+    );
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("h  head  .out: Dyn"), "{text}");
+
+    // One type bound two ways is refused, and the sentence names both.
+    let g = parser::parse(
+        "def pair<T>(a: T, b: T) -> (out: T) {\n  out = id(v: a)\n}\n\
+         p = pair(a: 1, b: \"x\")\nprint(value: p)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("T cannot be two types");
+    assert!(
+        e.contains("`T` is one type per call")
+            && e.contains("`b`")
+            && e.contains("Int")
+            && e.contains("Text"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_host_that_describes_its_methods_types_their_nodes() {
     // The binding is the only thing that knows what `recall` carries, so the
     // node is `Dyn` until the host says: then the whole chain below it is

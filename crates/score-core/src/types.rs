@@ -27,6 +27,71 @@ fn arg_ty(
     }
 }
 
+/// Bind a def's open types to what the call site actually handed it. A `Dyn`
+/// argument binds nothing: nothing static is known about it, and the variable
+/// stays open until something tells it otherwise.
+fn bind_vars(
+    declared: &Ty,
+    actual: &Ty,
+    port: &str,
+    env: &mut BTreeMap<String, Ty>,
+) -> Result<(), String> {
+    match (declared, actual) {
+        (Ty::Var(v), a) if *a != Ty::Dyn => match env.get(v) {
+            Some(had) if had != a => Err(format!(
+                "`{v}` is one type per call, and this one binds it to {} at `{port}` and to {} before that",
+                a.name(),
+                had.name()
+            )),
+            Some(_) => Ok(()),
+            None => {
+                env.insert(v.clone(), a.clone());
+                Ok(())
+            }
+        },
+        (Ty::List(d), Ty::List(a)) => bind_vars(d, a, port, env),
+        (Ty::Union(ms), a) => match ms.iter().find(|m| *m == a) {
+            Some(m) => bind_vars(m, a, port, env),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// What a call site hands a def's open types: one map per call, built from the
+/// arguments it was given. A variable bound to two different types is refused
+/// here — `T` is one type per call, which is the whole of what it promises.
+pub fn bind_call(
+    g: &Graph,
+    by_name: &BTreeMap<&str, &Node>,
+    n: &Node,
+    depth: usize,
+) -> Result<BTreeMap<String, Ty>, String> {
+    let mut env: BTreeMap<String, Ty> = BTreeMap::new();
+    let Some((ins, _)) = g.sigs.get(&n.op) else {
+        return Ok(env);
+    };
+    for (port, want) in ins {
+        if let Some(actual) = arg_ty(g, by_name, n, port, depth) {
+            bind_vars(want, &actual, port, &mut env)
+                .map_err(|e| format!("`{}` ({}): {e}", n.name, n.op))?;
+        }
+    }
+    Ok(env)
+}
+
+/// What a declared type is once the call site's bindings are put in. A
+/// variable nothing bound is `Dyn`: the def promised to work for any type, and
+/// this call did not say which.
+fn subst(t: &Ty, env: &BTreeMap<String, Ty>) -> Ty {
+    match t {
+        Ty::Var(v) => env.get(v).cloned().unwrap_or(Ty::Dyn),
+        Ty::List(inner) => Ty::List(Box::new(subst(inner, env))),
+        Ty::Union(ms) => Ty::union(ms.iter().map(|m| subst(m, env)).collect()),
+        other => other.clone(),
+    }
+}
+
 pub fn field_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usize) -> Option<Ty> {
     let src = match n.args.get("r") {
         Some(Arg::Ref(r)) => r,
@@ -112,11 +177,18 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         return t.clone();
     }
     // A call's type is the def's declared output: the body does not add to it.
-    if let Some((_, outs)) = g.sigs.get(&n.op)
-        && let Some((_, t)) = outs.iter().find(|(p, _)| *p == n.out_port)
+    if let Some((ins, outs)) = g.sigs.get(&n.op)
+        && let Some((_, declared)) = outs.iter().find(|(p, _)| *p == n.out_port)
     {
-        if *t != Ty::Dyn {
-            return t.clone();
+        // A generic def is read at the call site: the arguments bind the open
+        // types, and the exit is the declaration with those bindings in it.
+        // A conflict is reported by validate; here the first binding stands.
+        let _ = ins;
+        let env = bind_call(g, by_name, n, depth).unwrap_or_default();
+        let subst_env = env.clone();
+        let t = subst(declared, &env);
+        if t != Ty::Dyn {
+            return t;
         }
         // The header left the type out (`-> (result)`), so the body's exit is
         // the answer: a def that adds two Ints carries an Int whether or not
@@ -132,7 +204,10 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
                 .map(|x| (x.name.as_str(), x))
                 .collect();
             let _ = port;
-            let t = known_ty(&body.graph, &inner, exit, depth + 1);
+            // The body answers in its own open types, so the call site's
+            // bindings go in here too: an `at` off `List<T>` is `T`, and what
+            // that is only the arguments of this call say.
+            let t = subst(&known_ty(&body.graph, &inner, exit, depth + 1), &subst_env);
             if t != Ty::Dyn {
                 return t;
             }

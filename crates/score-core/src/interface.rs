@@ -236,7 +236,9 @@ pub fn ty_schema(ty: &Ty) -> String {
         Ty::Record => "{\"type\":\"object\"}".to_string(),
         // Nothing is claimed: `Dyn` is a value whose shape arrives at run
         // time (and, in a signature, a port that accepts anything).
-        Ty::Dyn => "{}".to_string(),
+        // An open type is a name, not a constraint: a tool call that says
+        // `T` says nothing about the value until a call site binds it.
+        Ty::Dyn | Ty::Var(_) => "{}".to_string(),
         Ty::Named(name) => format!("{{\"title\":{}}}", json_string(name)),
         Ty::Union(members) => {
             let mut out = String::from("{\"anyOf\":[");
