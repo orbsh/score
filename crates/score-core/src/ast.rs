@@ -197,6 +197,10 @@ pub struct Graph {
     /// whose type is worked out while checking (a field read, a call's exit, a
     /// literal, an element).
     pub node_tys: BTreeMap<String, Ty>,
+    /// What the host says its methods carry, keyed by method name. The program
+    /// text cannot know this — a binding arrives from outside — so it is not
+    /// part of the fingerprint, and a method nobody described answers `Dyn`.
+    pub method_tys: BTreeMap<String, Ty>,
     /// The body behind each `def` name. A call is a node like any other; its
     /// `op` is the def name, and the runtime finds the body here.
     pub defs: BTreeMap<String, Body>,

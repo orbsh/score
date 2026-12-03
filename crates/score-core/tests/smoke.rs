@@ -543,6 +543,43 @@ fn no_value_has_an_unknown_type() {
     assert!(seen >= 18, "only {seen} examples");
 }
 #[test]
+fn a_host_that_describes_its_methods_types_their_nodes() {
+    // The binding is the only thing that knows what `recall` carries, so the
+    // node is `Dyn` until the host says: then the whole chain below it is
+    // checkable, and a port that cannot take it is refused while the program
+    // is read.
+    let src = "hits = recall(query: \"q\")\nn = len(x: hits)\nprint(value: n)\n";
+
+    let mut g = build_bound(src);
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("hits  recall  .out: Dyn"), "{text}");
+
+    let iface = score_core::Interface::new(
+        "recall",
+        vec![score_core::Param::new("query", Ty::Text)],
+        Ty::List(Box::new(Ty::Text)),
+    );
+    score_core::interface::bind(&mut g, &[iface]);
+    score_core::types::record_derived(&mut g);
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("hits  recall  .out: List<Text>"), "{text}");
+
+    // And a method that says it hands back an Int is refused where a list is
+    // wanted, which is the point of describing it at all.
+    let mut g = build_bound(src);
+    score_core::interface::bind(
+        &mut g,
+        &[score_core::Interface::new(
+            "recall",
+            vec![score_core::Param::new("query", Ty::Text)],
+            Ty::Int,
+        )],
+    );
+    let e = validate::validate(&g).expect_err("`len` cannot count an Int");
+    assert!(e.contains("`n.x` wants"), "{e}");
+}
+
+#[test]
 fn a_known_input_makes_the_output_known() {
     // The sum, the field read off a case, the field read off a struct, the
     // `select` that could hand on either, the `id`, and the `fold` whose

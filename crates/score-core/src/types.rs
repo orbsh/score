@@ -264,8 +264,14 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     if g.structs.contains_key(&n.op) {
         return Ty::Named(n.op.clone());
     }
-    // A method this graph does not describe: what it carries is the binding's
-    // business, and that is the dynamic type — not a shrug that makes every
-    // port accept it.
+    // A method the host described: its declared return type is the node's type,
+    // because the binding is what implements it (`recall` returning
+    // `List<Text>` makes `len(x: hits)` checkable).
+    if let Some(t) = g.method_tys.get(&n.op) {
+        return t.clone();
+    }
+    // A method nobody described: what it carries is the binding's business,
+    // and that is the dynamic type — not a shrug that makes every port accept
+    // it.
     Ty::Dyn
 }

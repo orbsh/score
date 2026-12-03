@@ -173,6 +173,8 @@
 
 - **`Any` 是检查器的耸肩，不是类型**：端口与节点既然能算出类型，就不该有一个「不知道」兜底——`Circle(r: 5)` 是 `Shape`，从变体读字段是那个字段声明的类型（各变体不一致时是并集），`select` 是两条臂的并集，`id` 是入参，`fold` 是累加器，`map` 是体出口的 `List`，`at` 是元素，`get` 读结构体是字段声明、读和类型是各变体的并集。算不出的只剩两类：跑的时候才成形的 record（`get` 出来的值）、图里没描述的宿主方法交回的值——那是有名字的动态类型 `Dyn`，不是 `Any`。`Any` 整个从类型格子里删掉（`Ty::Any` 变体不存在了），程序中写 `Any` 在读的时候就被拒（`` `Any` is not a type here: a port either says what it carries, or says `Dyn` ``）；签名里「什么都收」写成 `Dyn`；`def` 的出口没写类型也记成 `Dyn`，再由体的出口推导（`-> (result)` 的 `double` 调用得到 `Int`）。守它的是 `no_value_has_an_unknown_type`（45 份 example 逐节点、逐行断言没有 `Any`）、`a_known_input_makes_the_output_known`（六个推导逐条钉住）、`a_field_no_case_has_is_refused_where_it_is_read`。**边界**：`Dyn` 的值不按端口拒绝（静态说不出里面是什么），由运行时点名报错；`Record` 不是 `Dyn`——record 是对象，对象不是 `Int`，这条区分就是 `accepts` 里那一行。
 
+- **宿主方法的类型由绑定说，不由检查器猜**：`recall` 这类方法程序文本里只有调用，形状在宿主那边——所以 `Graph.method_tys` 记「方法名 → 返回类型」，`score_core::interface::bind(&mut g, &interfaces)` 从 `needs()` 拿到的接口里填进去（同时清掉绑定前算过的 `Dyn`，否则旧答案赢），`known_ty` 在回落 `Dyn` 之前先查这张表。绑了 `List<Text>`，`len(x: hits)` 与它下面每个端口都受检；绑了 `Int`，`len` 在读程序时就被拒。没绑就是 `Dyn`——那不是检查器的耸肩，是「这个方法的实现不在程序里」。这张表不进指纹：绑定不是程序文本。守它的是 `a_host_that_describes_its_methods_types_their_nodes`。
+
 ## 验收总览
 
 ```

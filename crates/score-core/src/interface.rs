@@ -251,3 +251,24 @@ pub fn ty_schema(ty: &Ty) -> String {
         }
     }
 }
+
+/// Tell the graph what the host's methods carry. A program can only be checked
+/// as far as its bindings are described: with this, `hits = recall(query: "…")`
+/// is a `List<Text>` and every port below it is checked; without it, the value
+/// is `Dyn` and the run is the only thing that can say.
+pub fn bind(g: &mut crate::ast::Graph, interfaces: &[Interface]) {
+    for i in interfaces {
+        g.method_tys.insert(i.name.clone(), i.returns.clone());
+        // A type worked out before the binding is a guess about a method that
+        // has since been described; it has to go, or the stale answer wins.
+        let stale: Vec<String> = g
+            .nodes
+            .iter()
+            .filter(|n| n.op == i.name)
+            .map(|n| n.name.clone())
+            .collect();
+        for name in stale {
+            g.node_tys.remove(&name);
+        }
+    }
+}
