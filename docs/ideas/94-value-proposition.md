@@ -73,6 +73,6 @@ score 占的就是这一格：粗粒度、图即文档、可暂停、可审计�
 - **和既有低代码工具同架**：CryEngine 的 Flow Graph、n8n、几何节点都在这一格里，读者会把它们的预期套上来。区分点是文本可选、结构存数据库、可审计可暂停，不是「不是低代码」。
 - **速度那张表是估计**：不实测不能对外报数。
 
-**冲突**：[86](86-name-score.md)（名字）、[73](73-not-general-purpose.md)（协调语言）、[92](92-streams-and-batches.md)（批不是流）、[93](93-score-and-okm.md)（同批提交）、[85](85-graph-linearization.md)（压实）。
+**冲突**：[86](86-name-score.md)（名字）、[73](73-not-general-purpose.md)（协调语言）、[92](92-streams-and-batches.md)（批不是流）、[93](93-score-and-okm.md)（同批提交）、[85](85-graph-linearization.md)（压实）、[102](102-skills-are-solid-the-world-is-liquid.md)（同一个判断往下走一步：程序不再是「写一次、维护」，而是每轮现写）、[103](103-reflow-and-the-graph-as-a-runtime.md)（同格里另一个现成工程）、[104](104-deck-tracks-and-the-keyboard.md)（把「低代码是主场景」推到「图也可以是主编辑面」，判据未测）。
 
 **若改掉会动到**：README 的第一段、wiki 的项目索引、对外介绍。

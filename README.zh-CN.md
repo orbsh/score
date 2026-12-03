@@ -4,7 +4,7 @@
 
 一门图优先的语言：语言本体是一张二进制图，文本只是生成它的一个来源。**状态：设计草案，带第一个纵向切片**——parser、validator 与单线程工作表运行时装在 `crates/` 下；顺序见 [docs/PLAN.md](docs/PLAN.md)。
 
-设计：[docs/ideas/](docs/ideas/README.md)——一条想法一份文档；不采用的移到 docs/ideas/retired/。拆分前的长文留在 [docs/design.md](docs/design.md) 作为历史。
+设计：[docs/ideas/](docs/ideas/README.md)——一条想法一份文档；不采用的移到 docs/ideas/retired/。裁决：[docs/adr/](docs/adr/README.md)——一条裁决一份文档，写清排除项与验收。拆分前的长文留在 [docs/design.md](docs/design.md) 作为历史。
 
 定位：[docs/ideas/94-value-proposition.md](docs/ideas/94-value-proposition.md)——代码生成已经便宜，决定成本的是走错一步的代价；一张静态检查过、可恢复、可并行的计划，正是 bash 与 Python 胶水做得最差的那一层。
 

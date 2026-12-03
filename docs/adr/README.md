@@ -1,0 +1,16 @@
+# ADR：这份语言与本仓的裁决
+
+一条裁决一份文档。**裁决**是「已经决定这么做」，与 ideas 的「一条想法一份」不同：ideas 可以互相矛盾、可以只是猜想；ADR 只能有一条结论，并写清代价、不做的事与怎么验收。
+
+设计与动机不在这里，写在 `docs/ideas/`；ADR 只引用它。
+
+| # | 裁决 | 状态 |
+| --- | --- | --- |
+| [0001](0001-a-name-is-a-method.md) | 方法表：每个名字交给一叠表，语言不区分算子和工具 | 在用（挂起点未落地） |
+| [0002](0002-deck-one-crate-two-hosts.md) | `score-deck`：一个 crate，两个宿主（浏览器 canvas / 原生 egui），一个 painter | 在用（crate 未开工） |
+| [0003](0003-the-executable-unit-is-a-graph.md) | 可执行单位是图，skill 退回为知识；三不变量：身份、检查、记录 | 在用（端到端等 gravity / k10r） |
+| [0004](0004-the-execution-point-is-replaceable.md) | 执行点可替换；并行与分布先留口，不先实现 | 在用（接口未做） |
+| [0005](0005-the-engine-eats-the-graph-format.md) | 引擎吃图格式；文本前端独立成 `score-lang`，依赖单向 | 在用（未拆分） |
+| [0006](0006-the-journal-store-is-an-interface.md) | journal 先定 `JournalStore` 的读写语义，后端可换；okm-series 是候选 | 在用（只有文件后端） |
+
+状态三档：**在用**（这么决定，可以改）、**被取代**（写清被哪一条取代）、**不做**（连裁决本身撤回）。每条 ADR 的「不做」一节列的是这一条明确排除的选项；「验收」一节是这条裁决如何被证明——已落地的给命令与测试名，未落地的写清条件。

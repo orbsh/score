@@ -1,6 +1,6 @@
 # 想法目录：一份文档一个想法
 
-这里没有「方案」，只有想法。每条想法一份文档，可以互相矛盾，也可以和已实现的东西矛盾。不采用的想法移到 [retired/](retired/README.md)，不留在主目录里。
+裁决（已经决定这么做）在 [../adr/](../adr/README.md)；这里没有「方案」，只有想法。每条想法一份文档，可以互相矛盾，也可以和已实现的东西矛盾。不采用的想法移到 [retired/](retired/README.md)，不留在主目录里。
 
 ## 规则
 
@@ -52,6 +52,9 @@
 - [74 非对称收益：砍能力面，换每次操作](74-asymmetric-payoff.md)（判断「砍什么」的尺子）
 - [86 定名：score](86-name-score.md)
 - [101 一步走出图：`invoke` 与宿主接缝](101-a-step-out-of-the-graph.md)
+- [103 Reflow 对照：图是产品的运行时，不是语言](103-reflow-and-the-graph-as-a-runtime.md)
+- [102 skill 是固态的，世界是液态的](102-skills-are-solid-the-world-is-liquid.md)
+- [104 deck：轨道给空间，transport 给时间，键盘同时管两者](104-deck-tracks-and-the-keyboard.md)
 
 候选： [100 条件是一次依赖：保护条件可以读运行期的值](100-a-guard-is-a-dependency.md) · [71 KDL 当图的文本前端](71-kdl-surface-syntax.md) · [78 宿主是游戏逻辑扩展](78-game-logic-extension.md) · [72 名字：ψ（旧名）](72-name-psi.md)
 
