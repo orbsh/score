@@ -350,6 +350,36 @@ fn assemble(els: &Elements, op: &str) -> Result<Value, String> {
             Ok(Value::Bool(true))
         }
         "fold" => Ok(els.acc.clone()),
+        "group_by" => {
+            // Groups in the order their key first showed up, items in the order
+            // they came: a policy wants its own order back, not a dictionary's.
+            let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+            for (k, item) in answers.into_iter().zip(els.items.iter()) {
+                match k {
+                    Value::Int(_) | Value::Text(_) => {}
+                    other => {
+                        return Err(format!(
+                            "`group_by` wants an Int or a Text key, got {}",
+                            type_of(&other).name()
+                        ));
+                    }
+                }
+                match groups.iter_mut().find(|(seen, _)| *seen == k) {
+                    Some((_, items)) => items.push(item.clone()),
+                    None => groups.push((k, vec![item.clone()])),
+                }
+            }
+            let out = groups
+                .into_iter()
+                .map(|(k, items)| {
+                    let mut g: BTreeMap<String, Value> = BTreeMap::new();
+                    g.insert("key".to_string(), k);
+                    g.insert("items".to_string(), Value::List(items));
+                    Value::Record(g)
+                })
+                .collect();
+            Ok(Value::List(out))
+        }
         "sort_by" => {
             // A stable sort on a key the body computes for each element: the list
             // keeps its own order wherever two keys are equal.
@@ -675,7 +705,7 @@ fn next_action<'a>(
         if !subs.is_empty()
             && matches!(
                 node.op.as_str(),
-                "map" | "filter" | "any" | "all" | "sort_by" | "fold"
+                "map" | "filter" | "any" | "all" | "sort_by" | "fold" | "group_by"
             )
             && let Some(sub) = subs.get("f").cloned()
         {
