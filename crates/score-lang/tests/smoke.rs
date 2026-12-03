@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use score_core::{Graph, Ty, Value, exec, journal, parser, validate};
+use score_core::{Graph, Ty, Value, exec, journal, validate};
+use score_lang::parser;
 
 /// The examples are claims that the surface can say something, and one of the
 /// things it can say is a step the run supplies. A layer over `std` that answers
@@ -499,7 +500,7 @@ fn a_list_names_what_it_holds() {
         Some(Ty::List(Box::new(Ty::Int)))
     );
     assert!(
-        score_core::render::graph_text(&g).contains("def total(xs: List<Int>) -> (out: Int)"),
+        score_lang::render::graph_text(&g).contains("def total(xs: List<Int>) -> (out: Int)"),
         "the element type is part of the signature"
     );
 }
@@ -532,7 +533,7 @@ fn no_value_has_an_unknown_type() {
         }
         let src = std::fs::read_to_string(&path).expect("read");
         let g = build_bound(&src);
-        let text = score_core::render::graph_text(&g);
+        let text = score_lang::render::graph_text(&g);
         assert!(
             !text.contains(": Any"),
             "{}: the listing still says Any\n{text}",
@@ -617,7 +618,7 @@ fn what_a_container_s_body_leaves_is_read_before_the_run() {
     let ok = "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
               xs = lit(value: [1, 2])\nys = map(f: bump, xs: xs)\n";
     let g = build(ok);
-    assert!(score_core::render::graph_text(&g).contains("ys  map  .out: List<Int>"));
+    assert!(score_lang::render::graph_text(&g).contains("ys  map  .out: List<Int>"));
 }
 
 #[test]
@@ -634,7 +635,7 @@ fn the_table_says_what_an_operator_promises() {
          picked = select(cond: b, then: one, else: \"z\")\n\
          mixed_pick = select(cond: b, then: one, else: 1)\n",
     );
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("one  at  .out: Text"), "{text}");
     assert!(text.contains("same  id  .out: Text"), "{text}");
     assert!(text.contains("kept  take  .out: List<Text>"), "{text}");
@@ -654,7 +655,7 @@ fn the_table_says_what_an_operator_promises() {
 
     // A list whose elements nobody knows keeps the shape and loses the element.
     let g = build("r = record(a: 1)\nv = get(r: r, key: \"a\")\nkept = take(xs: v, n: 1)\n");
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("kept  take  .out: List<Dyn>"), "{text}");
 }
 
@@ -668,7 +669,7 @@ fn a_generic_def_is_read_at_the_call_site() {
          nums = lit(value: [1, 2])\nwords = lit(value: [\"a\"])\n\
          h = head(xs: nums)\nw = head(xs: words)\n",
     );
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(
         text.contains("def head<T>(xs: List<T>) -> (out: T)"),
         "{text}"
@@ -681,7 +682,7 @@ fn a_generic_def_is_read_at_the_call_site() {
         "def head<T>(xs: List<T>) -> (out: T) {\n  out = at(xs: xs, index: 0)\n}\n\
          r = record(a: 1)\nv = get(r: r, key: \"a\")\nh = head(xs: v)\n",
     );
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("h  head  .out: Dyn"), "{text}");
 
     // One type bound two ways is refused, and the sentence names both.
@@ -709,7 +710,7 @@ fn a_host_that_describes_its_methods_types_their_nodes() {
     let src = "hits = recall(query: \"q\")\nn = len(x: hits)\nprint(value: n)\n";
 
     let mut g = build_bound(src);
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("hits  recall  .out: Dyn"), "{text}");
 
     let iface = score_core::Interface::new(
@@ -719,7 +720,7 @@ fn a_host_that_describes_its_methods_types_their_nodes() {
     );
     score_core::interface::bind(&mut g, &[iface]);
     score_core::types::record_derived(&mut g);
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("hits  recall  .out: List<Text>"), "{text}");
 
     // And a method that says it hands back an Int is refused where a list is
@@ -747,7 +748,7 @@ fn a_layer_declares_what_its_steps_carry_and_the_nodes_get_it() {
 
     let mut g = build("x = rand.int(lo: 1, hi: 6)\ny = add(a: x, b: 1)\n");
     validate::validate_with(&mut g, &table).expect("`rand.int` declares an Int");
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("x  rand.int  .out: Int"), "{text}");
 
     // And the chain is checked against that type: an Int is not a list.
@@ -773,7 +774,7 @@ fn a_layer_declares_what_its_steps_carry_and_the_nodes_get_it() {
     let table = score_core::Methods::std().layer(Family);
     let mut g = build("code = http.get(path: \"/\")\nn = add(a: code, b: 1)\n");
     validate::validate_with(&mut g, &table).expect("`http.*` declares an Int");
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("code  http.get  .out: Int"), "{text}");
 }
 
@@ -793,7 +794,7 @@ fn a_known_input_makes_the_output_known() {
          def bump(acc: Int, x: Int) -> (out: Int) {\n  out = add(a: acc, b: x)\n}\n\
          xs = lit(value: [1, 2])\ntotal = fold(f: bump, acc: first, xs: xs)\n",
     );
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     for want in [
         "f  get  .out: Int",
         "nm  get  .out: Text",
@@ -851,7 +852,7 @@ fn an_arm_carries_the_sum_and_the_def_it_feeds_takes_it() {
     // The label defs take `Shape` and give `Text`; nothing in the graph has to
     // guess which case a value is.
     assert!(
-        score_core::render::graph_text(&g).contains(".out: Text"),
+        score_lang::render::graph_text(&g).contains(".out: Text"),
         "the type shows in the rendering"
     );
     let e = validate::validate(&g);
@@ -924,7 +925,7 @@ fn an_undeclared_type_name_is_rejected() {
 #[test]
 fn a_graph_renders_back_to_text() {
     let g = build(include_str!("../../../examples/enum.score"));
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(
         text.contains("enum Shape = Circle { r: Int } | Rect { w: Int, h: Int }"),
         "{text}"
@@ -941,12 +942,12 @@ fn a_graph_renders_back_to_text() {
 
     let ring = build(include_str!("../../../examples/ring.score"));
     assert!(
-        score_core::render::graph_text(&ring).contains("acc.out -> acc.a when out < 5"),
+        score_lang::render::graph_text(&ring).contains("acc.out -> acc.a when out < 5"),
         "the back edge keeps its condition"
     );
 
     let lists = build(include_str!("../../../examples/literal_value.score"));
-    let text = score_core::render::graph_text(&lists);
+    let text = score_lang::render::graph_text(&lists);
     assert!(
         text.contains("(value={gift: true, qty: 3, sku: \"a\"})"),
         "a record prints the way it is written: {text}"
@@ -1677,7 +1678,7 @@ fn del_removes_one_key() {
 #[test]
 fn a_const_survives_the_export() {
     let g = build("const N = 3\na = lit(value: N)\nprint(value: a)\n");
-    let text = score_core::render::source(&g);
+    let text = score_lang::render::source(&g);
     assert!(text.contains("const N = 3"), "{text}");
     let again = parser::parse(&text).expect("re-parse");
     assert_eq!(g.fingerprint(), again.fingerprint(), "{text}");
@@ -2018,7 +2019,7 @@ fn every_shape_is_written_out_the_way_it_reads_back() {
     ];
     for (what, src) in cases {
         let g = build(src);
-        let text = score_core::render::source(&g);
+        let text = score_lang::render::source(&g);
         let again = parser::parse(&text).unwrap_or_else(|e| panic!("{what}: {e}\n{text}"));
         assert_eq!(
             g.fingerprint(),
@@ -2027,7 +2028,7 @@ fn every_shape_is_written_out_the_way_it_reads_back() {
         );
         // The listing writes the same values, and an attribute is part of what
         // the listing shows, so it goes through the same spelling.
-        let listed = score_core::render::graph_text(&g);
+        let listed = score_lang::render::graph_text(&g);
         assert!(
             !listed.contains("\"hi\""),
             "{what}: the listing left a quote unescaped\n{listed}"
@@ -2046,7 +2047,7 @@ fn every_example_round_trips_through_source() {
         }
         let src = std::fs::read_to_string(&path).expect("read");
         let g = build_bound(&src);
-        let text = score_core::render::source(&g);
+        let text = score_lang::render::source(&g);
         let again =
             parser::parse(&text).unwrap_or_else(|e| panic!("{}: {e}\n{text}", path.display()));
         assert_eq!(
@@ -2988,7 +2989,7 @@ fn the_listing_shows_the_types_the_checker_worked_out() {
     let g = build(
         "struct Order { id: Text, qty: Int }\ninput o: Order\nq = get(r: o, key: \"qty\")\nd = mul(a: q, b: 2)\nprint(value: d)\n",
     );
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(
         text.contains("q  get  .out: Int  (key=\"qty\", r=@o)"),
         "{text}"
@@ -3001,7 +3002,7 @@ fn the_listing_shows_the_types_the_checker_worked_out() {
     // listing says the dynamic type rather than nothing, because "nothing" is
     // how a reader used to be told a value had no type at all.
     let g = build("r = record(a: 1)\nv = get(r: r, key: \"a\")\n");
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(
         text.contains("v  get  .out: Dyn  (key=\"a\", r=@r)"),
         "{text}"
@@ -3009,7 +3010,7 @@ fn the_listing_shows_the_types_the_checker_worked_out() {
 
     // Inside a body as well, and a call carries the def's declared output.
     let g = build(include_str!("../../../examples/policy.score"));
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("tier  get  .out: Tier"), "{text}");
     assert!(text.contains("pct  rate  .out: Int"), "{text}");
     assert!(text.contains("amounts  map  .out: List<Int>"), "{text}");
@@ -3018,7 +3019,7 @@ fn the_listing_shows_the_types_the_checker_worked_out() {
 #[test]
 fn a_container_shows_which_def_it_runs() {
     let g = build(include_str!("../../../examples/containers.score"));
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(text.contains("f=@inc"), "{text}");
     assert!(text.contains("f=@plus"), "{text}");
 }
@@ -3026,7 +3027,7 @@ fn a_container_shows_which_def_it_runs() {
 #[test]
 fn a_def_body_shows_in_the_listing() {
     let g = build(include_str!("../../../examples/def.score"));
-    let text = score_core::render::graph_text(&g);
+    let text = score_lang::render::graph_text(&g);
     assert!(
         text.contains("def double(x: Int) -> (result: Dyn)"),
         "{text}"
@@ -3377,14 +3378,14 @@ fn an_attribute_renders_but_stays_out_of_the_graph() {
 
     // It is still carried, and it renders where it was written — on the def, on
     // the declaration, on the node.
-    let text = score_core::render::graph_text(&dressed);
+    let text = score_lang::render::graph_text(&dressed);
     assert!(text.contains("@doc(\"why it exists\")"), "{text}");
     // A `@tag` name comes back quoted: the listing spells a value the way the
     // reader does, so `@tag(v2)` and `@tag("v2")` are the same tag.
     assert!(text.contains("@tag(\"v2\")"), "{text}");
     assert!(text.contains("@doc(\"the call\")"), "{text}");
     assert!(
-        !score_core::render::graph_text(&plain).contains("@doc"),
+        !score_lang::render::graph_text(&plain).contains("@doc"),
         "and nowhere else"
     );
 
@@ -5692,7 +5693,7 @@ fn a_guard_is_written_with_the_brackets_the_tree_needs() {
     for (written, printed) in cases {
         let src = format!("n = lit(value: 5)\nn -[{written}]-> print\nn -[*]-> print<value|>\n");
         let g = parser::parse(&src).unwrap_or_else(|e| panic!("{written}: {e}"));
-        let text = score_core::render::source(&g);
+        let text = score_lang::render::source(&g);
         let line = text
             .lines()
             .find(|l| l.contains("->") && !l.contains("[*]"))

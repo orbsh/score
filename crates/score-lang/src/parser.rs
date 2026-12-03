@@ -8,14 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{
+use score_core::ast::{
     Arg, Attrs, BinOp, Body, Ctor, Edge, Expr, Graph, Guard, Node, Signature, SubGraph,
 };
 use crate::lexer::{Tok, lex, spelled};
-use crate::ops;
-use crate::ops::Sig;
-use crate::types::known_ty;
-use crate::value::{Ty, Value, accepts, type_of};
+use score_core::ops;
+use score_core::ops::Sig;
+use score_core::types::known_ty;
+use score_core::value::{Ty, Value, accepts, type_of};
 
 /// What a def promises. Its body lives in `Graph.defs`, once, shared by every
 /// call — a call is a node, not an expansion.
@@ -86,7 +86,7 @@ pub fn parse(src: &str) -> Result<Graph, String> {
     resolve_pending(&mut g, decls.pending_subs)?;
     // What the checker worked out goes on the graph, so the listing shows the
     // same types the checks used.
-    crate::types::record_derived(&mut g);
+    score_core::types::record_derived(&mut g);
     Ok(g)
 }
 
@@ -1750,7 +1750,7 @@ fn check_fields(
                 let rn = g.node(r).ok_or_else(|| format!("unknown node `{r}`"))?;
                 let by_name: BTreeMap<&str, &Node> =
                     g.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
-                crate::types::known_ty(g, &by_name, rn, 0)
+                score_core::types::known_ty(g, &by_name, rn, 0)
             }
         };
         if !accepts(ty, &got) {
@@ -1776,7 +1776,7 @@ fn subgraph_from(
     prefix: &str,
     op: &str,
     def: &str,
-) -> Result<crate::ast::SubGraph, String> {
+) -> Result<score_core::ast::SubGraph, String> {
     if body.outs.len() != 1 {
         return Err(format!("`{op}` wants a def with exactly one output"));
     }
@@ -1843,7 +1843,7 @@ fn subgraph_from(
         .ok_or_else(|| format!("`{op}`: the body never binds its output `{out_name}`"))?
         .out_port
         .clone();
-    Ok(crate::ast::SubGraph {
+    Ok(score_core::ast::SubGraph {
         def: def.to_string(),
         graph: g,
         inputs: body

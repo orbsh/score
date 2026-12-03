@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-CN.md)
 
-A graph-first language: the language is a binary graph, and text is one source that generates it. **Status: design draft with a first vertical slice** — the parser, the validator and a single-threaded worklist runtime live under `crates/`; the order is in [docs/PLAN.md](docs/PLAN.md).
+A graph-first language: the language is a binary graph, and text is one source that generates it. **Status: design draft with a first vertical slice** — the engine (`score-core`), the text surface (`score-lang`: lexer, parser, render) and the binary (`score-cli`) live under `crates/`; the order is in [docs/PLAN.md](docs/PLAN.md).
 
 Design: [docs/ideas/](docs/ideas/README.md) — one document per idea; retired ones live under docs/ideas/retired/ (written in Chinese). Decisions: [docs/adr/](docs/adr/README.md) — one ruling per document, with what it excludes and how it is checked. The pre-split long draft stays at [docs/design.md](docs/design.md) as history.
 

@@ -11,7 +11,7 @@
 
 ## 阶段（都已落地）
 
-- **Phase 0 骨架**：workspace 分为 `crates/score-core`（值、前端、模型、validate、执行）与 `crates/score-cli`（二进制 `score`）；edition 2024，`unsafe_code = "forbid"`，clippy `all`。
+- **Phase 0 骨架**：workspace 分为 `crates/score-core`（引擎：值、图、检查、执行）、`crates/score-lang`（文本：`lexer`/`parser`/`render`）与 `crates/score-cli`（二进制 `score`）；edition 2024，`unsafe_code = "forbid"`，clippy `all`。
 - **Phase 1 文本 → 图**：lexer 认标识符、整数、字符串、`->`、`-->`、`-[`、`]->`、`<`、`|`、`>`、`(`、`)`、`{`、`}`、`,`、`:`、`=`、`@`、算术与逻辑符号、`#` 注释；parser 按行分组，行首 `->` 接续、`-->` 从头分叉、`-[expr]->` 条件分叉；调用 = 名字 + `<in|out>` + `(args)`；模型是 `Node { name, op, args, out_port, line }` 与 `Edge { from, to, guard, line }`。
 - **解析期报文的措辞**：拒绝时说读者写的那一行原文，不印内部表示——`lexer::spelled` 把 token 还原成 `->`、`0`、`x`、the text `abc`，行尾说成 `the end of the line`（原来 28 处 `{other:?}` 会印出 `Some(Int(0))`、`Some(Tok::RBrace)`）。测试 `a_parse_refusal_says_what_the_reader_wrote` 钉住六条措辞，并断言拒绝里不出现 `Some(`、`None`、`Tok::`。
 - **`-->` 只起一行**（已裁决）：行首的 `-->` 从本组的头另起一支——`v -> enrich<v|>` 之后接 `--> aa<v|>` 得 `v.out -> enrich.v` 与 `v.out -> aa.v`，换成 `-> aa` 则是 `enrich.out -> aa.v`；组头跨续行保留。行中写法（`v -> enrich --> archive`）**不是本语言**：`run_steps` 只认 `->`，现在给它一条专门的报文 `` `-->` begins a line: it goes back to the head of the group, and cannot continue a step — write the fork on its own line ``，`docs/ideas/96-syntax-v0.md` 的链一节同步改成行首例子。`examples/fork.score` 与测试 `a_line_that_begins_with_the_long_arrow_forks_from_the_head` 钉住两种写法的边。
@@ -160,12 +160,14 @@
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。
 - 条件永不失败的环（service run）未做；1000 帧、100 万次发火、1024 个排队值是安全网，不是设计目标。
 - `collect` 的入口用名字给（`collect(n: 5, x: a)`）时它永远攒不满：名字读的是源槽的当前值，不是一次到达，所以 `x` 上没有排队可攒。而 `waiting:` 数的是槽位与队列，于是这个节点既不报「缺几个」、也不被 `waiting:` 提到，整趟只报 `ok`。两种修法：`validate` 拒（`collect` 的入口必须是一条边），或让 `waiting` 说出真原因（「`x` 由名字给，名字只读一次」）。
+- **引擎的自测只剩两条**：拆完之后 `cargo test -p score-core` 只跑 `codec` 的两条手建图测试——执行、journal、`validate` 的断言几乎全在 `score-lang/tests/smoke.rs` 里，靠一段文本才跑得起来。按「需不需要文本」切搬家是对的，但它暴露了另一件事：那些测试验的是引擎的行为，只是碰巧从文本进去。要补的是把不依赖文本措辞的那部分改成手建图（或从字节解码），让引擎自己也能红；不补的话，「引擎的入口是字节」就只有两条测试站着。
+
 ## 计划（未实施）
 
 - **并行：没有依赖的节点同时发火**（裁决 [adr/0004](adr/0004-the-execution-point-is-replaceable.md)）。今天是一趟一个动作：`drive` 每轮问 `next_action(f, g, cursor)` 要**一个**动作，`cursor` 在节点表上走一遍，走完靠 `fired_in_pass` 决定要不要再来一趟。判定「此刻哪些节点可跑」本身不难：端口都有值、`zip`/`collect` 的队列够、守卫能判——每趟全扫 O(V+E)，做成增量（值落到槽上时给下游加一个计数）也是 O(E)。难的不是这个检测，是三件别的事：(i) 同一趟内的顺序今天是语义的一部分——`collect`/`zip` 的到达顺序、`print` 的输出顺序、`cursor` 保证「刚发火的节点不会在本趟再发火」；(ii) 守卫是运行期依赖（[100](ideas/100-a-guard-is-a-dependency.md)），静态图看不出谁依赖谁，所以「无依赖」只能按此刻的值判；(iii) `Entry.seq` 是续跑的依据，并行之后日志顺序仍须唯一——要定一个合并顺序（趟号 + 节点在表里的下标），否则 resume 与指纹都失去意义。
 - **分布：按并行度分配工作节点**（同上一条 ADR）。图是值、有指纹，可以整张发过去；把「执行一个动作」从本地调用换成「把（节点、端口值、方法名）发给工作节点、拿回值」就是分布。合并顺序与日志仍由驱动侧定，工作节点只算值——确定性留在驱动侧，工作节点可以随时换、随时加。
 - **扩展点今天就留**（[adr/0004](adr/0004-the-execution-point-is-replaceable.md)）：`drive` 里「取一个动作 → 执行它」这一对收成可替换的一层——`next_actions()` 返回本趟所有可跑的动作（今天只取第一个），`Executor::run(action)` 负责「执行并交回结果」（今天是内联调用 `eval_node`，将来是发消息）。今天没有线程可开，所以这不是「把开线程的地方抽象出来」，而是先把**唯一的执行点**做成接口；不做这一步，将来动的是调度器本身。
-- **core 与文本分开：拆分未做，入口已落地**（裁决 [adr/0005](adr/0005-the-engine-eats-the-graph-format.md)）。`score-core` 今天仍同时装着 lexer/parser/validate（文本一侧）与 ast/exec/journal/ops（引擎一侧）；二进制图（见「阶段」）已经就位，所以剩下的是搬家本身——`文本 → 二进制` 与 `render` / `source`（二进制 → 文本）都归外围，一起走，`score-lang` 是被拆出去的那个 crate，不是引擎里的一层。按「这条测试需不需要一段文本」切，不按文件切。两处不显然：`validate` 里一批拒绝句的措辞依赖「读者写的原文与行号」，拆开后引擎只该说图的事实（`Node.line` / `Edge.line` 已是可选元数据，不进指纹）；那批「文本走不到」的分支从此是引擎唯一的防线：文字真正到不了的只有三条（重名节点、边指向未知节点、边连到构造器），现在都各有手建图的测试；「一个端口又给实参又接边」「体从形参链出」文字也到得了，同一批测试从字节那一侧也钉了。
+- **core 与文本分开**（裁决 [adr/0005](adr/0005-the-engine-eats-the-graph-format.md)）。`score-core` 只剩引擎（ast/codec/exec/journal/ops/methods/types/validate/interface/value/collections），文本在 `score-lang`（`lexer`/`parser`/`render`），依赖 `score-lang` → `score-core` 单向，编译期就钉住。搬的时候按「这条测试需不需要一段文本」切，不按文件切：语料往返、`source`、`nonsense`、`smoke` 全在 `score-lang`；引擎只剩字节与手建图。`codec.rs` 里那三条读语料的测试跟着搬到 `score-lang/tests/bytes.rs`（`every_example_round_trips_through_bytes`、`the_bytes_carry_the_program_and_the_lines`、`a_broken_file_is_refused_and_never_half_read`）。`validate` 的拒绝句只说图的事实，行号是图里的可选元数据；那批「文本走不到」的分支是引擎唯一的防线——文字真正到不了的只有三条（重名节点、边指向未知节点、边连到构造器），各有手建图的测试，另两条（一个端口又给实参又接边、体从形参链出）文字也到得了，同一批测试从字节那一侧也钉了。验收：`cargo test -p score-core` 里 `rg 'include_str!|examples/'` 为空，跑它不需要 `examples/` 存在。
 
 - **惯用法目录**（裁决 [adr/0009](adr/0009-where-a-condition-lives.md)）：这里不靠语法限制换规范，靠示例换规范。五条结构各要一个 `examples/*.score` 并被语料测试跑过——扇出（一个端口多条带守卫的臂）、带状态的环、扇入（一个端口多条入边 = merge）、攒批（`collect` 与它的 `waiting:`）、模板（`map`/`fold`/`filter` 的体与按名字绑定的额外参数）。
 - **journal 的存储后端**（裁决 [adr/0006](adr/0006-the-journal-store-is-an-interface.md)）：现在是一份 JSON Lines 加指纹头。候选是 okm-series 这类时序存储，但 journal 的读法是「从头重放到 seq」——全序前缀，不是时间窗口查询；要存的是结构化 `Value`，不是数值列。可执行的判据四条：(a) 追加写、(b) 按 seq 全序读回任一前缀、(c) 带指纹头与版本号、(d) 一条 run 一个名字。满足就够接，不满足就造一个类似的——先在 score 里定 `JournalStore`（`append(entry)` / `read_prefix(seq)` / `header()`），今天的实现是文件，后端以后换。

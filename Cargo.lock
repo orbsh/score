@@ -7,8 +7,16 @@ name = "score-cli"
 version = "0.0.0"
 dependencies = [
  "score-core",
+ "score-lang",
 ]
 
 [[package]]
 name = "score-core"
 version = "0.0.0"
+
+[[package]]
+name = "score-lang"
+version = "0.0.0"
+dependencies = [
+ "score-core",
+]

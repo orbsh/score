@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::value::Ty;
+use score_core::value::Ty;
 
-use crate::ast::{Arg, Attrs, BinOp, Edge, Expr, Fields, Graph, Guard, Node};
-use crate::value::Value;
+use score_core::ast::{Arg, Attrs, BinOp, Edge, Expr, Fields, Graph, Guard, Node};
+use score_core::value::Value;
 
 pub fn graph_text(g: &Graph) -> String {
     let mut out = String::new();
@@ -108,7 +108,7 @@ fn node_line(g: &Graph, n: &Node) -> String {
 }
 
 /// The open types a def declares, in the order they first appear: `def head<T>`.
-fn ty_vars(sig: &crate::ast::Signature) -> String {
+fn ty_vars(sig: &score_core::ast::Signature) -> String {
     fn walk(t: &Ty, seen: &mut Vec<String>) {
         match t {
             Ty::Var(v) => {
@@ -363,7 +363,7 @@ fn source_def_walk<'a>(
     order.push(name);
 }
 
-fn source_def(out: &mut String, g: &Graph, name: &str, body: &crate::ast::Body) {
+fn source_def(out: &mut String, g: &Graph, name: &str, body: &score_core::ast::Body) {
     let params: Vec<String> = body
         .params
         .iter()

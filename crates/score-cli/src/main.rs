@@ -3,8 +3,9 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use score_core::{
-    Graph, Value, codec, collections, exec, interface, journal, parser, render, validate,
+    Graph, Value, codec, collections, exec, interface, journal, validate,
 };
+use score_lang::{parser, render};
 
 const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
 

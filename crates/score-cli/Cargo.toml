@@ -13,3 +13,4 @@ path = "src/main.rs"
 
 [dependencies]
 score-core = { path = "../score-core" }
+score-lang = { path = "../score-lang" }
