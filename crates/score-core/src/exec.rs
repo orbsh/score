@@ -689,11 +689,7 @@ fn run_live(
             ));
         }
     }
-    let mut f = Frame::new(Arc::clone(&g), seed, None, Arc::new(methods.clone()));
-    for (slot, v) in seed {
-        f.deliver_on(slot, v)?;
-    }
-    drive(g, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
+    Instance::new(g, seed, Arc::new(methods.clone()), seq_base)?.run(trace, Some(on_entry))
 }
 
 /// Resume from a journal: its entries are replayed in order — each value goes
@@ -776,7 +772,7 @@ pub fn resume_with_live(
         // wraps it into the next pass instead of reading as converged.
         f.fired_in_pass = true;
     }
-    drive(shared, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
+    Instance::with_frame(shared, f, seq_base).run(trace, Some(on_entry))
 }
 
 /// One recorded firing, put back where it was: the value lands on the node's
@@ -965,220 +961,267 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
 
 /// Run until nothing more can fire, handing each def body's outputs back to the
 /// call that is waiting for them.
-fn drive(
-    g: Arc<Graph>,
-    trace: bool,
-    mut stack: Vec<Frame>,
-    seq_base: usize,
-    mut entries: Vec<Entry>,
-    mut sink: Option<&mut dyn FnMut(&Entry)>,
-) -> Result<Run, String> {
-    let mut seq = seq_base;
-    let mut fires = 0usize;
-    loop {
-        let idx = stack.len() - 1;
-        // Anything that was waiting on a condition is retried first: a value
-        // parked on an edge is not an action of its own, it is a delivery that
-        // could not be decided when it was produced.
-        resolve_parked(&mut stack[idx])?;
-        let found = {
-            let f = &stack[idx];
-            next_action(f, &g, f.cursor)?
-        };
-        let Some((at, action)) = found else {
-            if !stack[idx].fired_in_pass {
-                if idx == 0 {
-                    break;
+/// A run in progress: the frames, the sequence number, the firings so far, and
+/// the entries they produced. Everything a run needs to go on lives here, so
+/// nothing has to live on the Rust stack — that is what makes a run something a
+/// host can hold, step, or put down and pick up.
+pub struct Instance {
+    root: Arc<Graph>,
+    stack: Vec<Frame>,
+    seq: usize,
+    fires: usize,
+    entries: Vec<Entry>,
+}
+
+impl Instance {
+    /// A run about to start: one frame, holding what the entry was given.
+    pub fn new(
+        root: Arc<Graph>,
+        seed: &BTreeMap<(String, String), Value>,
+        methods: Arc<Methods>,
+        seq_base: usize,
+    ) -> Result<Self, String> {
+        let mut frame = Frame::new(Arc::clone(&root), seed, None, methods);
+        for (slot, v) in seed {
+            frame.deliver_on(slot, v)?;
+        }
+        Ok(Instance {
+            root,
+            stack: vec![frame],
+            seq: seq_base,
+            fires: 0,
+            entries: Vec::new(),
+        })
+    }
+
+    /// A run whose frame the caller has already put back together (a resume).
+    fn with_frame(root: Arc<Graph>, frame: Frame, seq_base: usize) -> Self {
+        Instance {
+            root,
+            stack: vec![frame],
+            seq: seq_base,
+            fires: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Drive the run to its end: the loop over the frames, unchanged — what
+    /// moved is where its state lives.
+    pub fn run(self, trace: bool, mut sink: Option<&mut dyn FnMut(&Entry)>) -> Result<Run, String> {
+        let Instance {
+            root,
+            mut stack,
+            mut seq,
+            mut fires,
+            mut entries,
+        } = self;
+        loop {
+            let idx = stack.len() - 1;
+            // Anything that was waiting on a condition is retried first: a value
+            // parked on an edge is not an action of its own, it is a delivery that
+            // could not be decided when it was produced.
+            resolve_parked(&mut stack[idx])?;
+            let found = {
+                let f = &stack[idx];
+                next_action(f, &root, f.cursor)?
+            };
+            let Some((at, action)) = found else {
+                if !stack[idx].fired_in_pass {
+                    if idx == 0 {
+                        break;
+                    }
+                    // The frame has converged: hand each declared output to the
+                    // call node that is waiting in the parent.
+                    let child = stack.pop().expect("a child frame");
+                    let (call_node, outs) = child
+                        .caller
+                        .clone()
+                        .expect("a frame below the root has a caller");
+                    // The child frame was popped above, so the parent is the root
+                    // exactly when one frame is left.
+                    let at_root = stack.len() == 1;
+                    let parent = stack.last_mut().expect("the parent frame");
+                    // The call node is written in the parent's graph, so that is
+                    // where its line comes from — a failure of the call itself
+                    // ("the body produced no `out`") has to say where to look.
+                    let call_line = parent.g.node(&call_node).map_or(0, |n| n.line);
+                    let pending = parent
+                        .pending
+                        .take()
+                        .ok_or_else(|| placed(&call_node, call_line, "returned to no caller"))?;
+                    let mut landed: Vec<(String, Value)> = Vec::new();
+                    for (out_name, (node, port)) in &outs {
+                        let v = child
+                            .values
+                            .get(&(node.clone(), port.clone()))
+                            .cloned()
+                            .or_else(|| {
+                                child
+                                    .values
+                                    .iter()
+                                    .find(|((n, _), _)| n == node)
+                                    .map(|(_, v)| v.clone())
+                            })
+                            .ok_or_else(|| {
+                                placed(
+                                    &call_node,
+                                    call_line,
+                                    &format!("the body produced no `{out_name}`"),
+                                )
+                            })?;
+                        landed.push((out_name.clone(), v));
+                    }
+                    parent.fired.insert(call_node.clone(), pending.1);
+                    parent.order.push(call_node.clone());
+                    for (out_name, v) in landed {
+                        // The call node's port is the def's declared output, and a
+                        // variant coming back through it is still that output.
+                        let slot = (call_node.clone(), out_name);
+                        // Only the root frame is journaled: a body's own firings
+                        // are the call's business, and a journal entry naming a
+                        // node that is not in the program could never be resumed.
+                        if at_root {
+                            seq += 1;
+                            // The operator a call node has is the def's name, which
+                            // is what a resume compares against: writing "call"
+                            // here made every program with a def in it unresumable.
+                            let real_op = parent
+                                .g
+                                .node(&call_node)
+                                .map(|n| n.op.clone())
+                                .unwrap_or_else(|| "call".to_string());
+                            let e = Entry {
+                                seq,
+                                node: call_node.clone(),
+                                op: real_op,
+                                port: slot.1.clone(),
+                                value: v.clone(),
+                            };
+                            if let Some(sink) = sink.as_mut() {
+                                sink(&e);
+                            }
+                            entries.push(e);
+                        }
+                        parent.values.insert(slot.clone(), v.clone());
+                        *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
+                        parent.deliver_on(&slot, &v)?;
+                    }
+                    parent.cursor = 0;
+                    parent.fired_in_pass = false;
+                } else {
+                    stack[idx].cursor = 0;
+                    stack[idx].fired_in_pass = false;
                 }
-                // The frame has converged: hand each declared output to the
-                // call node that is waiting in the parent.
-                let child = stack.pop().expect("a child frame");
-                let (call_node, outs) = child
-                    .caller
-                    .clone()
-                    .expect("a frame below the root has a caller");
-                // The child frame was popped above, so the parent is the root
-                // exactly when one frame is left.
-                let at_root = stack.len() == 1;
-                let parent = stack.last_mut().expect("the parent frame");
-                // The call node is written in the parent's graph, so that is
-                // where its line comes from — a failure of the call itself
-                // ("the body produced no `out`") has to say where to look.
-                let call_line = parent.g.node(&call_node).map_or(0, |n| n.line);
-                let pending = parent
-                    .pending
-                    .take()
-                    .ok_or_else(|| placed(&call_node, call_line, "returned to no caller"))?;
-                let mut landed: Vec<(String, Value)> = Vec::new();
-                for (out_name, (node, port)) in &outs {
-                    let v = child
-                        .values
-                        .get(&(node.clone(), port.clone()))
-                        .cloned()
-                        .or_else(|| {
-                            child
-                                .values
-                                .iter()
-                                .find(|((n, _), _)| n == node)
-                                .map(|(_, v)| v.clone())
-                        })
-                        .ok_or_else(|| {
-                            placed(
-                                &call_node,
-                                call_line,
-                                &format!("the body produced no `{out_name}`"),
-                            )
-                        })?;
-                    landed.push((out_name.clone(), v));
-                }
-                parent.fired.insert(call_node.clone(), pending.1);
-                parent.order.push(call_node.clone());
-                for (out_name, v) in landed {
-                    // The call node's port is the def's declared output, and a
-                    // variant coming back through it is still that output.
-                    let slot = (call_node.clone(), out_name);
-                    // Only the root frame is journaled: a body's own firings
-                    // are the call's business, and a journal entry naming a
-                    // node that is not in the program could never be resumed.
-                    if at_root {
+                continue;
+            };
+            stack[idx].cursor = at + 1;
+            match action {
+                Action::Fire {
+                    name,
+                    op,
+                    slot,
+                    out,
+                    marks,
+                    ports,
+                    drain,
+                } => {
+                    let f = &mut stack[idx];
+                    if trace {
+                        println!("{}{} ({}) -> {}", "  ".repeat(idx), name, op, out);
+                    }
+                    if idx == 0 {
                         seq += 1;
-                        // The operator a call node has is the def's name, which
-                        // is what a resume compares against: writing "call"
-                        // here made every program with a def in it unresumable.
-                        let real_op = parent
-                            .g
-                            .node(&call_node)
-                            .map(|n| n.op.clone())
-                            .unwrap_or_else(|| "call".to_string());
                         let e = Entry {
                             seq,
-                            node: call_node.clone(),
-                            op: real_op,
+                            node: name.clone(),
+                            op: op.clone(),
                             port: slot.1.clone(),
-                            value: v.clone(),
+                            value: out.clone(),
                         };
                         if let Some(sink) = sink.as_mut() {
                             sink(&e);
                         }
                         entries.push(e);
                     }
-                    parent.values.insert(slot.clone(), v.clone());
-                    *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    parent.deliver_on(&slot, &v)?;
-                }
-                parent.cursor = 0;
-                parent.fired_in_pass = false;
-            } else {
-                stack[idx].cursor = 0;
-                stack[idx].fired_in_pass = false;
-            }
-            continue;
-        };
-        stack[idx].cursor = at + 1;
-        match action {
-            Action::Fire {
-                name,
-                op,
-                slot,
-                out,
-                marks,
-                ports,
-                drain,
-            } => {
-                let f = &mut stack[idx];
-                if trace {
-                    println!("{}{} ({}) -> {}", "  ".repeat(idx), name, op, out);
-                }
-                if idx == 0 {
-                    seq += 1;
-                    let e = Entry {
-                        seq,
-                        node: name.clone(),
-                        op: op.clone(),
-                        port: slot.1.clone(),
-                        value: out.clone(),
-                    };
-                    if let Some(sink) = sink.as_mut() {
-                        sink(&e);
+                    f.values.insert(slot.clone(), out.clone());
+                    *f.stamps.entry(slot.clone()).or_insert(0) += 1;
+                    f.fired.insert(name.clone(), marks);
+                    mark_consumed(&name, &ports, &f.stamps, &mut f.consumed);
+                    if let Some((islot, k)) = &drain
+                        && let Some(q) = f.backlog.get_mut(islot)
+                    {
+                        for _ in 0..*k {
+                            q.pop_front();
+                        }
                     }
-                    entries.push(e);
-                }
-                f.values.insert(slot.clone(), out.clone());
-                *f.stamps.entry(slot.clone()).or_insert(0) += 1;
-                f.fired.insert(name.clone(), marks);
-                mark_consumed(&name, &ports, &f.stamps, &mut f.consumed);
-                if let Some((islot, k)) = &drain
-                    && let Some(q) = f.backlog.get_mut(islot)
-                {
-                    for _ in 0..*k {
-                        q.pop_front();
-                    }
-                }
-                f.order.push(name.clone());
-                f.fired_in_pass = true;
-                f.deliver_on(&slot, &out)?;
-                promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
-                fires += 1;
-                if fires > 1_000_000 {
-                    return Err("the run passed 1,000,000 firings and nothing settled".to_string());
-                }
-            }
-            Action::Call {
-                name,
-                op,
-                marks,
-                inputs,
-                body,
-            } => {
-                let mut seed_child: BTreeMap<(String, String), Value> = BTreeMap::new();
-                for (node, port) in &body.params {
-                    let v = inputs
-                        .get(port)
-                        .cloned()
-                        .ok_or_else(|| format!("`{op}` is missing its `{port}` argument"))?;
-                    seed_child.insert((node.clone(), port.clone()), v);
-                }
-                {
-                    let f = &mut stack[idx];
-                    f.pending = Some((name.clone(), marks));
-                    if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
-                        mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
-                    }
+                    f.order.push(name.clone());
+                    f.fired_in_pass = true;
+                    f.deliver_on(&slot, &out)?;
                     promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
+                    fires += 1;
+                    if fires > 1_000_000 {
+                        return Err(
+                            "the run passed 1,000,000 firings and nothing settled".to_string()
+                        );
+                    }
                 }
-                if stack.len() > 1000 {
-                    return Err(format!(
-                        "`{op}` went more than 1000 frames deep; the recursion is not terminating"
-                    ));
+                Action::Call {
+                    name,
+                    op,
+                    marks,
+                    inputs,
+                    body,
+                } => {
+                    let mut seed_child: BTreeMap<(String, String), Value> = BTreeMap::new();
+                    for (node, port) in &body.params {
+                        let v = inputs
+                            .get(port)
+                            .cloned()
+                            .ok_or_else(|| format!("`{op}` is missing its `{port}` argument"))?;
+                        seed_child.insert((node.clone(), port.clone()), v);
+                    }
+                    {
+                        let f = &mut stack[idx];
+                        f.pending = Some((name.clone(), marks));
+                        if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
+                            mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
+                        }
+                        promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
+                    }
+                    if stack.len() > 1000 {
+                        return Err(format!(
+                            "`{op}` went more than 1000 frames deep; the recursion is not terminating"
+                        ));
+                    }
+                    let caller = (name, body.outs.clone());
+                    let child = Frame::new(
+                        Arc::clone(&body.graph),
+                        &seed_child,
+                        Some(caller),
+                        Arc::clone(&stack[idx].methods),
+                    );
+                    stack.push(child);
                 }
-                let caller = (name, body.outs.clone());
-                let child = Frame::new(
-                    Arc::clone(&body.graph),
-                    &seed_child,
-                    Some(caller),
-                    Arc::clone(&stack[idx].methods),
-                );
-                stack.push(child);
             }
         }
-    }
 
-    let root = stack.pop().expect("the root frame");
-    let skipped: Vec<String> = root
-        .g
-        .nodes
-        .iter()
-        .filter(|n| !root.fired.contains_key(&n.name) && !root.seeded.contains(&n.name))
-        .map(|n| n.name.clone())
-        .collect();
-    let waiting = waiting(&root.g, &root);
-    Ok(Run {
-        values: root.values,
-        order: root.order,
-        skipped,
-        waiting,
-        entries,
-    })
+        let root = stack.pop().expect("the root frame");
+        let skipped: Vec<String> = root
+            .g
+            .nodes
+            .iter()
+            .filter(|n| !root.fired.contains_key(&n.name) && !root.seeded.contains(&n.name))
+            .map(|n| n.name.clone())
+            .collect();
+        let waiting = waiting(&root.g, &root);
+        Ok(Run {
+            values: root.values,
+            order: root.order,
+            skipped,
+            waiting,
+            entries,
+        })
+    }
 }
 
 /// Run a template once, and say which element if it fails: a failure inside a
