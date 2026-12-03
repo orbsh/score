@@ -1182,6 +1182,43 @@ pub struct Phase {
     steps: Vec<Step>,
 }
 
+impl Phase {
+    /// How many steps the host has to run before it can commit.
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// The nodes this phase will fire, in commit order. A host uses this to
+    /// decide where each step goes; it cannot answer any of them from here.
+    pub fn nodes(&self) -> impl Iterator<Item = &str> {
+        self.steps.iter().map(|s| s.action.node())
+    }
+}
+
+impl Step {
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    pub fn node(&self) -> &str {
+        self.action.node()
+    }
+}
+
+impl Action {
+    fn node(&self) -> &str {
+        match self {
+            Action::Fire { name, .. } | Action::Call { name, .. } | Action::Spread { name, .. } => {
+                name
+            }
+        }
+    }
+}
+
 /// A run in progress: the frames, the sequence number, the firings so far, and
 /// the entries they produced. Everything a run needs to go on lives here, so
 /// nothing has to live on the Rust stack — that is what makes a run something a

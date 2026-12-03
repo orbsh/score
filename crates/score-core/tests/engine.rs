@@ -66,7 +66,10 @@ fn a_chain_fires_in_order_and_the_log_is_the_run() {
     validate::validate(&g).expect("this graph is well formed");
 
     let r = exec::run(&g, true).expect("run");
-    assert_eq!(r.values.get(&("s".to_string(), "out".to_string())), Some(&Value::Int(3)));
+    assert_eq!(
+        r.values.get(&("s".to_string(), "out".to_string())),
+        Some(&Value::Int(3))
+    );
     assert_eq!(r.order, vec!["x", "y", "s", "p"]);
     assert_eq!(r.entries.len(), 4);
     assert_eq!(
@@ -75,7 +78,10 @@ fn a_chain_fires_in_order_and_the_log_is_the_run() {
         "the log counts firings from one: zero means `nothing has fired`"
     );
     assert_eq!(
-        r.entries.iter().map(|e| e.node.as_str()).collect::<Vec<_>>(),
+        r.entries
+            .iter()
+            .map(|e| e.node.as_str())
+            .collect::<Vec<_>>(),
         r.order.iter().map(String::as_str).collect::<Vec<_>>()
     );
     assert!(r.skipped.is_empty(), "nothing was skipped: {:?}", r.skipped);
@@ -150,8 +156,8 @@ fn a_journal_round_trips_and_a_finished_run_resumes_to_itself() {
         assert_eq!(a, b, "an entry changed shape");
     }
 
-    let again = exec::resume(&g, false, &j.entries, &BTreeMap::new(), j.entries.len())
-        .expect("resume");
+    let again =
+        exec::resume(&g, false, &j.entries, &BTreeMap::new(), j.entries.len()).expect("resume");
     assert!(
         again.entries.is_empty(),
         "a finished run fired more: {:?}",
@@ -259,7 +265,11 @@ fn a_file_recorder_keeps_the_run_and_gives_it_back() {
         run
     };
     let loaded = file.load().expect("no read error").expect("a journal");
-    assert_eq!(loaded.graph, Some(g.fingerprint()), "the header names the program");
+    assert_eq!(
+        loaded.graph,
+        Some(g.fingerprint()),
+        "the header names the program"
+    );
     assert_eq!(loaded.entries, run.entries, "one line per firing, in order");
     assert!(loaded.check(g.fingerprint()).is_ok());
     let other = g.fingerprint() ^ 1;
@@ -268,4 +278,13 @@ fn a_file_recorder_keeps_the_run_and_gives_it_back() {
         "a journal of another program is not a prefix of this run"
     );
     std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn a_phase_can_be_sent_to_a_worker() {
+    // `claim`/`submit` will hand a phase to something that knows nothing about
+    // the run. If this stops compiling, that seam is gone.
+    fn sendable<T: Send + Sync>() {}
+    sendable::<score_core::Phase>();
+    sendable::<score_core::Step>();
 }
