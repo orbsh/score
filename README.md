@@ -12,6 +12,12 @@ Three facts, in order. Code generation is cheap now, so the cost that decides is
 
 The gap is coarse-grained work that crosses tools, waits, resumes, runs in parallel, and has to be read by a person. bash has no types, cannot pause, cannot run two things at once. Python can, but checkpoints, concurrency and state are each a library to choose and wire. The heavy end is not it either: Temporal needs a service and an SDK, and its activities are code; Argo runs one pod per step, seconds each; n8n is low-code with its rules spread out into one JSON soup.
 
+What Python and Lua are doing in a system is worth naming, because it decides the comparison. Most of the time they are not computing — the computing is in libraries and engines — they are orchestrating: when, under which condition, in what order, to do which thing. An embedded script is narrower still: the host hands it a set of commands, and the script strings them together. Both are orchestration tools already; only their surface was not grown for orchestration.
+
+Orchestration does not need a language that can do anything. It needs to be seen, stopped and corrected: who waits on whom, what happened before this step, which rules a change touches. A general script language leaves all three to discipline and tooling; in a graph they are the artifact.
+
+Performance is not the argument here, and the reason is not that the engine is fast — it is that **the step count cannot be large**. Orchestration is a handful to a few dozen steps. At a few thousand the first thing to break is not speed, it is that nobody can read the thing or dare to change it: that is logic out of control, and speed is the least of it. So "LuaJIT is several times an interpreter" compares unrelated quantities at this layer; what sits behind each step — a request, a query, a model call — costs thousands of times the dispatch, and the dispatch is noise.
+
 Four properties both sides can have, at different cost:
 
 - **read and audit**: a picture is more direct. Text is a linear projection of a structure, so the reader — or the diagram — has to rebuild the structure; a graph *is* the structure, so what is audited and what is drawn are one thing.
