@@ -1485,31 +1485,7 @@ fn parse_step(
             }
             _ => return Err(format!("`{op}` needs `f: <def>`")),
         };
-        let def_name = sub.def.clone();
         args.insert("f".to_string(), Arg::Sub(Box::new(sub)));
-        // `map` reshapes the elements, so its type is the def's declared
-        // output — the table can only say `List<Any>`. `filter` and the rest
-        // keep the input's type, which the checker reads from the input.
-        if op == "map"
-            && let Some(def) = walk.defs.defs.get(&def_name)
-            && let Some((_, ty)) = def.outs.first()
-            && *ty != Ty::Dyn
-        {
-            // An untyped exit (now `Dyn` in the header) is not copied in: the
-            // checker derives it from the body's exit instead of recording a
-            // guess as a fact.
-            g.node_tys
-                .insert(name.clone(), Ty::List(Box::new(ty.clone())));
-        }
-        // `fold` hands its accumulator through the body, so what comes out is
-        // what the body declared it returns.
-        if op == "fold"
-            && let Some(def) = walk.defs.defs.get(&def_name)
-            && let Some((_, ty)) = def.outs.first()
-            && *ty != Ty::Dyn
-        {
-            g.node_tys.insert(name.clone(), ty.clone());
-        }
     }
 
     // A step the table does not have is read like a variadic op: the ports are

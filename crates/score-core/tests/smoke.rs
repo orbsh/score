@@ -543,6 +543,28 @@ fn no_value_has_an_unknown_type() {
     assert!(seen >= 18, "only {seen} examples");
 }
 #[test]
+fn what_a_container_s_body_leaves_is_read_before_the_run() {
+    // The run has always said `` `filter` wants a Bool from the body, got Int ``;
+    // now the same sentence is said while the program is read, because the
+    // operator table states what each body has to leave.
+    let src = "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+               xs = lit(value: [1, 2])\nys = filter(f: bump, xs: xs)\n";
+    let g = parser::parse(src).expect("parse");
+    let e = validate::validate(&g).expect_err("a Bool is wanted");
+    assert!(
+        e.contains("`ys` (filter) needs a body that leaves Bool, and `bump` leaves Int"),
+        "{e}"
+    );
+
+    // A body whose exit nobody can type is not refused: `Dyn` is not a claim
+    // about the value, and the run is where it is found out.
+    let ok = "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
+              xs = lit(value: [1, 2])\nys = map(f: bump, xs: xs)\n";
+    let g = build(ok);
+    assert!(score_core::render::graph_text(&g).contains("ys  map  .out: List<Int>"));
+}
+
+#[test]
 fn the_table_says_what_an_operator_promises() {
     // `at`, `id`, `fold`, `take`, `push` and `select` name an open type in the
     // table instead of being derived one by one; what the table says is what
@@ -1310,12 +1332,18 @@ fn group_by_keeps_the_order_keys_first_showed_up_in() {
     };
     assert_eq!(keys, vec![Value::Int(0), Value::Int(2), Value::Int(1)]);
 
-    // A key has to be something a list could be ordered by.
-    let bad = build(
+    // A key has to be something a list could be ordered by, and that is settled
+    // while the program is read: the run's own check stays as a backstop for a
+    // key only a value could reveal.
+    let g = parser::parse(
         "def flag(x: Int) -> (out: Bool) {\n  out = lit(value: true)\n}\nxs = range(n: 2)\ngs = group_by(f: flag, xs: xs)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("a Bool is not a key");
+    assert!(
+        e.contains("`gs` (group_by) needs a body that leaves Int | Text, and `flag` leaves Bool"),
+        "{e}"
     );
-    let e = exec::run(&bad, false).expect_err("must fail");
-    assert!(e.contains("wants an Int or a Text key"), "{e}");
 }
 
 #[test]
@@ -1342,12 +1370,16 @@ fn sort_by_orders_a_list_with_a_key_the_body_computes() {
         Some(&Value::List((0..4).map(Value::Int).collect::<Vec<_>>()))
     );
 
-    // A key has to be orderable, and one list cannot be ordered two ways.
-    let bad = build(
+    // A key has to be orderable, and that is read-time too.
+    let g = parser::parse(
         "def flag(x: Int) -> (out: Bool) {\n  out = lit(value: true)\n}\nxs = range(n: 2)\nys = sort_by(f: flag, xs: xs)\n",
+    )
+    .expect("parse");
+    let e = validate::validate(&g).expect_err("a Bool is not a key");
+    assert!(
+        e.contains("`ys` (sort_by) needs a body that leaves Int | Text, and `flag` leaves Bool"),
+        "{e}"
     );
-    let e = exec::run(&bad, false).expect_err("must fail");
-    assert!(e.contains("wants an Int or a Text key"), "{e}");
 }
 
 #[test]
@@ -2963,7 +2995,7 @@ fn a_runtime_refusal_says_which_node_and_which_line() {
     // line sent the reader looking for a `div` that was not written, and a call
     // whose body never produced its exit named the call but not its place.
     // Both are placed now, and this is the table that keeps them that way.
-    let cases: [(&str, &str); 6] = [
+    let cases: [(&str, &str); 5] = [
         // arithmetic in a guard is read at the node the arrow leaves
         (
             "n = lit(value: 1)\nm = print()\nn -[out / 0 > 1]-> m\nn -[*]-> m\n",
@@ -2978,17 +3010,12 @@ fn a_runtime_refusal_says_which_node_and_which_line() {
             "`y` (line 7): the body produced no `out`",
         ),
         // a container given a value the checker could not see through: `get`
-        // answers `Any`, so what is in it is decided at the run
+        // off a record answers `Dyn`, so what is in it is decided at the run
         (
             "def inc(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
              r = record(a: 5)\ngot = get(r: r, key: \"a\")\n\
              ys = map(f: inc, xs: got)\nprint(value: ys)\n",
             "`ys` (line 6): `map` needs a list in `xs`",
-        ),
-        (
-            "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
-             xs = lit(value: [1, 2])\nys = filter(f: bump, xs: xs)\nprint(value: ys)\n",
-            "`ys` (line 5): `filter` wants a Bool from the body, got Int",
         ),
         // the operators that refuse a zero say which one and what it was given
         (

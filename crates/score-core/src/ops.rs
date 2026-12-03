@@ -222,8 +222,11 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "map",
                 Sig {
-                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("f", Ty::Dyn),
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("U".into()))))],
                 },
             ),
             (
@@ -508,6 +511,27 @@ pub fn is_container(op: &str) -> bool {
         op,
         "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by"
     )
+}
+
+/// What the body of a container operator has to leave. This is the rule the
+/// run enforces (`\`filter\` wants a Bool from the body, got Int`) said once,
+/// where a reader can see it while the program is being read:
+///
+/// - `map` leaves `U`, which is what the result holds;
+/// - `fold` leaves the accumulator's type, so the next round's `acc` is that;
+/// - `filter`, `any`, `all` decide, so they leave a `Bool`;
+/// - `sort_by` and `group_by` key, so they leave an `Int` or a `Text`.
+///
+/// A body that leaves anything else is refused at the port, and no operator
+/// states it twice.
+pub fn body_type(op: &str) -> Option<Ty> {
+    match op {
+        "map" => Some(Ty::Var("U".to_string())),
+        "fold" => Some(Ty::Var("T".to_string())),
+        "filter" | "any" | "all" => Some(Ty::Bool),
+        "sort_by" | "group_by" => Some(Ty::union(vec![Ty::Int, Ty::Text])),
+        _ => None,
+    }
 }
 
 /// Whether an open type may take more than one type in a single node. `push`

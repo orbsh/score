@@ -133,6 +133,25 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             if n.op == "get" {
                 check_field(g, &by_name, n)?;
             }
+            // What a container's body leaves is part of the operator's
+            // promise, and it is answered where the program is read: a
+            // `filter` whose body leaves an Int is refused here, not when the
+            // first element reaches it.
+            if let Some(want) = ops::body_type(&n.op)
+                && !matches!(want, Ty::Var(_))
+                && let Some(crate::ast::Arg::Sub(sub)) = n.args.get("f")
+                && let Some(leaves) = crate::types::body_exit_ty(g, sub, 0)
+                && !accepts(&want, &leaves)
+            {
+                return Err(format!(
+                    "`{}` ({}) needs a body that leaves {}, and `{}` leaves {}",
+                    n.name,
+                    n.op,
+                    shown(&want),
+                    sub.def,
+                    shown(&leaves)
+                ));
+            }
             // A call to a generic def binds its open types from the arguments;
             // one type bound two ways is a program that asks the def to be two
             // things at once, and it is refused here rather than at the exit.

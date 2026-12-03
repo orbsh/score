@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{Arg, Graph, Node};
+use crate::ast::{Arg, Graph, Node, SubGraph};
 use crate::ops;
 use crate::value::{Ty, Value, type_of};
 
@@ -25,6 +25,22 @@ fn arg_ty(
             .get(r.as_str())
             .map(|rn| known_ty(g, by_name, rn, depth + 1)),
     }
+}
+
+/// The type a container's inlined body leaves: its exit node's own type, read
+/// in the body's graph. `None` when the body's exit is dynamic, which binds
+/// nothing.
+pub fn body_exit_ty(g: &Graph, sub: &SubGraph, depth: usize) -> Option<Ty> {
+    let _ = g;
+    let exit = sub.graph.nodes.iter().find(|x| x.name == sub.output.0)?;
+    let inner: BTreeMap<&str, &Node> = sub
+        .graph
+        .nodes
+        .iter()
+        .map(|x| (x.name.as_str(), x))
+        .collect();
+    let t = known_ty(&sub.graph, &inner, exit, depth + 1);
+    if t == Ty::Dyn { None } else { Some(t) }
 }
 
 /// Whether a type still has an open variable in it — after substitution, that
@@ -269,24 +285,6 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             return Ty::union(vec![a, b]);
         }
     }
-    // `map` keeps the shape of its body: a list of whatever the body's exit
-    // carries, which the def's header may say and its body may settle. The
-    // table cannot: its type is not a function of `map`'s own arguments.
-    if n.op == "map"
-        && let Some(Arg::Sub(sub)) = n.args.get("f")
-        && let Some(exit) = sub.graph.nodes.iter().find(|x| x.name == sub.output.0)
-    {
-        let inner: BTreeMap<&str, &Node> = sub
-            .graph
-            .nodes
-            .iter()
-            .map(|x| (x.name.as_str(), x))
-            .collect();
-        let t = known_ty(&sub.graph, &inner, exit, depth + 1);
-        if t != Ty::Dyn {
-            return Ty::List(Box::new(t));
-        }
-    }
     // A field read is checked before the operator table: what a field holds
     // depends on which case the value is, and the table says `Dyn`.
     if n.op == "get" {
@@ -302,6 +300,23 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         for (port, want) in &sig.ins {
             if let Some(actual) = arg_ty(g, by_name, n, port, depth) {
                 let _ = bind_vars(want, &actual, port, ops::widens(&n.op), &mut env);
+            }
+        }
+        // A container's body is the other half of what it promises: `map`
+        // leaves a `U`, so the result holds whatever the body's exit carries —
+        // declared in the def's header, or worked out from the body itself.
+        if let Some(want) = ops::body_type(&n.op)
+            && let Some(Arg::Sub(sub)) = n.args.get("f")
+        {
+            let declared_exit = g
+                .sigs
+                .get(&sub.def)
+                .and_then(|(_, o)| o.first())
+                .map(|(_, t)| t.clone())
+                .filter(|t| *t != Ty::Dyn);
+            let exit = declared_exit.or_else(|| body_exit_ty(g, sub, depth));
+            if let Some(exit) = exit {
+                let _ = bind_vars(&want, &exit, "f", false, &mut env);
             }
         }
         let t = subst(declared, &env);
