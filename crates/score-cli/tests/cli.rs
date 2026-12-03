@@ -28,6 +28,64 @@ fn run(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// The same, with stdout kept as bytes: `compile` writes a graph, and a graph is
+/// not text.
+fn run_bytes(args: &[&str]) -> (i32, Vec<u8>, String) {
+    let out = Command::new(bin()).args(args).output().expect("run score");
+    (
+        out.status.code().unwrap_or(-1),
+        out.stdout,
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn the_bytes_are_the_program_the_engine_reads() {
+    // `compile` and the file's first four bytes are two halves of one promise:
+    // what `compile` writes, `run` reads, and the two agree about the program.
+    // Without this, "the engine's input is the graph" is a sentence with no
+    // command behind it.
+    let src = example("containers.score");
+    let (code, bytes, err) = run_bytes(&["compile", &src]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        bytes.starts_with(b"SCRG"),
+        "the bytes do not begin with the magic"
+    );
+    let path = tmp("containers.scg");
+    std::fs::write(&path, &bytes).expect("write");
+    let graph = path.to_str().expect("a path");
+
+    // The same program, whichever face it is read from.
+    let (code, from_bytes, err) = run(&["run", graph]);
+    assert_eq!(code, 0, "{err}");
+    let (code, from_text, err) = run(&["run", &src]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(from_bytes, from_text, "the two faces ran differently");
+    assert!(!from_text.is_empty(), "this example is supposed to print");
+
+    // And the reader is told the same thing either way: the listing names the
+    // lines, the guards and the derived types, so an equal listing is the
+    // stronger claim.
+    let (_, listed_text, _) = run(&["graph", &src]);
+    let (_, listed_graph, _) = run(&["graph", graph]);
+    assert_eq!(listed_graph, listed_text);
+
+    // Compiling a graph gives the same bytes: the form is canonical.
+    let (code, again, err) = run_bytes(&["compile", graph]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(again, bytes, "compiling a graph changed the bytes");
+
+    // A file that begins like a graph and is not one is refused as a graph —
+    // not read as text, and not half-read.
+    let broken = tmp("broken.scg");
+    std::fs::write(&broken, b"SCRG\x01\x00garbage").expect("write");
+    let (code, out, err) = run(&["validate", broken.to_str().expect("a path")]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty(), "{out}");
+    assert!(err.starts_with("bad graph "), "{err}");
+}
+
 #[test]
 fn a_resume_may_write_the_journal_it_read() {
     // `--resume j --journal j` is one file doing both jobs. The entries have to be
@@ -579,12 +637,13 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
+        "usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
          \n\
-         \x20 validate  parse the file and check it, then say how many nodes and edges it has\n\
+         \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
          \x20 source    the graph again as text, not the file you gave (a program round-trips to the same graph)\n\
          \x20 run       run it; nothing is printed unless the program prints\n\
+         \x20 compile   write the graph as bytes, which is what the engine reads\n\
          \n\
          \x20 --in name=value    the value the entry takes, written the way a value is written:\n\
          \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\
@@ -593,6 +652,8 @@ fn the_help_is_the_help() {
          \x20 --trace            print each firing as it happens\n\
          \n\
          those four belong to `run`: a command that does not run the program refuses them.\n\
+         \n\
+         a file that begins with `SCRG` is already a graph; anything else is text to be read.\n\
          \n\
          exit 0: it worked. exit 1: the file or the program. exit 2: the command line.\n\
          \n\

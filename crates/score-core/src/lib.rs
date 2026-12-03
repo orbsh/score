@@ -1,6 +1,7 @@
 //! score-core: a first vertical slice of the language.
 
 pub mod ast;
+pub mod codec;
 pub mod collections;
 pub mod exec;
 pub mod interface;

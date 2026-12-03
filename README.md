@@ -77,7 +77,11 @@ cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # the graph as a listing
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
+cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the graph as bytes
+cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph
 ```
+
+The engine's input face is the graph, not the text. `compile` writes it — `SCRG`, a version, then the graph — and every command decides how to read a file by its first four bytes: those four are a graph to decode, anything else is text to read. The bytes carry the program and the lines it was written on, so a complaint can still name a line; they do not carry the types the checker worked out, because reading works them out again. A program and its bytes fingerprint to the same number, so a journal still matches whichever face it is run from.
 
 An example that declares an entry carries the value to run it with, in a comment — `# in budget = 5` inside `examples/entry.score` is what fills the `--in` above. A test runs every file in `examples/`, each with the values it carries, so the corpus is exercised rather than merely listed.
 

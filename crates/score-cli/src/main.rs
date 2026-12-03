@@ -1,20 +1,22 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::process::ExitCode;
 
-use score_core::{Value, collections, exec, journal, parser, render, validate};
+use score_core::{Graph, Value, codec, collections, exec, journal, parser, render, validate};
 
-const USAGE: &str = "usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
+const USAGE: &str = "usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
+usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
 
-  validate  parse the file and check it, then say how many nodes and edges it has
+  validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
   source    the graph again as text, not the file you gave (a program round-trips to the same graph)
   run       run it; nothing is printed unless the program prints
+  compile   write the graph as bytes, which is what the engine reads
 
   --in name=value    the value the entry takes, written the way a value is written:
                      \"text\", 5, [1, 2], {\"a\": 1}
@@ -23,6 +25,8 @@ usage: score <validate|graph|source|run> <file> [--in name=value] [--trace] [--j
   --trace            print each firing as it happens
 
 those four belong to `run`: a command that does not run the program refuses them.
+
+a file that begins with `SCRG` is already a graph; anything else is text to be read.
 
 exit 0: it worked. exit 1: the file or the program. exit 2: the command line.
 
@@ -145,7 +149,10 @@ fn main() -> ExitCode {
     // used to be reported after parsing — or, with a file that could not be
     // read, not at all, so a typo in the command came back as an error about a
     // program the reader never asked to run.
-    if !matches!(cmd.as_str(), "validate" | "graph" | "source" | "run") {
+    if !matches!(
+        cmd.as_str(),
+        "validate" | "graph" | "source" | "run" | "compile"
+    ) {
         eprintln!("unknown command `{cmd}`");
         return ExitCode::from(2);
     }
@@ -162,18 +169,38 @@ fn main() -> ExitCode {
     // the stack holds.
     let methods = score_core::Methods::std().layer(collections::Rand::new());
 
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
+    // One reader for both faces: the engine's input is the graph, so a file that
+    // begins with the magic is decoded and anything else is read as text. The
+    // command line does not have to say which — the file does.
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let graph = match parser::parse(&src) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("parse error: {e}");
-            return ExitCode::FAILURE;
+    let graph = if bytes.starts_with(codec::MAGIC) {
+        match Graph::decode(&bytes) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("bad graph {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        let src = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                eprintln!("{path}: not a graph, and not text either");
+                return ExitCode::FAILURE;
+            }
+        };
+        match parser::parse(&src) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("parse error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     };
     if let Err(e) = validate::validate_with(&graph, &methods) {
@@ -197,6 +224,17 @@ fn main() -> ExitCode {
         "source" => {
             print!("{}", render::source(&graph));
             ExitCode::SUCCESS
+        }
+        "compile" => {
+            // The other half of "a file that begins with `SCRG` is a graph":
+            // this is where such a file comes from.
+            match std::io::stdout().write_all(&graph.encode()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("cannot write the graph: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         "run" => {
             let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();

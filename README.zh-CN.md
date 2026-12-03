@@ -77,7 +77,11 @@ cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不保证能再解析
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
+cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写成字节
+cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读
 ```
+
+引擎的输入面是图，不是文本。`compile` 把它写出来——`SCRG`、一个版本号、然后是图本身——每条命令都按文件的前四个字节决定怎么读：那四个就是图、走解码，别的都是文本、走读入。字节里带的是程序本身和它写在哪几行上（所以报文照样点得出行号），不带检查器算出来的类型，因为读的时候会重算一遍。同一个程序与它的字节指纹相同，所以无论从哪一面跑，日志都对得上。
 
 声明了入口的示例把跑它要的值写在注释里——`examples/entry.score` 里的 `# in budget = 5` 就是上面那条命令要给的值。测试把 `examples/` 下每个文件按它自带的值跑一遍：这份语料是被跑着的，不是被列着的。
 
