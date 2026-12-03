@@ -179,7 +179,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let graph = if bytes.starts_with(codec::MAGIC) {
+    let mut graph = if bytes.starts_with(codec::MAGIC) {
         match Graph::decode(&bytes) {
             Ok(g) => g,
             Err(e) => {
@@ -203,7 +203,7 @@ fn main() -> ExitCode {
             }
         }
     };
-    if let Err(e) = validate::validate_with(&graph, &methods) {
+    if let Err(e) = validate::validate_with(&mut graph, &methods) {
         eprintln!("invalid: {e}");
         return ExitCode::FAILURE;
     }
@@ -364,7 +364,7 @@ fn main() -> ExitCode {
                     &graph, trace, entries, &seed, seq_base, &methods, &mut keep,
                 ),
                 None => {
-                    exec::run_from_methods_live(&graph, trace, &seed, seq_base, &methods, &mut keep)
+                    exec::run_from_methods_live(&mut graph, trace, &seed, seq_base, &methods, &mut keep)
                 }
             };
             drop(keep);

@@ -391,7 +391,7 @@ fn parse_lines(
                 line: 0,
             });
             // A parameter's type is the def's declaration. Without it the body
-            // would read `Any`, and every check on a parameter — including
+            // would read `Dyn`, and every check on a parameter — including
             // inside the body — would pass.
             g.node_tys.insert(name.clone(), ty.clone());
         }

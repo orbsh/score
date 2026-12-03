@@ -36,18 +36,23 @@ fn shown(t: &Ty) -> String {
 }
 
 pub fn validate(g: &Graph) -> Result<(), String> {
-    validate_with(g, &Methods::std())
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    validate_at(g, &mut seen, &Methods::std())
 }
 
 /// The same checks, against the tables the run will be given.
 ///
 /// A step the language does not implement is typed by the interface the table
 /// declares for it — the node is the method's interface, so a declared parameter
-/// is a port and a declared return is the node's output. A name no layer declares
-/// a shape for is still not an error: its ports are the ones the text names, and
-/// the types are `Any`. Nothing here asks whether anybody answers a name; that
-/// question belongs to the caller (score ADR-0001 §3).
-pub fn validate_with(g: &Graph, methods: &Methods) -> Result<(), String> {
+/// is a port and a declared return is the node's output. The graph is told that
+/// first (`interface::bind`), because a node worked out before the table spoke is
+/// `Dyn` and would stay that way: the check would pass the whole chain below a
+/// host call. A name no layer declares a shape for is still not an error: its
+/// ports are the ones the text names, and the types are `Dyn`. Nothing here asks
+/// whether anybody answers a name; that question belongs to the caller
+/// (score ADR-0001 §3).
+pub fn validate_with(g: &mut Graph, methods: &Methods) -> Result<(), String> {
+    crate::interface::bind(g, &methods.interfaces());
     let mut seen: BTreeSet<u64> = BTreeSet::new();
     validate_at(g, &mut seen, methods)
 }
@@ -290,7 +295,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             {
                 // The condition reads the port this edge leaves, and the checker's
                 // own type for that node is the sharper one — `lit` is `Int`, not
-                // `Any` — which is what makes a bad guard a reading error.
+                // `Dyn` — which is what makes a bad guard a reading error.
                 let outs: Vec<(String, Ty)> = outs
                     .into_iter()
                     .map(|(p, t)| {
@@ -612,7 +617,7 @@ fn check_field(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node) -> Result<(
 type Ports = (Vec<(String, Ty)>, Vec<(String, Ty)>);
 
 /// A step this run answers: its inputs are the ones it names, its output is its
-/// own port. Both are `Any`, because the text has no way to say what a step it
+/// own port. Both are `Dyn`, because the text has no way to say what a step it
 /// does not own takes and gives.
 /// The ports a declared interface gives a node: its parameters are the inputs,
 /// its return type is the node's own output port.
@@ -715,13 +720,13 @@ fn ty_of_expr(
             let Expr::Variant(want) = &**b else {
                 return Err("`|=` wants a variant name on its right".to_string());
             };
-            // A list, an Int, a Bool: none of them has cases. `Any` and
+            // A list, an Int, a Bool: none of them has cases. `Dyn` and
             // `Record` are the dynamic sides — what is in them is settled when
             // the value arrives — and a `struct` is not a sum either, so the
             // name it carries does not make `|=` legal on it.
             // A list, an Int, a Bool: none of them has cases, and saying so
             // while the program is read is better than a run that dies on the
-            // first arrival. `Any` and `Record` are the dynamic sides: what is
+            // first arrival. `Dyn` and `Record` are the dynamic sides: what is
             // in them is settled when the value arrives, which is why a struct
             // (a record at run time) is not refused here.
             match &ta {

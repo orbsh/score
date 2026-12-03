@@ -28,7 +28,7 @@ pub trait MethodTable {
 pub struct Methods { /* layers, index: Vec<(层, Interface)>, deny */ }
 ```
 
-声明形状与执行是同一个接口的两半：`signatures()` 是这层"是谁"，`invoke` 是"怎么做"。所以**节点就是方法的接口**——一层的参数名就是端口名，返回类型就是这个节点的出端口类型；`*` 兜底层声明一个空参数的接口，意思是"端口由节点自己说"，与语言一无所知时的 `Any` 是同一个东西。
+声明形状与执行是同一个接口的两半：`signatures()` 是这层"是谁"，`invoke` 是"怎么做"。所以**节点就是方法的接口**——一层的参数名就是端口名，返回类型就是这个节点的出端口类型；`*` 兜底层声明一个空参数的接口，意思是"端口由节点自己说"，与语言一无所知时的 `Dyn` 是同一个东西。
 
 - `Methods::std()` = 语言自己的算子那一层。`run` / `run_from` / `resume` 的默认就是它，所以不带来任何东西的调用方行为和以前一样。
 - `.layer(t)` 可以叠任意多次，**按加入顺序问**：先加的遮盖后加的，所以调用方可以把 `std` 放在任何位置，或者覆盖 `len`。
@@ -50,14 +50,14 @@ Methods::new()
 ### 3. 语言不问存在
 
 - 解析接受任何名字（`unknown operator or def` 这条拒绝没有了）：一个调用就是一次方法调用，端口是节点自己写的那几个。
-- 校验不查存在，但用得上形状：`validate_with(g, &methods)` 拿这层声明的接口给节点定端口与类型（`hits = recall(query: 1)` 在声明了 `query: Text` 的表下会被拒，在没声明的表下不吭声）；没人声明形状的，端口就是节点写的那些，类型 `Any`。
+- 校验不查存在，但用得上形状，**两半都用**：`validate_with(&mut g, &methods)` 先 `interface::bind` 把表声明的返回类型写进图并重新推导一遍，再拿声明的参数给节点定端口——所以 `hits = recall(query: 1)` 在声明了 `query: Text` 的表下被拒，`hits` 自己也是 `List<Text>`，它下面那一段跟着被查；没人声明形状的，端口就是节点写的那些，类型 `Dyn`。声明的名字可以是 glob（`http.*`），按图上实际写出的节点展开——和层名匹配用的是同一套 glob。唯一跳过的是入口：`input` 的类型是声明本身，不是推出来的，`bind` 不动它（与 codec 里那条例外同源）。
 - 执行时问表：没有层匹配就是表的话——"no method `x` in this table"，run 失败，报文由驱动层加上节点与行号。
 - 所以 `score` 内部不处理"工具不存在"：它当作都存在。**调用方才知道工具有没有**：它可以在装载前用 `needs(g)` 对着自己的表检查，发现缺就停、或者对外报错；`score` 对此无感。
 - 能恢复就继续：答案回来，run 接着跑；`score` 只是又收到一个值。
 
 ### 4. 调用方侧的工具（保留，但不是接缝）
 
-- `needs(g) -> Vec<Needs{op, ports, out}>`：程序要的每个非语言名字、它被接上的端口名、它的出端口。描述，不是声明，解释器从不消费。
+- `needs(g) -> Vec<Needs{op, ports, out}>`：程序要的每个非语言名字、它被接上的端口名、它的出端口。描述，不是声明，解释器从不消费。它扫顶层与 `defs` 里每张体（体是自己的图，不摊平），但**没有类型**：名字与端口是文本的，类型只有 `Interface` 有——两者是同一条回路的两段，`needs` 说"要提供哪些名字"，`Interface` 说"这些名字的形状"。
 - `interface::{Param, Interface}` + `to_json_schema()` / `to_tool_calls(&[Interface])`：调用方描述自己带来什么（名字、参数类型、返回、描述），渲染成 JSON Schema 或函数调用形状。库函数，解释器从不读。
 - `Value::from_json(&str)` / `to_json()`：非 Rust 宿主交出/收回 JSON 文本。浮点按名拒绝（语言只有整数）。
 
@@ -69,7 +69,7 @@ Methods::new()
 
 `Interface` 是这条裁决里「调用方能给什么」的形状，导出的两种写法都在库里：`to_json_schema()`（单个工具定义）与 `to_tool_calls(&[…])`（OpenAI 形状的列表）。每个参数的 `description` 与 `default` 都印出去——带默认值的参数同时不进 `required`，因为「可以省略」与「省略了是什么」是两句话，模型需要后者。
 
-缺的是出口：`score` 只有 `validate` / `graph` / `source` / `run`，没有任何子命令把这两份 JSON 打出来，今天要拿到它们得写 Rust。`needs`（程序要什么）与表的 `Interface`（宿主能给什么）也从来没有对过一次——解释器不比，这是调用方的事，但调用方目前也没有工具可比。
+缺的是出口：`score` 有 `validate` / `graph` / `source` / `run` / `compile`，但没有任何子命令把这两份 JSON 打出来，今天要拿到它们得写 Rust。`needs`（程序要什么）与表的 `Interface`（宿主能给什么）也从来没有对过一次——解释器不比，这是调用方的事，但调用方目前也没有工具可比。
 
 ## 后果
 
@@ -87,11 +87,11 @@ Methods::new()
 ## 验收
 
 ```
-cargo test                    # smoke 170、score-cli 26、doctests 3 + methods 1
+cargo test                    # smoke 184、score-core lib 5、nonsense 3、score-cli 28
 cargo clippy --all-targets -- -D warnings
 ```
 
-守它的四个测试：`a_step_the_table_lacks_is_the_tables_answer_at_the_firing`（std 没有 `recall` 时按名失败并带节点；死路径上的陌生名字不花代价；叠一层后值继续往下流、一次发火一次调用）；`layers_shadow_each_other_and_the_fallback_takes_the_rest`（`http.*` → 第一层、`len` → std、陌生名字 → `*`、deny 后落空）；`a_declared_interface_types_the_node_that_calls_it`（声明了 `query: Text` 的层让 `recall(query: 1)` 在校验期被拒，同一张图在没声明的表下不吭声）；`a_caller_can_describe_what_it_brings_and_read_json_back`（`needs` → `Interface` → `to_tool_calls`，`from_json` 往返与浮点拒绝）。
+守护它的六个测试：`a_layer_declares_what_its_steps_carry_and_the_nodes_get_it`（`rand.int` 声明 `Int` → 节点就是 `Int`，下游 `len` 被拒；`http.*` 按图上写出的 `http.get` 展开）；`a_step_inside_a_body_is_still_the_hosts_to_answer`（def 体与容器模板里的名字也进列表——体不是摊平进调用点，它是一张自己的图，叫到它时那些步骤照样要有人答）；`a_step_the_table_lacks_is_the_tables_answer_at_the_firing`（std 没有 `recall` 时按名失败并带节点；死路径上的陌生名字不花代价；叠一层后值继续往下流、一次发火一次调用）；`layers_shadow_each_other_and_the_fallback_takes_the_rest`（`http.*` → 第一层、`len` → std、陌生名字 → `*`、deny 后落空）；`a_declared_interface_types_the_node_that_calls_it`（声明了 `query: Text` 的层让 `recall(query: 1)` 在校验期被拒，同一张图在没声明的表下不吭声）；`a_caller_can_describe_what_it_brings_and_read_json_back`（`needs` → `Interface` → `to_tool_calls`，`from_json` 往返与浮点拒绝）。
 
 CLI 带 `std` 和它上面的一小层 `rand` 集合，没有 `recall`，所以 `examples/bound.score` 在 CLI 里以 "no method `recall`" 失败——这是它的真实行为，在两处语料测试里钉住。
 

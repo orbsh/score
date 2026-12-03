@@ -11,7 +11,7 @@
 //! (`needs`), a model can be handed a tool list, and a graph can be validated
 //! against the shapes of the methods it will actually reach. A layer that cannot
 //! enumerate (the `*` fallback) declares one interface whose parameters are empty:
-//! that is "ports are whatever the node names", the same `Any` the language uses
+//! that is "ports are whatever the node names", the same `Dyn` the language uses
 //! when it knows nothing.
 
 use std::collections::BTreeMap;

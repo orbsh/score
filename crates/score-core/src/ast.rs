@@ -95,7 +95,7 @@ impl BinOp {
     /// the guard, and a run that could not and only finds out when the values
     /// arrive. Two voices for one mistake is how a reader learns that the same
     /// `+` is refused on line 3 in one program and quietly concatenates in
-    /// another — the second only because the type was behind an `Any`.
+    /// another — the second only because the type was behind an `Dyn`.
     pub fn sides_error(self, a: &str, b: &str) -> String {
         // The one mistake a reader is likely to have meant: joining two texts is
         // `cat`, and a guard is where `+` looks like it should do it.
@@ -186,7 +186,7 @@ pub struct Graph {
     /// The same, written above a declaration and keyed by its name.
     pub decl_attrs: BTreeMap<String, Attrs>,
     /// Declared signatures, kept so a graph can be rendered back. A def's body
-    /// lives inlined at its call sites; this is only what it promises.
+    /// lives in `defs`, one frame per call; this is only what it promises.
     pub sigs: BTreeMap<String, Signature>,
     /// `const` declarations. The parser substitutes them at every use, so the
     /// graph does not need them — they are kept for the text that exports it.

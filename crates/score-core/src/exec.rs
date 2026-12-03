@@ -127,7 +127,7 @@ pub fn merge_inputs(
 /// admitted at all — its tag does not survive the crossing.
 fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
     // No depth cap: the walk is bounded by the declared type, which is finite,
-    // and a value deeper than its type is either dynamic (`Record`, `Any`) or
+    // and a value deeper than its type is either dynamic (`Record`, `Dyn`) or
     // already wrong. A cap here would stop checking quietly, which is the one
     // thing this function exists to prevent.
     match ty {
@@ -612,11 +612,15 @@ pub fn run_from(
 /// name. Whether every name is answered is not score's question; the caller owns
 /// the stack, so the caller answers for it.
 pub fn run_with_methods(
-    g: &Graph,
+    g: &mut Graph,
     trace: bool,
     inputs: &BTreeMap<String, Value>,
     methods: &Methods,
 ) -> Result<Run, String> {
+    // What the table declares is part of what the graph is: a program run against
+    // `methods` has the types those layers name, so a caller that reads the graph
+    // afterwards sees the same thing the check saw.
+    crate::interface::bind(g, &methods.interfaces());
     let seed = input_seed(g, inputs)?;
     run_from_methods(g, trace, &seed, 0, methods)
 }
@@ -628,13 +632,27 @@ pub fn run_from_methods(
     seq_base: usize,
     methods: &Methods,
 ) -> Result<Run, String> {
-    run_from_methods_live(g, trace, seed, seq_base, methods, &mut |_| {})
+    // Types do not change what a run does, so this entry — seed in hand, no
+    // table to describe the graph with — drives it as it stands.
+    run_live(g, trace, seed, seq_base, methods, &mut |_| {})
 }
 
 /// The same run, reporting each firing the moment it happens: a caller writing a
 /// journal can put the entry on disk before the next step, so a run that is
 /// killed halfway leaves what it did rather than nothing.
 pub fn run_from_methods_live(
+    g: &mut Graph,
+    trace: bool,
+    seed: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    methods: &Methods,
+    on_entry: &mut dyn FnMut(&Entry),
+) -> Result<Run, String> {
+    crate::interface::bind(g, &methods.interfaces());
+    run_live(g, trace, seed, seq_base, methods, on_entry)
+}
+
+fn run_live(
     g: &Graph,
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,

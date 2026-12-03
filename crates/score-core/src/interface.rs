@@ -13,14 +13,15 @@
 
 use std::collections::BTreeSet;
 
-use crate::ast::Graph;
+use crate::ast::{Arg, Graph};
 use crate::exec::is_program_op;
 use crate::value::{Ty, Value, json_string};
 
 /// One operation a program names that the language does not implement, with the
-/// port names the text gives it. Types are the text's: `score` has nothing to
-/// say about what a step it does not own takes and gives, so a caller that knows
-/// more should say so with an [`Interface`] of its own.
+/// port names the text gives it. There are no types here: the text does not say
+/// what a step it does not own carries, so this is the list of *names* a caller
+/// has to have an answer for — the shapes come from the caller's own [`Interface`]
+/// values, which is also where the nodes get their types (`bind`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Needs {
     pub op: String,
@@ -35,17 +36,19 @@ pub struct Needs {
 /// still has to be answered when that function runs.
 pub fn needs(g: &Graph) -> Vec<Needs> {
     let mut found: Vec<Needs> = Vec::new();
-    collect(g, &mut found);
+    collect(g, g, &mut found);
     found.sort_by(|a, b| a.op.cmp(&b.op));
     found.dedup_by(|a, b| a.op == b.op);
     found
 }
 
-/// A def's body is inlined at its call sites (`ast::Graph::sigs` says why), so
-/// one pass over the nodes is every step the program can take.
-fn collect(g: &Graph, into: &mut Vec<Needs>) {
+/// A def's body is a graph of its own, and a container template is a copy of one,
+/// so `defs` is the whole of what runs besides the top level. `root` is the graph
+/// the program started as: it is what knows which names are defs, so a call inside
+/// a body reads as the program's own step rather than a name the caller supplies.
+fn collect(root: &Graph, g: &Graph, into: &mut Vec<Needs>) {
     for node in &g.nodes {
-        if is_program_op(g, &node.op) {
+        if is_program_op(root, &node.op) {
             continue;
         }
         let ports: BTreeSet<String> = node.args.keys().cloned().collect();
@@ -61,6 +64,9 @@ fn collect(g: &Graph, into: &mut Vec<Needs>) {
                 out: node.out_port.clone(),
             }),
         }
+    }
+    for body in g.defs.values() {
+        collect(root, &body.graph, into);
     }
 }
 
@@ -219,12 +225,12 @@ impl Interface {
 /// built as text, so a field goes in before the closing brace.
 fn with_field(schema: &str, key: &str, value: &str) -> String {
     let head = schema.strip_suffix('}').unwrap_or(schema);
-    // `Any` is written `{}`, and `{,"description":…}` is not JSON.
+    // `Dyn` is written `{}`, and `{,"description":…}` is not JSON.
     let comma = if head.ends_with('{') { "" } else { "," };
     format!("{head}{comma}\"{key}\":{value}}}")
 }
 
-/// A score type as JSON Schema. `Any` is `{}` — the honest encoding of "the text
+/// A score type as JSON Schema. `Dyn` is `{}` — the honest encoding of "the text
 /// says nothing about this", which is what a step the language does not own is.
 pub fn ty_schema(ty: &Ty) -> String {
     match ty {
@@ -258,19 +264,59 @@ pub fn ty_schema(ty: &Ty) -> String {
 /// as far as its bindings are described: with this, `hits = recall(query: "…")`
 /// is a `List<Text>` and every port below it is checked; without it, the value
 /// is `Dyn` and the run is the only thing that can say.
+///
+/// A declared name may be a glob (`http.*`), the same way a layer's name may be,
+/// so the pattern is expanded to the nodes the graph actually writes. Bodies and
+/// container templates are graphs of their own and are told the same thing: each
+/// answers from its own tables.
 pub fn bind(g: &mut crate::ast::Graph, interfaces: &[Interface]) {
     for i in interfaces {
-        g.method_tys.insert(i.name.clone(), i.returns.clone());
-        // A type worked out before the binding is a guess about a method that
-        // has since been described; it has to go, or the stale answer wins.
-        let stale: Vec<String> = g
-            .nodes
-            .iter()
-            .filter(|n| n.op == i.name)
-            .map(|n| n.name.clone())
-            .collect();
-        for name in stale {
-            g.node_tys.remove(&name);
+        let names: Vec<String> = if i.name.contains(['*', '?']) {
+            let mut hit: BTreeSet<String> = BTreeSet::new();
+            for n in &g.nodes {
+                if crate::methods::glob(&i.name, &n.op) {
+                    hit.insert(n.op.clone());
+                }
+            }
+            hit.into_iter().collect()
+        } else {
+            vec![i.name.clone()]
+        };
+        for name in names {
+            if name == "input" {
+                // An entry's type is its declaration, not something a table can
+                // restate: the node is not derived, so clearing it would drop the
+                // only check the entry has.
+                continue;
+            }
+            g.method_tys.insert(name.clone(), i.returns.clone());
+            // A type worked out before the binding is a guess about a method that
+            // has since been described; it has to go, or the stale answer wins.
+            let stale: Vec<String> = g
+                .nodes
+                .iter()
+                .filter(|n| n.op == name)
+                .map(|n| n.name.clone())
+                .collect();
+            for node in stale {
+                g.node_tys.remove(&node);
+            }
         }
     }
+    for n in g.nodes.iter_mut() {
+        for arg in n.args.values_mut() {
+            if let Arg::Sub(sub) = arg {
+                bind(&mut sub.graph, interfaces);
+            }
+        }
+    }
+    let names: Vec<String> = g.defs.keys().cloned().collect();
+    for name in names {
+        if let Some(body) = g.defs.get_mut(&name) {
+            bind(&mut body.graph, interfaces);
+        }
+    }
+    // The nodes the table just described have to be re-read; everything below
+    // them follows from that.
+    crate::types::record_derived(g);
 }

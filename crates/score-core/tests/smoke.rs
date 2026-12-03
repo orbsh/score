@@ -547,12 +547,12 @@ fn a_run_hands_each_firing_over_as_it_happens() {
     // A journal is only worth writing if it is written while the run goes: a run
     // killed halfway has to leave the entries it made. So the driver offers each
     // entry the moment it is recorded, in the order it recorded them.
-    let g = build(include_str!("../../../examples/sum.score"));
+    let mut g = build(include_str!("../../../examples/sum.score"));
     let ran = exec::run(&g, false).expect("run");
     let mut seen: Vec<(usize, String, String)> = Vec::new();
     let seed = BTreeMap::new();
     let live = exec::run_from_methods_live(
-        &g,
+        &mut g,
         false,
         &seed,
         0,
@@ -572,10 +572,10 @@ fn a_run_hands_each_firing_over_as_it_happens() {
     assert_eq!(live.entries.len(), ran.entries.len());
 
     // A run with nothing to journal never sees the sink called.
-    let g = build("a = lit(value: 1)\n");
+    let mut g = build("a = lit(value: 1)\n");
     let mut none = 0usize;
     exec::run_from_methods_live(
-        &g,
+        &mut g,
         false,
         &BTreeMap::new(),
         0,
@@ -735,6 +735,46 @@ fn a_host_that_describes_its_methods_types_their_nodes() {
     );
     let e = validate::validate(&g).expect_err("`len` cannot count an Int");
     assert!(e.contains("`n.x` wants"), "{e}");
+}
+
+#[test]
+fn a_layer_declares_what_its_steps_carry_and_the_nodes_get_it() {
+    // The other half of "the node is the method's interface": the table is asked
+    // at check time, so a run's own layer describes the graph it is about to
+    // check. Before this, only the parameters were read — a declared return type
+    // never reached the node, and the whole chain below a host step was `Dyn`.
+    let table = score_core::Methods::std().layer(score_core::collections::Rand::new());
+
+    let mut g = build("x = rand.int(lo: 1, hi: 6)\ny = add(a: x, b: 1)\n");
+    validate::validate_with(&mut g, &table).expect("`rand.int` declares an Int");
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("x  rand.int  .out: Int"), "{text}");
+
+    // And the chain is checked against that type: an Int is not a list.
+    let mut bad = build("x = rand.int(lo: 1, hi: 6)\nn = len(x: x)\n");
+    let e = validate::validate_with(&mut bad, &table).expect_err("`len` cannot count an Int");
+    assert!(e.contains("`n.x` wants"), "{e}");
+
+    // A declared glob is expanded to the nodes the graph writes, the same way a
+    // layer's name is matched: `http.*` speaks for `http.get`.
+    struct Family;
+    impl score_core::MethodTable for Family {
+        fn signatures(&self) -> Vec<score_core::Interface> {
+            vec![score_core::Interface::new(
+                "http.*",
+                vec![score_core::Param::new("path", Ty::Text)],
+                Ty::Int,
+            )]
+        }
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+            Ok(Value::Int(0))
+        }
+    }
+    let table = score_core::Methods::std().layer(Family);
+    let mut g = build("code = http.get(path: \"/\")\nn = add(a: code, b: 1)\n");
+    validate::validate_with(&mut g, &table).expect("`http.*` declares an Int");
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("code  http.get  .out: Int"), "{text}");
 }
 
 #[test]
@@ -2021,11 +2061,36 @@ fn every_example_round_trips_through_source() {
 }
 
 #[test]
+fn a_step_inside_a_body_is_still_the_hosts_to_answer() {
+    // A body is a graph of its own, and so is a container template. Whoever calls
+    // the program has to answer those steps too, so they belong in the list a
+    // caller composes its layers against — the list is not just the top level.
+    let g = build(
+        "def fetch(x: Text) -> (out: Text) {\n  out = recall(query: x)\n}\n\
+         hit = fetch(x: \"a\")\nprint(value: hit)\n",
+    );
+    let wanted = score_core::needs(&g);
+    let ops: Vec<&str> = wanted.iter().map(|n| n.op.as_str()).collect();
+    assert_eq!(ops, vec!["recall"], "{ops:?}");
+    assert_eq!(wanted[0].ports, vec!["query".to_string()]);
+    assert_eq!(wanted[0].out, "out");
+
+    // The same one level further in: the body of a container's `f`.
+    let g = build(
+        "def probe(x: Int) -> (out: Text) {\n  out = recall(query: \"x\")\n}\n\
+         xs = range(n: 2)\nys = map(f: probe, xs: xs)\n",
+    );
+    let wanted = score_core::needs(&g);
+    let ops: Vec<&str> = wanted.iter().map(|n| n.op.as_str()).collect();
+    assert_eq!(ops, vec!["recall"], "{ops:?}");
+}
+
+#[test]
 fn a_step_the_table_lacks_is_the_tables_answer_at_the_firing() {
     // `recall` is not the language's: it is whatever the run's table puts under
     // that name. The parser reads it, the validator lets it stand, and the table
     // answers it — or does not, in its own words, when the step fires.
-    let g = build_bound(include_str!("../../../examples/bound.score"));
+    let mut g = build_bound(include_str!("../../../examples/bound.score"));
 
     // What the program asks for stays readable, because a caller composes its
     // layers against exactly this list.
@@ -2081,7 +2146,7 @@ hits -> len -> print
     }
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let table = score_core::Methods::std().layer(Echo(seen.clone()));
-    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("with a layer");
+    let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("with a layer");
     assert_eq!(
         run.values.get(&("n".to_string(), "out".to_string())),
         Some(&Value::Int(3)),
@@ -2152,13 +2217,13 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
 
     // And the whole thing on a graph: a program naming something the table has
     // never heard of still runs, because the fallback answers it.
-    let g = build(
+    let mut g = build(
         r#"x = anything(q: 1)
 x -> print
 "#,
     );
     let table = score_core::Methods::new().fallback(Tag("rest", vec!["*".to_string()]));
-    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("a fallback");
+    let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("a fallback");
     assert_eq!(
         run.values.get(&("x".to_string(), "out".to_string())),
         Some(&Value::Text("rest:anything".to_string())),
@@ -2192,13 +2257,13 @@ fn the_rand_collection_is_a_layer_the_language_does_not_carry() {
     // Two steps, two draws: each answer is inside the half-open range, which is
     // the whole promise `rand.int` makes. The seed fixes the sequence, not the
     // assertion: a range this wide would have to be broken to fail by chance.
-    let g = build(
+    let mut g = build(
         r#"a = rand.int(lo: 10, hi: 20)
 b = rand.int(lo: 10, hi: 20)
 "#,
     );
-    validate::validate_with(&g, &table).expect("the declared interface types the nodes");
-    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("run");
+    validate::validate_with(&mut g, &table).expect("the declared interface types the nodes");
+    let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("run");
     for node in ["a", "b"] {
         let v = run
             .values
@@ -2212,12 +2277,12 @@ b = rand.int(lo: 10, hi: 20)
 
     // A pick is one of the list's own elements, not a new value of the same
     // shape.
-    let pick = build(
+    let mut pick = build(
         r#"xs = lit(value: [10, 20, 30])
 picked = rand.pick(of: xs)
 "#,
     );
-    let run = exec::run_with_methods(&pick, false, &BTreeMap::new(), &table).expect("run");
+    let run = exec::run_with_methods(&mut pick, false, &BTreeMap::new(), &table).expect("run");
     let picked = run
         .values
         .get(&("picked".to_string(), "out".to_string()))
@@ -2228,8 +2293,8 @@ picked = rand.pick(of: xs)
     );
 
     // Nothing to pick from is the method's own failure, said in its own name.
-    let empty = build("xs = lit(value: [])\nempty = rand.pick(of: xs)\n");
-    let e = exec::run_with_methods(&empty, false, &BTreeMap::new(), &table)
+    let mut empty = build("xs = lit(value: [])\nempty = rand.pick(of: xs)\n");
+    let e = exec::run_with_methods(&mut empty, false, &BTreeMap::new(), &table)
         .expect_err("an empty list has no element to pick");
     assert!(e.contains("`rand.pick`"), "{e}");
 
@@ -2265,16 +2330,16 @@ fn a_declared_interface_types_the_node_that_calls_it() {
     }
     let table = score_core::Methods::std().layer(Typed);
 
-    let good = parser::parse("hits = recall(query: \"x\")\nn = len(x: hits)\n").expect("parse");
-    validate::validate_with(&good, &table).expect("a text query is what the method takes");
+    let mut good = parser::parse("hits = recall(query: \"x\")\nn = len(x: hits)\n").expect("parse");
+    validate::validate_with(&mut good, &table).expect("a text query is what the method takes");
 
-    let bad = parser::parse("hits = recall(query: 1)\n").expect("parse");
-    let e = validate::validate_with(&bad, &table).expect_err("an Int query");
+    let mut bad = parser::parse("hits = recall(query: 1)\n").expect("parse");
+    let e = validate::validate_with(&mut bad, &table).expect_err("an Int query");
     assert!(e.contains("query"), "{e}");
     // And the same program against a table with no declaration is not an error:
     // nobody said what the shape is, so nothing is claimed.
     let quiet = score_core::Methods::std();
-    validate::validate_with(&bad, &quiet).expect("no declared shape, no check");
+    validate::validate_with(&mut bad, &quiet).expect("no declared shape, no check");
 }
 
 #[test]
@@ -5714,16 +5779,16 @@ fn an_interface_with_no_parameters_takes_the_ports_the_node_names() {
         }
     }
     let table = score_core::Methods::std().layer(Loose);
-    let g = parser::parse(
+    let mut g = parser::parse(
         r#"hits = anything(query: "x", k: 2)
 out = id(v: hits)
 "#,
     )
     .expect("parse");
-    validate::validate_with(&g, &table).expect("no declared shape claims nothing");
+    validate::validate_with(&mut g, &table).expect("no declared shape claims nothing");
 
     // And the run reaches the layer: the step fires and the layer answers.
-    let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("run");
+    let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("run");
     assert!(run.order.contains(&"hits".to_string()), "{:?}", run.order);
     assert_eq!(
         run.values.get(&("hits".to_string(), "out".to_string())),
