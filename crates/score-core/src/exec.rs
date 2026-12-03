@@ -628,6 +628,20 @@ pub fn run_from_methods(
     seq_base: usize,
     methods: &Methods,
 ) -> Result<Run, String> {
+    run_from_methods_live(g, trace, seed, seq_base, methods, &mut |_| {})
+}
+
+/// The same run, reporting each firing the moment it happens: a caller writing a
+/// journal can put the entry on disk before the next step, so a run that is
+/// killed halfway leaves what it did rather than nothing.
+pub fn run_from_methods_live(
+    g: &Graph,
+    trace: bool,
+    seed: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    methods: &Methods,
+    on_entry: &mut dyn FnMut(&Entry),
+) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
             format!("the journal has `{node}`, which is not a node of this graph")
@@ -643,7 +657,7 @@ pub fn run_from_methods(
     for (slot, v) in seed {
         f.deliver_on(slot, v)?;
     }
-    drive(g, trace, vec![f], seq_base, Vec::new())
+    drive(g, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
 }
 
 /// Resume from a journal: its entries are replayed in order — each value goes
@@ -677,6 +691,20 @@ pub fn resume_with(
     seq_base: usize,
     methods: &Methods,
 ) -> Result<Run, String> {
+    resume_with_live(g, trace, entries, inputs, seq_base, methods, &mut |_| {})
+}
+
+/// The same, reporting each firing as it happens; replay is not a firing, so
+/// what comes through the sink is what this run itself did.
+pub fn resume_with_live(
+    g: &Graph,
+    trace: bool,
+    entries: &[Entry],
+    inputs: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    methods: &Methods,
+    on_entry: &mut dyn FnMut(&Entry),
+) -> Result<Run, String> {
     let mut f = Frame::new(g, &BTreeMap::new(), None, methods);
     for (slot, v) in inputs {
         if f.values.contains_key(slot) {
@@ -706,7 +734,7 @@ pub fn resume_with(
         // wraps it into the next pass instead of reading as converged.
         f.fired_in_pass = true;
     }
-    drive(g, trace, vec![f], seq_base, Vec::new())
+    drive(g, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
 }
 
 /// One recorded firing, put back where it was: the value lands on the node's
@@ -901,6 +929,7 @@ fn drive<'a>(
     mut stack: Vec<Frame<'a>>,
     seq_base: usize,
     mut entries: Vec<Entry>,
+    mut sink: Option<&mut dyn FnMut(&Entry)>,
 ) -> Result<Run, String> {
     let mut seq = seq_base;
     let mut fires = 0usize;
@@ -979,13 +1008,17 @@ fn drive<'a>(
                             .node(&call_node)
                             .map(|n| n.op.clone())
                             .unwrap_or_else(|| "call".to_string());
-                        entries.push(Entry {
+                        let e = Entry {
                             seq,
                             node: call_node.clone(),
                             op: real_op,
                             port: slot.1.clone(),
                             value: v.clone(),
-                        });
+                        };
+                        if let Some(sink) = sink.as_mut() {
+                            sink(&e);
+                        }
+                        entries.push(e);
                     }
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
@@ -1016,13 +1049,17 @@ fn drive<'a>(
                 }
                 if idx == 0 {
                     seq += 1;
-                    entries.push(Entry {
+                    let e = Entry {
                         seq,
                         node: name.clone(),
                         op: op.clone(),
                         port: slot.1.clone(),
                         value: out.clone(),
-                    });
+                    };
+                    if let Some(sink) = sink.as_mut() {
+                        sink(&e);
+                    }
+                    entries.push(e);
                 }
                 f.values.insert(slot.clone(), out.clone());
                 *f.stamps.entry(slot.clone()).or_insert(0) += 1;

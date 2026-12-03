@@ -264,19 +264,37 @@ fn main() -> ExitCode {
                 back = Some(entries);
             }
 
-            // A journal path that cannot be written is a mistake about the
-            // command line, not about the program: it is found before the run,
-            // not after the run has printed everything it had to say. Opening
-            // in append mode checks the path without truncating a journal that
-            // is already there.
-            if let Some(path) = &journal_out
-                && let Err(e) = std::fs::OpenOptions::new()
-                    .append(true)
+            // The journal is kept up to date as the run goes, not written once
+            // at the end: a run that is killed halfway then leaves the entries it
+            // did, and `--resume` carries on from there. The header goes in
+            // first, because an entry without one is refused on the way back in;
+            // a path that cannot be written is found here, before anything runs.
+            let mut journal_file: Option<std::fs::File> = None;
+            let mut journal_err: Option<String> = None;
+            if let Some(path) = &journal_out {
+                match std::fs::OpenOptions::new()
+                    .write(true)
                     .create(true)
+                    .truncate(true)
                     .open(path)
-            {
-                eprintln!("cannot write {path}: {e}");
-                return ExitCode::FAILURE;
+                {
+                    Ok(mut f) => {
+                        use std::io::Write;
+                        let mut start = journal::header(graph.fingerprint(), &inputs);
+                        for e in &done {
+                            start.push_str(&journal::line(e));
+                        }
+                        if let Err(e) = f.write_all(start.as_bytes()).and_then(|_| f.flush()) {
+                            eprintln!("cannot write {path}: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        journal_file = Some(f);
+                    }
+                    Err(e) => {
+                        eprintln!("cannot write {path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
 
             match exec::input_seed(&graph, &inputs) {
@@ -287,12 +305,35 @@ fn main() -> ExitCode {
                 }
             }
 
-            let run = match &back {
-                Some(entries) => {
-                    exec::resume_with(&graph, trace, entries, &seed, seq_base, &methods)
+            // Each entry reaches the file before the next step happens: that is
+            // the whole point of journaling a run, and it is what makes a crash
+            // recoverable rather than merely documented.
+            let mut keep = |e: &exec::Entry| {
+                if let Some(f) = journal_file.as_mut()
+                    && journal_err.is_none()
+                {
+                    use std::io::Write;
+                    if let Err(err) = f
+                        .write_all(journal::line(e).as_bytes())
+                        .and_then(|_| f.flush())
+                    {
+                        journal_err = Some(err.to_string());
+                    }
                 }
-                None => exec::run_from_methods(&graph, trace, &seed, seq_base, &methods),
             };
+            let run = match &back {
+                Some(entries) => exec::resume_with_live(
+                    &graph, trace, entries, &seed, seq_base, &methods, &mut keep,
+                ),
+                None => {
+                    exec::run_from_methods_live(&graph, trace, &seed, seq_base, &methods, &mut keep)
+                }
+            };
+            drop(keep);
+            if let (Some(path), Some(e)) = (&journal_out, &journal_err) {
+                eprintln!("cannot write {path}: {e}");
+                return ExitCode::FAILURE;
+            }
             let run = match run {
                 Ok(r) => r,
                 Err(e) => {
@@ -303,15 +344,6 @@ fn main() -> ExitCode {
 
             let mut all = done;
             all.extend(run.entries.iter().cloned());
-            if let Some(path) = &journal_out
-                && let Err(e) = std::fs::write(
-                    path,
-                    journal::write_with(graph.fingerprint(), &inputs, &all),
-                )
-            {
-                eprintln!("cannot write {path}: {e}");
-                return ExitCode::FAILURE;
-            }
 
             println!(
                 "ok ({} steps, {} skipped)",

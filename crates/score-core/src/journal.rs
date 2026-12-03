@@ -14,6 +14,17 @@ pub fn write(graph: u64, entries: &[Entry]) -> String {
 /// happened: without it a resume could not be the same run, it would be a
 /// different one wearing the journal. So the entry goes in the header.
 pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> String {
+    let mut out = header(graph, inputs);
+    for e in entries {
+        out.push_str(&line(e));
+    }
+    out
+}
+
+/// The first line: which program this is a run of, and what it was given at its
+/// entry. Written before the run starts when the journal is kept up to date as
+/// it goes — a crash halfway leaves a journal whose entries can still be replayed.
+pub fn header(graph: u64, inputs: &BTreeMap<String, Value>) -> String {
     let mut given = String::from("{");
     for (i, (k, v)) in inputs.iter().enumerate() {
         if i > 0 {
@@ -24,18 +35,22 @@ pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry
         given.push_str(&v.to_json());
     }
     given.push('}');
-    let mut out = format!("{{\"version\":3,\"graph\":\"{graph:016x}\",\"in\":{given}}}\n");
-    for e in entries {
-        out.push_str(&format!(
-            "{{\"seq\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
-            e.seq,
-            json_string(&e.node),
-            json_string(&e.op),
-            json_string(&e.port),
-            e.value.to_json()
-        ));
-    }
-    out
+    format!("{{\"version\":3,\"graph\":\"{graph:016x}\",\"in\":{given}}}\n")
+}
+
+/// One firing, as a line. A journal is line-oriented so a run can hand each
+/// entry over as it happens and a reader still gets a prefix of it: a line cut
+/// in half by a crash is reported as a bad journal rather than read as a
+/// different run.
+pub fn line(e: &Entry) -> String {
+    format!(
+        "{{\"seq\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
+        e.seq,
+        json_string(&e.node),
+        json_string(&e.op),
+        json_string(&e.port),
+        e.value.to_json()
+    )
 }
 
 /// One JSON value on its own, for a run's input: `--in total=42`,

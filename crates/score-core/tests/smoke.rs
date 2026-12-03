@@ -543,6 +543,50 @@ fn no_value_has_an_unknown_type() {
     assert!(seen >= 18, "only {seen} examples");
 }
 #[test]
+fn a_run_hands_each_firing_over_as_it_happens() {
+    // A journal is only worth writing if it is written while the run goes: a run
+    // killed halfway has to leave the entries it made. So the driver offers each
+    // entry the moment it is recorded, in the order it recorded them.
+    let g = build(include_str!("../../../examples/sum.score"));
+    let ran = exec::run(&g, false).expect("run");
+    let mut seen: Vec<(usize, String, String)> = Vec::new();
+    let seed = BTreeMap::new();
+    let live = exec::run_from_methods_live(
+        &g,
+        false,
+        &seed,
+        0,
+        &score_core::Methods::std(),
+        &mut |e: &exec::Entry| {
+            seen.push((e.seq, e.node.clone(), e.port.clone()));
+        },
+    )
+    .expect("run");
+    let recorded: Vec<(usize, String, String)> = ran
+        .entries
+        .iter()
+        .map(|e| (e.seq, e.node.clone(), e.port.clone()))
+        .collect();
+    assert!(!seen.is_empty(), "sum.score fires");
+    assert_eq!(seen, recorded, "the same firings, in the same order");
+    assert_eq!(live.entries.len(), ran.entries.len());
+
+    // A run with nothing to journal never sees the sink called.
+    let g = build("a = lit(value: 1)\n");
+    let mut none = 0usize;
+    exec::run_from_methods_live(
+        &g,
+        false,
+        &BTreeMap::new(),
+        0,
+        &score_core::Methods::std(),
+        &mut |_: &exec::Entry| none += 1,
+    )
+    .expect("run");
+    assert_eq!(none, 1, "`a` fires once");
+}
+
+#[test]
 fn what_a_container_s_body_leaves_is_read_before_the_run() {
     // The run has always said `` `filter` wants a Bool from the body, got Int ``;
     // now the same sentence is said while the program is read, because the

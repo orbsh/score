@@ -99,16 +99,31 @@ fn a_journal_that_cannot_be_written_is_refused_before_the_run() {
     assert!(out.is_empty(), "the run happened anyway:\n{out}");
     assert!(err.starts_with("cannot write "), "{err}");
 
-    // A journal already on that path keeps its content when the run fails: the
-    // check opens for append rather than truncating.
+    // A journal is this run's record, so an older file on that path is replaced
+    // rather than appended to — and a run that dies keeps what it did up to then,
+    // because each entry is on disk before the next step happens. What is left
+    // is a journal a later `--resume` can carry on from.
     let path = tmp("kept.jsonl");
     std::fs::write(&path, "keep me\n").expect("write");
     let broken = tmp("broken.score");
-    std::fs::write(&broken, "boom = div(a: 1, b: 0)\n").expect("write");
+    std::fs::write(&broken, "a = lit(value: 1)\nboom = div(a: a, b: 0)\n").expect("write");
     let flag = format!("--journal={}", path.display());
     let (code, _, err) = run(&["run", broken.to_str().expect("path"), &flag]);
     assert_eq!(code, 1, "{err}");
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), "keep me\n");
+    let written = std::fs::read_to_string(&path).expect("read");
+    assert!(
+        written.starts_with("{\"version\":3,\"graph\":\""),
+        "the header goes in first: {written}"
+    );
+    assert!(written.contains("\"node\":\"a\""), "{written}");
+    assert!(!written.contains("\"node\":\"boom\""), "{written}");
+
+    // Replaying that prefix reaches the same failure, which is what makes the
+    // journal worth writing: the entries it holds are the ones that happened.
+    let resume = format!("--resume={}", path.display());
+    let (code, _, err) = run(&["run", broken.to_str().expect("path"), &resume]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("`div` by zero"), "{err}");
 }
 
 #[test]
