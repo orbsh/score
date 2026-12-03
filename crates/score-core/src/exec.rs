@@ -339,6 +339,42 @@ fn assemble(els: &Elements, op: &str) -> Result<Value, String> {
             }
             Ok(Value::Bool(true))
         }
+        "sort_by" => {
+            // A stable sort on a key the body computes for each element: the list
+            // keeps its own order wherever two keys are equal.
+            let keyed: Vec<(Value, Value)> = answers
+                .into_iter()
+                .zip(els.items.iter())
+                .map(|(k, item)| (k, item.clone()))
+                .collect();
+            let mut ints = true;
+            let mut texts = true;
+            for (k, _) in &keyed {
+                match k {
+                    Value::Int(_) => texts = false,
+                    Value::Text(_) => ints = false,
+                    other => {
+                        return Err(format!(
+                            "`sort_by` wants an Int or a Text key, got {}",
+                            type_of(other).name()
+                        ));
+                    }
+                }
+            }
+            if !ints && !texts {
+                return Err(
+                    "`sort_by` keys mix Int and Text: a list cannot be ordered two ways"
+                        .to_string(),
+                );
+            }
+            let mut keyed = keyed;
+            keyed.sort_by(|a, b| match (&a.0, &b.0) {
+                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                (Value::Text(x), Value::Text(y)) => x.cmp(y),
+                _ => std::cmp::Ordering::Equal,
+            });
+            Ok(Value::List(keyed.into_iter().map(|(_, v)| v).collect()))
+        }
         other => Err(format!("`{other}` does not run a def per element")),
     }
 }
@@ -626,7 +662,10 @@ fn next_action<'a>(
         // here: the scan answers "what can fire", not "what the answer is". The
         // body runs in frames of its own, one per element.
         if !subs.is_empty()
-            && matches!(node.op.as_str(), "map" | "filter" | "any" | "all")
+            && matches!(
+                node.op.as_str(),
+                "map" | "filter" | "any" | "all" | "sort_by"
+            )
             && let Some(sub) = subs.get("f").cloned()
         {
             return Ok(Some((
@@ -1231,7 +1270,16 @@ impl Instance {
                                     let slot = els.slot.clone();
                                     let marks = els.marks.clone();
                                     let name = els.node.clone();
-                                    let out = assemble(&els, &op)?;
+                                    // An answer that cannot be assembled is a refusal
+                                    // about this node, and it says where the node is.
+                                    let out = assemble(&els, &op).map_err(|e| {
+                                        match stack.last().and_then(|f| f.g.node(&els.node)) {
+                                            Some(n) if n.line != 0 => {
+                                                format!("`{}` (line {}): {e}", els.node, n.line)
+                                            }
+                                            _ => format!("`{}`: {e}", els.node),
+                                        }
+                                    })?;
                                     let f = stack.last_mut().expect("the parent frame");
                                     f.pending = None;
                                     if trace {
