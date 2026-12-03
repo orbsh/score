@@ -15,13 +15,18 @@
 //! when it knows nothing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::interface::{Interface, Param};
 use crate::ops;
 use crate::value::{Ty, Value};
 
 /// One layer: the interfaces it offers, and how it runs one.
-pub trait MethodTable {
+///
+/// `Send + Sync` is part of what a layer is, not a convenience: a phase's steps
+/// may be run on several threads ([../docs/adr/0012](../../../docs/adr/0012-a-run-is-an-instance-of-phases.md)),
+/// and every one of them asks this same table.
+pub trait MethodTable: Send + Sync {
     /// The interfaces this layer offers. `name` may be a glob (`http.*`) and
     /// parameters may be empty (shape unknown, ports come from the node).
     fn signatures(&self) -> Vec<Interface>;
@@ -70,8 +75,11 @@ impl MethodTable for Std {
 ///
 /// The interfaces are collected when a layer is added, so resolving a name is a
 /// walk over a flat list and a layer cannot change shape mid-run.
+#[derive(Clone)]
 pub struct Methods {
-    layers: Vec<Box<dyn MethodTable>>,
+    /// Shared with every frame that asks: a frame owns its table stack, and a
+    /// clone of the stack is a clone of a handful of `Arc`s.
+    layers: Vec<Arc<dyn MethodTable>>,
     /// `(layer, interface)` in the order the layers were added.
     index: Vec<(usize, Interface)>,
     deny: Vec<String>,
@@ -106,7 +114,7 @@ impl Methods {
         for sig in table.signatures() {
             self.index.push((at, sig));
         }
-        self.layers.push(Box::new(table));
+        self.layers.push(Arc::new(table));
         self
     }
 

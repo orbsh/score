@@ -193,7 +193,7 @@ fn mutated_json_never_unwinds() {
             let src = mutant.clone();
             let ok = catch_unwind(AssertUnwindSafe(|| {
                 let _ = score_core::journal::value_text(&src);
-                let _ = score_core::journal::read(&src);
+                let _ = score_core::journal::read(src.as_bytes());
             }))
             .is_ok();
             assert!(ok, "panicked on JSON:\n---\n{mutant}\n---");

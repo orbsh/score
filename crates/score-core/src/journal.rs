@@ -4,53 +4,190 @@
 use std::collections::BTreeMap;
 
 use crate::exec::Entry;
-use crate::value::{Value, json_string};
+use crate::value::Value;
 
-pub fn write(graph: u64, entries: &[Entry]) -> String {
+pub const MAGIC: &[u8; 4] = b"SCRJ";
+pub const VERSION: u8 = 1;
+
+/// The header: which program this is a run of, and what it was given at its
+/// entry. Written before the run starts when the journal is kept up to date as
+/// it goes — a crash halfway leaves a journal whose entries can still be
+/// replayed.
+pub fn header(graph: u64, inputs: &BTreeMap<String, Value>) -> Vec<u8> {
+    let mut out = Out::new();
+    out.start(graph, inputs);
+    out.buf
+}
+
+pub fn write(graph: u64, entries: &[Entry]) -> Vec<u8> {
     write_with(graph, &BTreeMap::new(), entries)
 }
 
-/// A journal is the record of a run, and a run's entry is part of what
-/// happened: without it a resume could not be the same run, it would be a
-/// different one wearing the journal. So the entry goes in the header.
-pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> String {
-    let mut out = header(graph, inputs);
+/// A journal is the record of a run, and a run's entry is part of what happened:
+/// without it a resume could not be the same run, it would be a different one
+/// wearing the journal. So the entry goes in the header.
+pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> Vec<u8> {
+    let mut out = Out::new();
+    out.start(graph, inputs);
     for e in entries {
-        out.push_str(&line(e));
+        out.record(e);
+    }
+    out.buf
+}
+
+/// The first `keep` firings with the header: what a run killed halfway leaves.
+/// A cut anywhere else is a cut record, which is refused rather than read as a
+/// shorter run.
+pub fn cut(bytes: &[u8], keep: usize) -> Vec<u8> {
+    let mut r = In::new(bytes);
+    let mut head = Vec::new();
+    // The header is not a place to recover a fragment: either it is whole or the
+    // file is not a journal at all.
+    if r.skip_header(&mut head).is_err() {
+        return bytes.to_vec();
+    }
+    let mut out = head;
+    for _ in 0..keep {
+        let at = r.at;
+        match r.varint() {
+            Ok(len) => {
+                let end = r.at + len as usize;
+                if end > r.buf.len() {
+                    break;
+                }
+                r.at = end;
+                out.extend_from_slice(&r.buf[at..end]);
+            }
+            Err(_) => break,
+        }
     }
     out
 }
 
-/// The first line: which program this is a run of, and what it was given at its
-/// entry. Written before the run starts when the journal is kept up to date as
-/// it goes — a crash halfway leaves a journal whose entries can still be replayed.
-pub fn header(graph: u64, inputs: &BTreeMap<String, Value>) -> String {
-    let mut given = String::from("{");
-    for (i, (k, v)) in inputs.iter().enumerate() {
-        if i > 0 {
-            given.push(',');
-        }
-        given.push_str(&json_string(k));
-        given.push(':');
-        given.push_str(&v.to_json());
-    }
-    given.push('}');
-    format!("{{\"version\":3,\"graph\":\"{graph:016x}\",\"in\":{given}}}\n")
+/// A record's fields are fixed, so the file carries no field names: a firing is
+/// `seq, node, port, op, value`, in that order. The strings a program names —
+/// nodes, ports, operators, record keys, variant tags — are interned: the first
+/// time one appears it is written once and given a number, and after that the
+/// record carries the number. Only the values are dynamic, so only they are
+/// written out in full.
+pub struct Out {
+    buf: Vec<u8>,
+    names: BTreeMap<String, u64>,
 }
 
-/// One firing, as a line. A journal is line-oriented so a run can hand each
-/// entry over as it happens and a reader still gets a prefix of it: a line cut
-/// in half by a crash is reported as a bad journal rather than read as a
-/// different run.
-pub fn line(e: &Entry) -> String {
-    format!(
-        "{{\"seq\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
-        e.seq,
-        json_string(&e.node),
-        json_string(&e.op),
-        json_string(&e.port),
-        e.value.to_json()
-    )
+impl Out {
+    pub fn new() -> Self {
+        Out {
+            buf: Vec::new(),
+            names: BTreeMap::new(),
+        }
+    }
+
+    fn start(&mut self, graph: u64, inputs: &BTreeMap<String, Value>) {
+        self.buf.extend_from_slice(MAGIC);
+        self.buf.push(VERSION);
+        self.buf.extend_from_slice(&graph.to_le_bytes());
+        put_varint(&mut self.buf, inputs.len() as u64);
+        for (k, v) in inputs {
+            put_name(&mut self.buf, &mut self.names, k);
+            put_value(&mut self.buf, &mut self.names, v);
+        }
+    }
+
+    fn record(&mut self, e: &Entry) {
+        let mut body: Vec<u8> = Vec::new();
+        put_varint(&mut body, e.seq as u64);
+        put_name(&mut body, &mut self.names, &e.node);
+        put_name(&mut body, &mut self.names, &e.port);
+        put_name(&mut body, &mut self.names, &e.op);
+        put_value(&mut body, &mut self.names, &e.value);
+        put_varint(&mut self.buf, body.len() as u64);
+        self.buf.extend_from_slice(&body);
+    }
+}
+
+impl Default for Out {
+    fn default() -> Self {
+        Out::new()
+    }
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn put_raw(out: &mut Vec<u8>, s: &str) {
+    put_varint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// A name, interned: `0` says "this one is new, here it is", `n > 0` means
+/// "number `n - 1`".
+fn put_name(out: &mut Vec<u8>, names: &mut BTreeMap<String, u64>, s: &str) {
+    match names.get(s) {
+        Some(id) => put_varint(out, id + 1),
+        None => {
+            let id = names.len() as u64;
+            names.insert(s.to_string(), id);
+            out.push(0);
+            put_raw(out, s);
+        }
+    }
+}
+
+const UNIT: u8 = 0;
+const BOOL: u8 = 1;
+const INT: u8 = 2;
+const TEXT: u8 = 3;
+const LIST: u8 = 4;
+const RECORD: u8 = 5;
+const VARIANT: u8 = 6;
+
+fn put_value(out: &mut Vec<u8>, names: &mut BTreeMap<String, u64>, v: &Value) {
+    match v {
+        Value::Unit => out.push(UNIT),
+        Value::Bool(b) => {
+            out.push(BOOL);
+            out.push(u8::from(*b));
+        }
+        Value::Int(i) => {
+            out.push(INT);
+            // Zigzag: small negatives are as short as small positives.
+            put_varint(out, ((*i << 1) ^ (*i >> 63)) as u64);
+        }
+        Value::Text(t) => {
+            out.push(TEXT);
+            put_raw(out, t);
+        }
+        Value::List(items) => {
+            out.push(LIST);
+            put_varint(out, items.len() as u64);
+            for item in items {
+                put_value(out, names, item);
+            }
+        }
+        Value::Record(fields) => {
+            out.push(RECORD);
+            put_varint(out, fields.len() as u64);
+            for (k, v) in fields {
+                put_name(out, names, k);
+                put_value(out, names, v);
+            }
+        }
+        Value::Variant { tag, fields } => {
+            out.push(VARIANT);
+            put_name(out, names, tag);
+            put_varint(out, fields.len() as u64);
+            for (k, v) in fields {
+                put_name(out, names, k);
+                put_value(out, names, v);
+            }
+        }
+    }
 }
 
 /// One JSON value on its own, for a run's input: `--in total=42`,
@@ -86,6 +223,19 @@ pub fn value_text(src: &str) -> Result<Value, String> {
     to_value(&j).ok_or_else(|| "this value cannot cross into a program".to_string())
 }
 
+impl Journal {
+    /// The header must name the program this run is of: a journal from another
+    /// graph is a different run, not a prefix of this one.
+    pub fn check(&self, graph: u64) -> Result<(), String> {
+        match self.graph {
+            Some(h) if h != graph => Err(format!(
+                "the journal was written for graph {h:016x}, this program is {graph:016x}"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 pub struct Journal {
     /// The fingerprint of the graph the entries were produced by, when the
     /// file carries a header.
@@ -100,122 +250,50 @@ pub struct Journal {
 /// carried no `in`, which reads as a run that was given nothing at the entry.
 /// Anything else is refused rather than replayed field by field as if the
 /// format had not moved.
-pub const VERSION: i64 = 3;
-pub const OLDEST: i64 = 2;
-
-pub fn read(src: &str) -> Result<Journal, String> {
-    match read_lines(src) {
-        Ok(j) => Ok(j),
-        // A journal is one line per firing and every line ends with one, so a
-        // last line that does not is a file that was cut. Saying the JSON string
-        // was unterminated describes the reader's parser; the reader's problem is
-        // that the file stops in the middle of a firing.
-        Err(e) if !src.is_empty() && !src.ends_with('\n') => {
-            let last = src.lines().count();
-            if e.starts_with(&format!("line {last}: ")) {
-                Err(format!(
-                    "line {last}: this journal stops in the middle of its last line — a line is one firing, and the rest of that one was never written"
-                ))
-            } else {
-                Err(e)
-            }
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn read_lines(src: &str) -> Result<Journal, String> {
-    let mut graph = None;
-    let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
+/// The reader. A journal is `MAGIC, version, fingerprint, inputs`, then one
+/// record per firing. A record says its own length, so a cut inside one is a cut
+/// firing — refused by name — rather than a run that is quietly shorter.
+pub fn read(bytes: &[u8]) -> Result<Journal, String> {
+    let mut r = In::new(bytes);
+    r.header()?;
+    let graph = r.graph;
+    let inputs = r.inputs.clone();
     let mut entries = Vec::new();
-    for (n, line) in src.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
+    let mut names = std::mem::take(&mut r.names);
+    let mut firing = 0usize;
+    while r.at < r.buf.len() {
+        firing += 1;
+        let cut = || {
+            format!(
+                "firing {firing}: this journal stops in the middle of a firing — a record is one firing, and the rest of that one was never written"
+            )
+        };
+        let len = r.varint().map_err(|_| cut())? as usize;
+        let end = r.at + len;
+        if end > r.buf.len() {
+            return Err(format!(
+                "firing {firing}: this journal stops in the middle of a firing — the record says {len} bytes and {} are left",
+                r.buf.len() - r.at
+            ));
         }
-        let mut p = Parser {
-            b: line.as_bytes(),
-            i: 0,
-            depth: 0,
-        };
-        let obj = p.object().map_err(|e| format!("line {}: {e}", n + 1))?;
-        if let Some(version) = obj.get("version") {
-            // A version this tool does not read is not a journal it can replay:
-            // the entries would be read as if the format had not moved.
-            match version {
-                Json::Int(v) if *v == VERSION || *v == OLDEST => {}
-                Json::Int(v) => {
-                    return Err(format!(
-                        "line {}: this journal is version {v}, and this tool reads versions {OLDEST} and {VERSION}",
-                        n + 1
-                    ));
-                }
-                _ => return Err(format!("line {}: bad `version`", n + 1)),
-            }
-            if graph.is_some() {
-                return Err(format!(
-                    "line {}: a journal has one header, and this is a second one",
-                    n + 1
-                ));
-            }
-            match obj.get("graph") {
-                Some(Json::Str(hex)) => {
-                    graph = Some(
-                        u64::from_str_radix(hex, 16)
-                            .map_err(|_| format!("line {}: bad `graph`", n + 1))?,
-                    );
-                }
-                None => return Err(format!("line {}: header without `graph`", n + 1)),
-                Some(_) => return Err(format!("line {}: bad `graph`", n + 1)),
-            }
-            match obj.get("in") {
-                Some(Json::Obj(fields)) => {
-                    for (k, v) in fields {
-                        inputs.insert(
-                            k.clone(),
-                            to_value(v)
-                                .ok_or_else(|| format!("line {}: bad entry value", n + 1))?,
-                        );
-                    }
-                }
-                None => {}
-                Some(_) => return Err(format!("line {}: bad `in`", n + 1)),
-            }
-            continue;
-        }
-        let seq = match obj.get("seq") {
-            Some(Json::Int(i)) if *i >= 0 => *i as usize,
-            _ if graph.is_none() => {
-                return Err(format!(
-                    "line {}: the first line of a journal is its header, and this one does not say `version`",
-                    n + 1
-                ));
-            }
-            _ => return Err(format!("line {}: missing `seq`", n + 1)),
-        };
-        let node = text(&obj, "node", n)?;
-        let op = text(&obj, "op", n)?;
-        let port = text(&obj, "port", n)?;
-        let value = match obj.get("value") {
-            Some(j) => to_value(j).ok_or_else(|| format!("line {}: bad value", n + 1))?,
-            None => return Err(format!("line {}: missing `value`", n + 1)),
-        };
-        entries.push(Entry {
-            seq,
-            node,
-            op,
-            port,
-            value,
-        });
-    }
-    // Entries without a header would be replayed without the fingerprint check,
-    // which is the one thing that says the journal belongs to this program. An
-    // empty file is not a journal either, but nothing was asked of it.
-    if graph.is_none() && !entries.is_empty() {
-        return Err(
-            "this journal has no header: its first line is an object saying `version` and `graph`"
-                .to_string(),
-        );
+        let mut b = In::with_names(&r.buf[r.at..end], std::mem::take(&mut names));
+        let parsed = (|| -> Result<Entry, String> {
+            let seq = b.varint()? as usize;
+            let node = b.name()?;
+            let port = b.name()?;
+            let op = b.name()?;
+            let value = b.value(0)?;
+            Ok(Entry {
+                seq,
+                node,
+                op,
+                port,
+                value,
+            })
+        })();
+        names = b.names;
+        r.at = end;
+        entries.push(parsed.map_err(|e| format!("firing {firing}: {e}"))?);
     }
     Ok(Journal {
         graph,
@@ -224,10 +302,166 @@ fn read_lines(src: &str) -> Result<Journal, String> {
     })
 }
 
-fn text(obj: &BTreeMap<String, Json>, key: &str, line: usize) -> Result<String, String> {
-    match obj.get(key) {
-        Some(Json::Str(s)) => Ok(s.clone()),
-        _ => Err(format!("line {}: missing `{key}`", line + 1)),
+struct In<'a> {
+    buf: &'a [u8],
+    at: usize,
+    names: Vec<String>,
+    graph: Option<u64>,
+    inputs: BTreeMap<String, Value>,
+}
+
+impl<'a> In<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        In {
+            buf,
+            at: 0,
+            names: Vec::new(),
+            graph: None,
+            inputs: BTreeMap::new(),
+        }
+    }
+
+    fn with_names(buf: &'a [u8], names: Vec<String>) -> Self {
+        In {
+            buf,
+            at: 0,
+            names,
+            graph: None,
+            inputs: BTreeMap::new(),
+        }
+    }
+
+    fn byte(&mut self) -> Result<u8, String> {
+        let b = *self
+            .buf
+            .get(self.at)
+            .ok_or_else(|| "the record ends early".to_string())?;
+        self.at += 1;
+        Ok(b)
+    }
+
+    fn varint(&mut self) -> Result<u64, String> {
+        let mut v = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = self.byte()?;
+            v |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+            shift += 7;
+            if shift > 63 {
+                return Err("a number too wide to read".to_string());
+            }
+        }
+    }
+
+    fn raw_text(&mut self) -> Result<String, String> {
+        let n = self.varint()? as usize;
+        let end = self.at + n;
+        if end > self.buf.len() {
+            return Err("the record ends early".to_string());
+        }
+        let s = std::str::from_utf8(&self.buf[self.at..end])
+            .map_err(|_| "a text that is not utf-8".to_string())?
+            .to_string();
+        self.at = end;
+        Ok(s)
+    }
+
+    fn name(&mut self) -> Result<String, String> {
+        let code = self.varint()?;
+        if code == 0 {
+            let s = self.raw_text()?;
+            self.names.push(s.clone());
+            Ok(s)
+        } else {
+            self.names
+                .get(code as usize - 1)
+                .cloned()
+                .ok_or_else(|| format!("name number {code} was never written"))
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > MAX_DEPTH {
+            return Err("a value nested too deep".to_string());
+        }
+        match self.byte()? {
+            UNIT => Ok(Value::Unit),
+            BOOL => Ok(Value::Bool(self.byte()? != 0)),
+            INT => {
+                let u = self.varint()?;
+                Ok(Value::Int(((u >> 1) as i64) ^ -((u & 1) as i64)))
+            }
+            TEXT => Ok(Value::Text(self.raw_text()?)),
+            LIST => {
+                let n = self.varint()? as usize;
+                let mut items = Vec::with_capacity(n.min(1024));
+                for _ in 0..n {
+                    items.push(self.value(depth + 1)?);
+                }
+                Ok(Value::List(items))
+            }
+            RECORD => {
+                let n = self.varint()? as usize;
+                let mut fields = BTreeMap::new();
+                for _ in 0..n {
+                    let k = self.name()?;
+                    let v = self.value(depth + 1)?;
+                    fields.insert(k, v);
+                }
+                Ok(Value::Record(fields))
+            }
+            VARIANT => {
+                let tag = self.name()?;
+                let n = self.varint()? as usize;
+                let mut fields = BTreeMap::new();
+                for _ in 0..n {
+                    let k = self.name()?;
+                    let v = self.value(depth + 1)?;
+                    fields.insert(k, v);
+                }
+                Ok(Value::Variant { tag, fields })
+            }
+            other => Err(format!("value tag {other} is not one this tool writes")),
+        }
+    }
+
+    fn header(&mut self) -> Result<(), String> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        if self.buf.len() < 4 || &self.buf[..4] != MAGIC {
+            return Err(
+                "this is not a score journal: the bytes do not begin with `SCRJ`".to_string(),
+            );
+        }
+        self.at = 4;
+        let version = self.byte()?;
+        if version != VERSION {
+            return Err(format!(
+                "this journal is version {version}, and this tool reads version {VERSION}"
+            ));
+        }
+        let mut fp = [0u8; 8];
+        for slot in fp.iter_mut() {
+            *slot = self.byte()?;
+        }
+        self.graph = Some(u64::from_le_bytes(fp));
+        let n = self.varint()?;
+        for _ in 0..n {
+            let k = self.name()?;
+            let v = self.value(0)?;
+            self.inputs.insert(k, v);
+        }
+        Ok(())
+    }
+
+    fn skip_header(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
+        self.header()?;
+        out.extend_from_slice(&self.buf[..self.at]);
+        Ok(())
     }
 }
 
@@ -540,6 +774,138 @@ impl Parser<'_> {
                     ));
                 }
             }
+        }
+    }
+}
+
+/// What a host does with the entries a run produces.
+///
+/// The engine hands each firing over and never touches storage: whether that is
+/// a file, a log, or nothing at all is the host's decision. A host that keeps
+/// nothing says so by doing nothing — [`Silent`] is that host, and it is what a
+/// run without a journal uses.
+pub trait Recorder {
+    /// One header per run: the format version, the graph's fingerprint, and the
+    /// values the entry was given. Called once, before the first entry, because
+    /// an entry without a header is refused on the way back in.
+    fn begin(&mut self, graph: u64, inputs: &BTreeMap<String, Value>) -> Result<(), String>;
+
+    /// The entries of one phase, in firing order. Called as the run goes, so a
+    /// run killed halfway leaves what it did; one call per phase is also the
+    /// unit a backend flushes on.
+    fn save(&mut self, entries: &[Entry]) -> Result<(), String>;
+
+    /// Everything saved so far, or `None` when this recorder keeps nothing.
+    fn load(&mut self) -> Result<Option<Journal>, String>;
+}
+
+/// The file backend: JSON Lines, the format this tool reads and writes.
+pub struct File {
+    path: std::path::PathBuf,
+    out: Option<std::fs::File>,
+    /// The interning table, kept across saves: a name is written once per run,
+    /// not once per batch.
+    state: Out,
+}
+
+impl File {
+    /// Open for writing. The path is truncated at once, so a path that cannot be
+    /// written is found before anything runs.
+    pub fn create(path: &str) -> Result<Self, String> {
+        let out = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        Ok(File {
+            path: std::path::PathBuf::from(path),
+            out: Some(out),
+            state: Out::new(),
+        })
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        let out = self
+            .out
+            .as_mut()
+            .ok_or_else(|| "the journal file was closed".to_string())?;
+        out.write_all(bytes)
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Whatever the encoder has ready, on its way to the file in one write.
+    fn drain(&mut self) -> Result<(), String> {
+        let bytes = std::mem::take(&mut self.state.buf);
+        self.write(&bytes)
+    }
+}
+
+impl Recorder for File {
+    fn begin(&mut self, graph: u64, inputs: &BTreeMap<String, Value>) -> Result<(), String> {
+        self.state = Out::new();
+        self.state.start(graph, inputs);
+        self.drain()
+    }
+
+    fn save(&mut self, entries: &[Entry]) -> Result<(), String> {
+        for e in entries {
+            self.state.record(e);
+        }
+        self.drain()
+    }
+
+    fn load(&mut self) -> Result<Option<Journal>, String> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) if bytes.is_empty() => Ok(None),
+            Ok(bytes) => read(&bytes).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", self.path.display())),
+        }
+    }
+}
+
+/// A host that keeps nothing: saving is a no-op and there is nothing to load.
+pub struct Silent;
+
+impl Recorder for Silent {
+    fn begin(&mut self, _graph: u64, _inputs: &BTreeMap<String, Value>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn save(&mut self, _entries: &[Entry]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn load(&mut self) -> Result<Option<Journal>, String> {
+        Ok(None)
+    }
+}
+
+/// The glue between the engine's sink and a recorder: every firing goes to the
+/// recorder, and the first failure is kept rather than raised — a sink cannot
+/// fail, so a write error must not vanish either.
+pub struct Feed<'a> {
+    pub recorder: &'a mut dyn Recorder,
+    pub error: Option<String>,
+}
+
+impl<'a> Feed<'a> {
+    pub fn new(recorder: &'a mut dyn Recorder) -> Self {
+        Feed {
+            recorder,
+            error: None,
+        }
+    }
+
+    /// One firing, on its way to the recorder.
+    pub fn entry(&mut self, e: &Entry) {
+        if self.error.is_none()
+            && let Err(e) = self.recorder.save(std::slice::from_ref(e))
+        {
+            self.error = Some(e);
         }
     }
 }

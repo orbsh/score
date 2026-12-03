@@ -434,7 +434,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
     // A body knows its own parameters and defs but not the program's declared
     // types, so it is checked against them rather than in isolation.
     for body in g.defs.values() {
-        let mut sub = body.graph.clone();
+        let mut sub = (*body.graph).clone();
         sub.sigs = g.sigs.clone();
         sub.ctors = g.ctors.clone();
         sub.structs = g.structs.clone();

@@ -442,7 +442,7 @@ impl<'a> R<'a> {
             g.defs.insert(
                 name,
                 Body {
-                    graph,
+                    graph: std::sync::Arc::new(graph),
                     params,
                     outs,
                 },
@@ -492,7 +492,7 @@ impl<'a> R<'a> {
                 let p = self.text("an output port")?;
                 Ok(Arg::Sub(Box::new(SubGraph {
                     def,
-                    graph,
+                    graph: std::sync::Arc::new(graph),
                     inputs,
                     output: (n, p),
                 })))
@@ -715,16 +715,18 @@ fn seed_all(g: &mut Graph) {
                 if let Some((ins, _)) = sigs.get(&sub.def) {
                     for (_, port) in &sub.inputs {
                         if let Some((_, ty)) = ins.iter().find(|(p, _)| p == port) {
-                            sub.graph.node_tys.insert(port.clone(), ty.clone());
+                            std::sync::Arc::make_mut(&mut sub.graph)
+                                .node_tys
+                                .insert(port.clone(), ty.clone());
                         }
                     }
                 }
-                seed_all(&mut sub.graph);
+                seed_all(std::sync::Arc::make_mut(&mut sub.graph));
             }
         }
     }
     for body in g.defs.values_mut() {
-        seed_all(&mut body.graph);
+        seed_all(std::sync::Arc::make_mut(&mut body.graph));
     }
 }
 
@@ -739,7 +741,9 @@ fn seed_params(g: &mut Graph) {
         if let Some((ins, _)) = sigs.get(name) {
             for (_, port) in &body.params {
                 if let Some((_, ty)) = ins.iter().find(|(p, _)| p == port) {
-                    body.graph.node_tys.insert(port.clone(), ty.clone());
+                    std::sync::Arc::make_mut(&mut body.graph)
+                        .node_tys
+                        .insert(port.clone(), ty.clone());
                 }
             }
         }
@@ -866,7 +870,7 @@ mod tests {
         from_param.defs.insert(
             "f".to_string(),
             Body {
-                graph: body,
+                graph: std::sync::Arc::new(body),
                 params: vec![("x".to_string(), "x".to_string())],
                 outs: vec![("out".to_string(), ("out".to_string(), "out".to_string()))],
             },

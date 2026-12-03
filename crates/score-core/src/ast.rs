@@ -1,6 +1,7 @@
 //! The graph a program parses into: nodes, ports, edges, guards.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::value::{Ty, Value};
 
@@ -19,7 +20,9 @@ pub struct SubGraph {
     /// The def this body came from: a container keeps the body
     /// inlined, but the name is what an exporter writes back (`f: inc`).
     pub def: String,
-    pub graph: Graph,
+    /// Shared, not copied: a container clones the template per call site, and a
+    /// clone that deep-copied the body would pay for the graph every time.
+    pub graph: Arc<Graph>,
     /// The param nodes the runtime seeds, with the port they are read from.
     pub inputs: Vec<(String, String)>,
     pub output: (String, String),
@@ -30,7 +33,9 @@ pub struct SubGraph {
 /// because a call is not an expansion: recursion runs the same body again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
-    pub graph: Graph,
+    /// Shared with every frame that runs it: a call is not an expansion, so the
+    /// body is one value with many readers.
+    pub graph: Arc<Graph>,
     /// Argument nodes in the def's declared parameter order: (node, port).
     pub params: Vec<(String, String)>,
     /// Result nodes by declared output name: (name, (node, port)).

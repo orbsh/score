@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use score_core::ast::{Arg, Edge, Expr, Graph, Guard, Node};
+use score_core::journal::Recorder;
 use score_core::value::{Ty, Value};
 use score_core::{exec, journal, types, validate};
 
@@ -141,12 +142,12 @@ fn a_journal_round_trips_and_a_finished_run_resumes_to_itself() {
     let g = sum();
     let r = exec::run(&g, true).expect("run");
 
-    let text = journal::write_with(g.fingerprint(), &BTreeMap::new(), &r.entries);
-    let j = journal::read(&text).expect("the journal reads back");
+    let bytes = journal::write_with(g.fingerprint(), &BTreeMap::new(), &r.entries);
+    let j = journal::read(&bytes).expect("the journal reads back");
     assert_eq!(j.graph, Some(g.fingerprint()));
     assert_eq!(j.entries.len(), r.entries.len());
     for (a, b) in r.entries.iter().zip(&j.entries) {
-        assert_eq!(journal::line(a), journal::line(b), "an entry changed shape");
+        assert_eq!(a, b, "an entry changed shape");
     }
 
     let again = exec::resume(&g, false, &j.entries, &BTreeMap::new(), j.entries.len())
@@ -204,4 +205,67 @@ fn the_types_the_checker_found_are_recorded() {
         None,
         "`+` is `Int` in the table; recording it again would be a second copy"
     );
+}
+
+/// A recorder that keeps nothing is a host's choice, not a hole: the run still
+/// produces its entries, they just go nowhere.
+#[test]
+fn a_silent_recorder_keeps_nothing() {
+    let mut g = sum();
+    let mut silent = journal::Silent;
+    let run = {
+        let mut feed = journal::Feed::new(&mut silent);
+        let run = exec::run_from_methods_live(
+            &mut g,
+            false,
+            &BTreeMap::new(),
+            0,
+            &score_core::Methods::std(),
+            &mut |e| feed.entry(e),
+        )
+        .expect("a run the engine answers for itself");
+        assert!(feed.error.is_none());
+        run
+    };
+    assert_eq!(run.entries.len(), 4, "x, y, the sum, and the print");
+    assert!(
+        silent.load().expect("no error from nothing").is_none(),
+        "a silent recorder has nothing to give back"
+    );
+}
+
+/// The file recorder writes the run as it goes and reads it back as the same
+/// journal; the header is what a resume checks the program against.
+#[test]
+fn a_file_recorder_keeps_the_run_and_gives_it_back() {
+    let mut g = sum();
+    let path = std::env::temp_dir().join(format!("score-journal-{}.jsonl", std::process::id()));
+    let path_text = path.to_str().expect("a utf-8 path").to_string();
+    let mut file = journal::File::create(&path_text).expect("a path in the temp dir");
+    file.begin(g.fingerprint(), &BTreeMap::new())
+        .expect("a header");
+    let run = {
+        let mut feed = journal::Feed::new(&mut file);
+        let run = exec::run_from_methods_live(
+            &mut g,
+            false,
+            &BTreeMap::new(),
+            0,
+            &score_core::Methods::std(),
+            &mut |e| feed.entry(e),
+        )
+        .expect("a run the engine answers for itself");
+        assert!(feed.error.is_none(), "{:?}", feed.error);
+        run
+    };
+    let loaded = file.load().expect("no read error").expect("a journal");
+    assert_eq!(loaded.graph, Some(g.fingerprint()), "the header names the program");
+    assert_eq!(loaded.entries, run.entries, "one line per firing, in order");
+    assert!(loaded.check(g.fingerprint()).is_ok());
+    let other = g.fingerprint() ^ 1;
+    assert!(
+        loaded.check(other).is_err(),
+        "a journal of another program is not a prefix of this run"
+    );
+    std::fs::remove_file(&path).ok();
 }

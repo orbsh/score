@@ -121,11 +121,14 @@ fn resolve_pending(g: &mut Graph, jobs: Vec<PendingSub>) -> Result<(), String> {
             let graph = match &job.owner {
                 None => &mut *g,
                 Some(owner) => {
-                    &mut g
+                    let body = g
                         .defs
                         .get_mut(owner)
-                        .ok_or_else(|| format!("`{}` names a body that is not there", job.op))?
-                        .graph
+                        .ok_or_else(|| format!("`{}` names a body that is not there", job.op))?;
+                    // A body's graph is shared with every frame that runs it;
+                    // at parse time nothing else holds it yet, so this is a
+                    // borrow, not a copy.
+                    std::sync::Arc::make_mut(&mut body.graph)
                 }
             };
             let node = graph
@@ -591,7 +594,7 @@ fn parse_lines(
                             .map(|(p, _)| (p.clone(), p.clone()))
                             .collect(),
                         outs,
-                        graph,
+                        graph: std::sync::Arc::new(graph),
                     };
                     // A call is a node like any other, so its signature has to be
                     // readable while the rest of the program is still being parsed.
@@ -1474,7 +1477,7 @@ fn parse_step(
                 });
                 SubGraph {
                     def: target.clone(),
-                    graph: Graph::default(),
+                    graph: std::sync::Arc::new(Graph::default()),
                     inputs: Vec::new(),
                     output: (String::new(), String::new()),
                 }
@@ -1845,7 +1848,7 @@ fn subgraph_from(
         .clone();
     Ok(score_core::ast::SubGraph {
         def: def.to_string(),
-        graph: g,
+        graph: std::sync::Arc::new(g),
         inputs: body
             .params
             .iter()

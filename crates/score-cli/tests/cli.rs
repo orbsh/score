@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use score_core::Value;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_score")
@@ -97,7 +98,7 @@ fn a_resume_may_write_the_journal_it_read() {
     let flag = format!("--journal={}", path.display());
     let (code, _, err) = run(&["run", &sum, &flag]);
     assert_eq!(code, 0, "{err}");
-    let before = std::fs::read_to_string(&path).expect("read");
+    let before = std::fs::read(&path).expect("read");
 
     let again = format!("--resume={}", path.display());
     let (code, out, err) = run(&["run", &sum, &again, &flag]);
@@ -105,7 +106,7 @@ fn a_resume_may_write_the_journal_it_read() {
     assert!(out.contains("resume: 4 entries already done"), "{out}");
     assert!(out.contains("ok (0 steps"), "{out}");
     assert_eq!(
-        std::fs::read_to_string(&path).expect("read"),
+        std::fs::read(&path).expect("read"),
         before,
         "a finished journal written back to itself is the same journal"
     );
@@ -168,13 +169,17 @@ fn a_journal_that_cannot_be_written_is_refused_before_the_run() {
     let flag = format!("--journal={}", path.display());
     let (code, _, err) = run(&["run", broken.to_str().expect("path"), &flag]);
     assert_eq!(code, 1, "{err}");
-    let written = std::fs::read_to_string(&path).expect("read");
-    assert!(
-        written.starts_with("{\"version\":3,\"graph\":\""),
-        "the header goes in first: {written}"
+    let written = std::fs::read(&path).expect("read");
+    assert_eq!(&written[..4], b"SCRJ", "the header goes in first");
+    let j = score_core::journal::read(&written).expect("a journal");
+    assert_eq!(
+        j.entries
+            .iter()
+            .map(|e| e.node.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a"],
+        "the firing that happened is on disk, the one that failed is not"
     );
-    assert!(written.contains("\"node\":\"a\""), "{written}");
-    assert!(!written.contains("\"node\":\"boom\""), "{written}");
 
     // Replaying that prefix reaches the same failure, which is what makes the
     // journal worth writing: the entries it holds are the ones that happened.
@@ -220,8 +225,8 @@ fn a_flag_written_with_an_equals_is_the_same_flag() {
     let flag = format!("--journal={}", path.display());
     let (code, out, err) = run(&["run", &sum, &flag]);
     assert_eq!(code, 0, "{out}{err}");
-    let text = std::fs::read_to_string(&path).expect("the journal was written");
-    assert!(text.starts_with("{\"version\":3"), "{text}");
+    let written = std::fs::read(&path).expect("the journal was written");
+    assert_eq!(&written[..4], b"SCRJ", "the magic says what the file is");
 
     // And resuming from it finishes with nothing left to do.
     let flag = format!("--resume={}", path.display());
@@ -347,10 +352,15 @@ fn a_resume_takes_the_entry_from_the_journal() {
 
     // Keep the header, drop the firings: everything has to run again, and the
     // only place the budget can come from is the header.
-    let header = std::fs::read_to_string(&path).expect("read");
-    let first = header.lines().next().expect("a header").to_string();
-    assert!(first.contains("\"budget\":5"), "{first}");
-    std::fs::write(&path, format!("{first}\n")).expect("write");
+    let journal =
+        score_core::journal::read(&std::fs::read(&path).expect("read")).expect("a journal");
+    assert_eq!(
+        journal.inputs.get("budget"),
+        Some(&Value::Int(5)),
+        "the header carries the entry"
+    );
+    let header_only = score_core::journal::cut(&std::fs::read(&path).expect("read"), 0);
+    std::fs::write(&path, header_only).expect("write");
 
     let flag = format!("--resume={}", path.display());
     let (code, out, err) = run(&["run", &entry, &flag]);
@@ -546,13 +556,13 @@ fn a_value_on_the_command_line_is_read_the_way_a_value_is_written() {
 }
 
 #[test]
-fn the_journal_is_the_lines_the_readme_describes() {
+fn the_journal_is_the_records_the_readme_describes() {
     // A journal is a file that outlives the run: it is read back by `--resume`,
     // carried to another machine, and read by whoever is looking. The README says
-    // one JSON line per firing with `seq`, `node`, `op`, `port`, `value`, in that
-    // order, behind a header carrying the format version, the graph fingerprint and
-    // the entry's values — and no test had ever looked at the file.
-    let path = tmp("journal_shape.jsonl");
+    // one record per firing, its fields fixed (`seq`, `node`, `port`, `op`,
+    // `value`) behind a header carrying the format version and the graph
+    // fingerprint — and no test had ever looked at the file.
+    let path = tmp("journal_shape.scj");
     let (code, out, err) = run(&[
         "run",
         &example("sum.score"),
@@ -567,18 +577,28 @@ fn the_journal_is_the_lines_the_readme_describes() {
             path.display()
         )
     );
+    let bytes = std::fs::read(&path).expect("journal");
+    assert_eq!(&bytes[..4], b"SCRJ", "the file says what it is");
+    assert_eq!(bytes[4], score_core::journal::VERSION);
+    let j = score_core::journal::read(&bytes).expect("the journal reads back");
+    assert_eq!(j.entries.len(), 4, "one record per firing");
     assert_eq!(
-        std::fs::read_to_string(&path).expect("journal"),
-        "{\"version\":3,\"graph\":\"fd2afd355b41f0df\",\"in\":{}}\n\
-         {\"seq\":1,\"node\":\"a\",\"op\":\"lit\",\"port\":\"out\",\"value\":2}\n\
-         {\"seq\":2,\"node\":\"b\",\"op\":\"lit\",\"port\":\"out\",\"value\":3}\n\
-         {\"seq\":3,\"node\":\"total\",\"op\":\"add\",\"port\":\"out\",\"value\":5}\n\
-         {\"seq\":4,\"node\":\"print_1\",\"op\":\"print\",\"port\":\"out\",\"value\":null}\n"
+        j.entries
+            .iter()
+            .map(|e| (e.seq, e.node.as_str(), e.op.as_str(), e.value.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (1, "a", "lit", Value::Int(2)),
+            (2, "b", "lit", Value::Int(3)),
+            (3, "total", "add", Value::Int(5)),
+            (4, "print_1", "print", Value::Unit),
+        ],
+        "the fields a record has, in the order it has them"
     );
 
     // A program with an entry writes the value it was given into the header, which
     // is what a resume compares against to refuse a different entry.
-    let path = tmp("journal_entry.jsonl");
+    let path = tmp("journal_entry.scj");
     let (code, _, err) = run(&[
         "run",
         &example("entry.score"),
@@ -588,12 +608,9 @@ fn the_journal_is_the_lines_the_readme_describes() {
         path.to_str().expect("path"),
     ]);
     assert_eq!(code, 0, "{err}");
-    let text = std::fs::read_to_string(&path).expect("journal");
-    assert_eq!(
-        text.lines().next(),
-        Some("{\"version\":3,\"graph\":\"830c27f070339616\",\"in\":{\"budget\":5}}")
-    );
-    assert_eq!(text.lines().count(), 6, "one header and five firings");
+    let j = score_core::journal::read(&std::fs::read(&path).expect("journal")).expect("a journal");
+    assert_eq!(j.inputs.get("budget"), Some(&Value::Int(5)));
+    assert_eq!(j.entries.len(), 5, "five firings");
 }
 
 #[test]

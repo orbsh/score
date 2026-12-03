@@ -326,14 +326,14 @@ pub fn bind(g: &mut crate::ast::Graph, interfaces: &[Interface]) {
     for n in g.nodes.iter_mut() {
         for arg in n.args.values_mut() {
             if let Arg::Sub(sub) = arg {
-                bind(&mut sub.graph, interfaces);
+                bind(std::sync::Arc::make_mut(&mut sub.graph), interfaces);
             }
         }
     }
     let names: Vec<String> = g.defs.keys().cloned().collect();
     for name in names {
         if let Some(body) = g.defs.get_mut(&name) {
-            bind(&mut body.graph, interfaces);
+            bind(std::sync::Arc::make_mut(&mut body.graph), interfaces);
         }
     }
     // The nodes the table just described have to be re-read; everything below

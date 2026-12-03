@@ -1130,40 +1130,37 @@ fn a_sum_is_dispatched_at_the_edge_that_leaves_it() {
 }
 
 #[test]
-fn a_journal_cut_mid_line_says_where_it_stopped() {
-    // A journal is one line per firing and every line ends with a newline. A file
-    // cut in the middle of one used to be reported as `line 5: unterminated
-    // string` — a fact about the JSON reader, not about the run being picked up.
+fn a_journal_cut_mid_record_says_where_it_stopped() {
+    // A journal is one record per firing. A file cut in the middle of one used
+    // to be read as a shorter run — the value came back as whatever the half
+    // record happened to parse into. A record now says its own length, so a cut
+    // inside one is named: it is the firing the file stops in.
     let g = build("a = lit(value: 1)\nprint(value: a)\n");
     let run = exec::run(&g, false).expect("run");
-    let text = score_core::journal::write(g.fingerprint(), &run.entries);
-    let cut = &text[..text.len() - 10];
-    assert!(!cut.ends_with('\n'), "the cut is inside the last line");
+    let bytes = score_core::journal::write(g.fingerprint(), &run.entries);
+    let cut = &bytes[..bytes.len() - 3];
     let e = match score_core::journal::read(cut) {
         Ok(_) => panic!("a cut journal must be refused"),
         Err(e) => e,
     };
-    assert!(e.contains("stops in the middle of its last line"), "{e}");
+    assert!(e.contains("stops in the middle of a firing"), "{e}");
     assert!(
-        e.starts_with(&format!("line {}: ", cut.lines().count())),
-        "the refusal names the line the file stops on: {e}"
+        e.starts_with("firing "),
+        "the refusal names the firing: {e}"
     );
 
-    // Cutting on a line boundary is a journal with fewer firings, and that is a
-    // journal: it reads, and it holds one firing less.
-    let mut lines: Vec<&str> = text.lines().collect();
-    let last = lines.pop().expect("a last line");
-    let whole = format!("{}\n", lines.join("\n"));
+    // Cutting on a record boundary is a journal with fewer firings, and that is
+    // a journal: it reads, and it holds one firing less.
+    let whole = score_core::journal::cut(&bytes, run.entries.len() - 1);
     let back = score_core::journal::read(&whole).expect("a journal cut on a boundary reads");
     assert_eq!(
         back.entries.len() + 1,
-        score_core::journal::read(&text)
+        score_core::journal::read(&bytes)
             .expect("read")
             .entries
             .len(),
-        "one firing went with the cut line"
+        "one firing went with the cut record"
     );
-    assert!(last.contains("\"seq\":"), "{last}");
 }
 
 #[test]
@@ -1927,19 +1924,18 @@ fn every_prefix_of_a_journal_resumes_to_the_same_end() {
         let given: BTreeMap<String, Value> = BTreeMap::new();
         let full = exec::run_with(&g, false, &given).expect("run");
         assert!(full.entries.len() > 3, "{name}: too few firings to cut");
-        let text = journal::write_with(g.fingerprint(), &given, &full.entries);
-        let mut lines = text.lines();
-        let header = lines.next().expect("a journal has a header").to_string();
-        let body: Vec<&str> = lines.collect();
-        assert_eq!(body.len(), full.entries.len(), "{name}: a line per firing");
+        let bytes = journal::write_with(g.fingerprint(), &given, &full.entries);
+        assert_eq!(
+            score_core::journal::read(&bytes)
+                .expect("the whole journal reads")
+                .entries
+                .len(),
+            full.entries.len(),
+            "{name}: a record per firing"
+        );
 
-        for k in 0..=body.len() {
-            let mut cut = header.clone();
-            cut.push('\n');
-            for line in &body[..k] {
-                cut.push_str(line);
-                cut.push('\n');
-            }
+        for k in 0..=full.entries.len() {
+            let cut = journal::cut(&bytes, k);
             let j = journal::read(&cut).expect("a prefix of a journal is a journal");
             assert_eq!(j.entries.len(), k, "{name}: {k} entries read back");
             let seq_base = j.entries.last().map_or(0, |e| e.seq);
@@ -2147,7 +2143,9 @@ hits -> len -> print
 
     // With the layer in place the ports arrive as the program wired them, and
     // the value goes on to the next step like any other step's.
-    struct Echo(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    // A layer is shared by every step of a phase, so its state is behind a
+    // lock, not behind `Rc` (ADR-0012: steps may run on several threads).
+    struct Echo(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
     impl score_core::MethodTable for Echo {
         fn signatures(&self) -> Vec<score_core::Interface> {
             vec![score_core::Interface::new(
@@ -2157,7 +2155,7 @@ hits -> len -> print
             )]
         }
         fn invoke(&self, op: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            self.0.borrow_mut().push(format!("{op}:{ports:?}"));
+            self.0.lock().unwrap().push(format!("{op}:{ports:?}"));
             Ok(Value::List(vec![
                 Value::Int(1),
                 Value::Int(2),
@@ -2165,7 +2163,7 @@ hits -> len -> print
             ]))
         }
     }
-    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let table = score_core::Methods::std().layer(Echo(seen.clone()));
     let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("with a layer");
     assert_eq!(
@@ -2175,7 +2173,7 @@ hits -> len -> print
     );
     // One fire is one call: the answer is a value in the run, so the steps after
     // it read a value rather than calling again.
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one fire, one call: {seen:?}");
     assert!(seen[0].starts_with("recall:"), "{}", seen[0]);
     assert!(seen[0].contains("上周的预算"), "{}", seen[0]);
@@ -2490,70 +2488,40 @@ fn the_smallest_integer_has_a_spelling() {
 #[test]
 fn a_journal_from_another_version_is_not_replayed() {
     // A format this tool does not read is refused rather than read field by
-    // field as if nothing had moved.
+    // field as if nothing had moved. The version is one byte after the magic, so
+    // a future format is exactly that: a byte this tool does not know.
     let g = build(include_str!("../../../examples/sum.score"));
     let run = exec::run(&g, false).expect("run");
-    let text = score_core::journal::write(g.fingerprint(), &run.entries);
-    let header_end = text.find('\n').expect("a header line");
-    let refused = |t: &str| score_core::journal::read(t).err().expect("must refuse");
+    let bytes = score_core::journal::write(g.fingerprint(), &run.entries);
+    let refused = |b: &[u8]| score_core::journal::read(b).err().expect("must refuse");
 
-    let future = text.replacen("\"version\":3", "\"version\":4", 1);
+    assert_eq!(&bytes[..4], b"SCRJ", "the magic says what the file is");
+    assert_eq!(bytes[4], score_core::journal::VERSION);
+
+    let mut future = bytes.clone();
+    future[4] = score_core::journal::VERSION + 1;
     assert_eq!(
         refused(&future),
-        "line 1: this journal is version 4, and this tool reads versions 2 and 3"
+        format!(
+            "this journal is version {}, and this tool reads version {}",
+            score_core::journal::VERSION + 1,
+            score_core::journal::VERSION
+        )
     );
 
-    // The version before this one had no `in` in its header and is still read;
-    // one older than that never existed, and one newer is a format this tool
-    // does not know.
-    let older = text.replacen("\"version\":3", "\"version\":1", 1);
+    // Bytes that are not a journal say so once, not field by field.
+    let mut wrong = bytes.clone();
+    wrong[0] = b'X';
     assert_eq!(
-        refused(&older),
-        "line 1: this journal is version 1, and this tool reads versions 2 and 3"
+        refused(&wrong),
+        "this is not a score journal: the bytes do not begin with `SCRJ`"
     );
 
-    // Version 2, read rather than only described: its header had no `in`, and
-    // the entries are the same shape, so the journal replays as it stands.
-    let v2 = text
-        .replacen("\"version\":3", "\"version\":2", 1)
-        .replacen(",\"in\":{}", "", 1);
-    assert!(
-        !v2.contains("\"in\""),
-        "the older header still has an `in`: {v2}"
-    );
-    let read = score_core::journal::read(&v2).expect("a version 2 journal is read");
-    assert_eq!(read.graph, Some(g.fingerprint()));
-    assert!(
-        read.inputs.is_empty(),
-        "a version 2 header has no entry value"
-    );
-    assert_eq!(read.entries.len(), run.entries.len());
-
-    // A first line that is not a header is not a journal line either.
-    let bare = text.replacen("\"version\":3,", "", 1);
-    assert_eq!(
-        refused(&bare),
-        "line 1: the first line of a journal is its header, and this one does not say `version`"
-    );
-
-    // Two headers leave the rest of the file ambiguous about which program it
-    // belongs to.
-    let twice = format!("{}{}", &text[..header_end + 1], text);
-    assert_eq!(
-        refused(&twice),
-        "line 2: a journal has one header, and this is a second one"
-    );
-
-    // Entries with no header would be replayed without the fingerprint check.
-    assert_eq!(
-        refused(&text[header_end + 1..]),
-        "this journal has no header: its first line is an object saying `version` and `graph`"
-    );
-
-    // What this tool writes still reads.
-    let back = score_core::journal::read(&text).expect("read");
-    assert_eq!(back.entries.len(), run.entries.len());
-    assert_eq!(back.graph, Some(g.fingerprint()));
+    // Nothing at all is not a run either, but nothing was asked of it: it reads
+    // as an empty journal rather than as a broken file.
+    let empty = score_core::journal::read(&[]).expect("an empty file is not a broken one");
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.graph, None);
 }
 
 #[test]
@@ -4086,12 +4054,14 @@ fn the_journal_carries_the_entry_so_a_resume_is_the_same_run() {
     inputs.insert("budget".to_string(), Value::Int(2));
     let run = exec::run_with(&g, false, &inputs).expect("run");
 
-    let text = score_core::journal::write_with(g.fingerprint(), &inputs, &run.entries);
-    assert!(
-        text.starts_with("{\"version\":3,\"graph\":\""),
-        "the header should carry the entry: {text}"
+    let bytes = score_core::journal::write_with(g.fingerprint(), &inputs, &run.entries);
+    assert_eq!(&bytes[..4], b"SCRJ", "the header says what the file is");
+    assert_eq!(
+        u64::from_le_bytes(bytes[5..13].try_into().expect("eight bytes")),
+        g.fingerprint(),
+        "the header names the program"
     );
-    let back = score_core::journal::read(&text).expect("read");
+    let back = score_core::journal::read(&bytes).expect("read");
     assert_eq!(back.inputs.get("budget"), Some(&Value::Int(2)));
 
     // A resume takes the entry from the journal, so the caller does not have to
@@ -4114,9 +4084,10 @@ fn the_journal_carries_the_entry_so_a_resume_is_the_same_run() {
     let same = exec::merge_inputs(&back.inputs, &back.inputs).expect("same");
     assert_eq!(same, back.inputs);
 
-    // A journal written before the header carried the entry still reads.
-    let old = "{\"version\":2,\"graph\":\"0000000000000000\"}\n";
-    let back = score_core::journal::read(old).expect("read");
+    // A journal of a program with no entry carries none: the header says what
+    // was given, and nothing was.
+    let none = score_core::journal::write(g.fingerprint(), &run.entries);
+    let back = score_core::journal::read(&none).expect("read");
     assert!(back.inputs.is_empty());
 }
 

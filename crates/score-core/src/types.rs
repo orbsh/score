@@ -212,7 +212,7 @@ pub fn record_derived(g: &mut Graph) {
     let names: Vec<String> = g.defs.keys().cloned().collect();
     for name in names {
         if let Some(body) = g.defs.get_mut(&name) {
-            record_derived(&mut body.graph);
+            record_derived(std::sync::Arc::make_mut(&mut body.graph));
         }
     }
 }

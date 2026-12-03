@@ -256,27 +256,22 @@ fn main() -> ExitCode {
             let mut done: Vec<exec::Entry> = Vec::new();
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
-                let text = match std::fs::read_to_string(path) {
+                let bytes = match std::fs::read(path) {
                     Ok(t) => t,
                     Err(e) => {
                         eprintln!("cannot read {path}: {e}");
                         return ExitCode::FAILURE;
                     }
                 };
-                let loaded = match journal::read(&text) {
+                let loaded = match journal::read(&bytes) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("bad journal {path}: {e}");
                         return ExitCode::FAILURE;
                     }
                 };
-                if let Some(h) = loaded.graph
-                    && h != graph.fingerprint()
-                {
-                    eprintln!(
-                        "the journal was written for graph {h:016x}, this program is {:016x}",
-                        graph.fingerprint()
-                    );
+                if let Err(e) = loaded.check(graph.fingerprint()) {
+                    eprintln!("{e}");
                     return ExitCode::FAILURE;
                 }
                 let back_inputs = loaded.inputs;
@@ -315,36 +310,30 @@ fn main() -> ExitCode {
 
             // The journal is kept up to date as the run goes, not written once
             // at the end: a run that is killed halfway then leaves the entries it
-            // did, and `--resume` carries on from there. The header goes in
-            // first, because an entry without one is refused on the way back in;
-            // a path that cannot be written is found here, before anything runs.
-            let mut journal_file: Option<std::fs::File> = None;
-            let mut journal_err: Option<String> = None;
-            if let Some(path) = &journal_out {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(path)
-                {
-                    Ok(mut f) => {
-                        use std::io::Write;
-                        let mut start = journal::header(graph.fingerprint(), &inputs);
-                        for e in &done {
-                            start.push_str(&journal::line(e));
-                        }
-                        if let Err(e) = f.write_all(start.as_bytes()).and_then(|_| f.flush()) {
-                            eprintln!("cannot write {path}: {e}");
-                            return ExitCode::FAILURE;
-                        }
-                        journal_file = Some(f);
-                    }
+            // did, and `--resume` carries on from there. Who keeps it is the
+            // host's decision — a file here, nothing at all when no path was
+            // given. The header goes in first, because an entry without one is
+            // refused on the way back in; a path that cannot be written is found
+            // here, before anything runs.
+            let mut recorder: Box<dyn journal::Recorder> = match &journal_out {
+                Some(path) => match journal::File::create(path) {
+                    Ok(f) => Box::new(f),
                     Err(e) => {
                         eprintln!("cannot write {path}: {e}");
                         return ExitCode::FAILURE;
                     }
-                }
+                },
+                None => Box::new(journal::Silent),
+            };
+            let wrote = journal_out.as_deref().unwrap_or("journal");
+            if let Err(e) = recorder
+                .begin(graph.fingerprint(), &inputs)
+                .and_then(|()| recorder.save(&done))
+            {
+                eprintln!("cannot write {wrote}: {e}");
+                return ExitCode::FAILURE;
             }
+            let mut feed = journal::Feed::new(recorder.as_mut());
 
             match exec::input_seed(&graph, &inputs) {
                 Ok(given) => seed.extend(given),
@@ -357,19 +346,7 @@ fn main() -> ExitCode {
             // Each entry reaches the file before the next step happens: that is
             // the whole point of journaling a run, and it is what makes a crash
             // recoverable rather than merely documented.
-            let mut keep = |e: &exec::Entry| {
-                if let Some(f) = journal_file.as_mut()
-                    && journal_err.is_none()
-                {
-                    use std::io::Write;
-                    if let Err(err) = f
-                        .write_all(journal::line(e).as_bytes())
-                        .and_then(|_| f.flush())
-                    {
-                        journal_err = Some(err.to_string());
-                    }
-                }
-            };
+            let mut keep = |e: &exec::Entry| feed.entry(e);
             let run = match &back {
                 Some(entries) => exec::resume_with_live(
                     &graph, trace, entries, &seed, seq_base, &methods, &mut keep,
@@ -379,7 +356,7 @@ fn main() -> ExitCode {
                 }
             };
             drop(keep);
-            if let (Some(path), Some(e)) = (&journal_out, &journal_err) {
+            if let (Some(path), Some(e)) = (&journal_out, &feed.error) {
                 eprintln!("cannot write {path}: {e}");
                 return ExitCode::FAILURE;
             }

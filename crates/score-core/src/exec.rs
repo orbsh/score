@@ -1,6 +1,7 @@
 //! Execution: a worklist over the graph. A node fires when every input has a value.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
 use crate::methods::Methods;
@@ -22,7 +23,7 @@ pub struct Run {
     pub entries: Vec<Entry>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub seq: usize,
     pub node: String,
@@ -236,8 +237,8 @@ type Caller = Option<(String, Vec<(String, (String, String))>)>;
 const BACKLOG_LIMIT: usize = 1024;
 
 /// same body can be running several times at once (recursion).
-struct Frame<'a> {
-    g: &'a Graph,
+struct Frame {
+    g: Arc<Graph>,
     values: BTreeMap<(String, String), Value>,
     stamps: BTreeMap<(String, String), u64>,
     /// Arrivals that reached a slot whose value the node has not used yet.
@@ -266,16 +267,16 @@ struct Frame<'a> {
     /// Who answers the steps. Carried on the frame rather than passed down every
     /// call, because a def's body runs in a frame of its own and must still see
     /// the same table its caller saw.
-    methods: &'a Methods,
+    methods: Arc<Methods>,
 }
 
-impl<'a> Frame<'a> {
+impl Frame {
     /// Hand a value to its port's arms, or park it when a condition reads a
     /// node that has not produced a value yet.
     fn deliver_on(&mut self, src: &(String, String), v: &Value) -> Result<(), String> {
-        match choose_arms(self.g, src, &self.values)? {
+        match choose_arms(&self.g, src, &self.values)? {
             Some(chosen) => deliver_chosen(
-                self.g,
+                &self.g,
                 &chosen,
                 v,
                 &mut self.values,
@@ -291,10 +292,10 @@ impl<'a> Frame<'a> {
     }
 
     fn new(
-        g: &'a Graph,
+        g: Arc<Graph>,
         seed: &BTreeMap<(String, String), Value>,
         caller: Caller,
-        methods: &'a Methods,
+        methods: Arc<Methods>,
     ) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
@@ -321,7 +322,8 @@ impl<'a> Frame<'a> {
         };
         // A seeded node is not a node to run: it is state. It runs again only
         // if something lands on it, which the marks will then show.
-        settle_seeded(g, &mut f);
+        let shared = Arc::clone(&f.g);
+        settle_seeded(&shared, &mut f);
         f
     }
 }
@@ -386,7 +388,7 @@ pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
 }
 
 fn next_action<'a>(
-    f: &Frame<'a>,
+    f: &Frame,
     root: &'a Graph,
     from: usize,
 ) -> Result<Option<(usize, Action<'a>)>, String> {
@@ -401,7 +403,7 @@ fn next_action<'a>(
         // carries the declarations that were above it when it was read. A body
         // that calls a def written below it — mutual recursion — is a call to a
         // def the run knows perfectly well.
-        let mut ports: Vec<String> = ins_of(root, &node.op, f.methods)
+        let mut ports: Vec<String> = ins_of(root, &node.op, &f.methods)
             .unwrap_or_else(|| node.args.keys().cloned().collect());
         // A container's arguments past its own ports are parameters of its
         // def: they are awaited like any other input.
@@ -527,7 +529,7 @@ fn next_action<'a>(
         } else {
             // A failure inside an operator says which node and line it was:
             // "`add` overflows" alone leaves the reader grepping a policy.
-            eval_node(f.g, f.methods, node, &inputs, &subs).map_err(|e| {
+            eval_node(&f.g, &f.methods, node, &inputs, &subs).map_err(|e| {
                 if node.line == 0 {
                     format!("`{}`: {e}", node.name)
                 } else {
@@ -633,8 +635,17 @@ pub fn run_from_methods(
     methods: &Methods,
 ) -> Result<Run, String> {
     // Types do not change what a run does, so this entry — seed in hand, no
-    // table to describe the graph with — drives it as it stands.
-    run_live(g, trace, seed, seq_base, methods, &mut |_| {})
+    // table to describe the graph with — drives it as it stands. Frames own the
+    // graph they run on, so this path pays one deep copy per run; a container
+    // hands its template over by `Arc` and pays nothing.
+    run_live(
+        Arc::new(g.clone()),
+        trace,
+        seed,
+        seq_base,
+        methods,
+        &mut |_| {},
+    )
 }
 
 /// The same run, reporting each firing the moment it happens: a caller writing a
@@ -649,11 +660,18 @@ pub fn run_from_methods_live(
     on_entry: &mut dyn FnMut(&Entry),
 ) -> Result<Run, String> {
     crate::interface::bind(g, &methods.interfaces());
-    run_live(g, trace, seed, seq_base, methods, on_entry)
+    run_live(
+        Arc::new(g.clone()),
+        trace,
+        seed,
+        seq_base,
+        methods,
+        on_entry,
+    )
 }
 
 fn run_live(
-    g: &Graph,
+    g: Arc<Graph>,
     trace: bool,
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
@@ -671,7 +689,7 @@ fn run_live(
             ));
         }
     }
-    let mut f = Frame::new(g, seed, None, methods);
+    let mut f = Frame::new(Arc::clone(&g), seed, None, Arc::new(methods.clone()));
     for (slot, v) in seed {
         f.deliver_on(slot, v)?;
     }
@@ -723,7 +741,13 @@ pub fn resume_with_live(
     methods: &Methods,
     on_entry: &mut dyn FnMut(&Entry),
 ) -> Result<Run, String> {
-    let mut f = Frame::new(g, &BTreeMap::new(), None, methods);
+    let shared = Arc::new(g.clone());
+    let mut f = Frame::new(
+        Arc::clone(&shared),
+        &BTreeMap::new(),
+        None,
+        Arc::new(methods.clone()),
+    );
     for (slot, v) in inputs {
         if f.values.contains_key(slot) {
             continue;
@@ -733,9 +757,9 @@ pub fn resume_with_live(
         f.seeded.insert(slot.0.clone());
         f.deliver_on(slot, v)?;
     }
-    settle_seeded(g, &mut f);
+    settle_seeded(&shared, &mut f);
     for e in entries {
-        replay(g, &mut f, e)?;
+        replay(&shared, &mut f, e)?;
     }
     // A resume carries on inside the pass it stopped in, not at the top of a new
     // one. A pass fires nodes in order, and that order is what keeps a node that
@@ -752,7 +776,7 @@ pub fn resume_with_live(
         // wraps it into the next pass instead of reading as converged.
         f.fired_in_pass = true;
     }
-    drive(g, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
+    drive(shared, trace, vec![f], seq_base, Vec::new(), Some(on_entry))
 }
 
 /// One recorded firing, put back where it was: the value lands on the node's
@@ -773,7 +797,7 @@ fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
         ));
     }
     let node = node.clone();
-    let ports = ports_of(g, &node, f.methods);
+    let ports = ports_of(g, &node, &f.methods);
     // `collect` eats `n` arrivals per firing: the `n` it declares, less the one
     // that was already sitting on the slot.
     let mut drain: Option<((String, String), usize)> = None;
@@ -862,7 +886,7 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
         if !f.seeded.contains(&node.name) {
             continue;
         }
-        let marks = marks_of(g, f, node, &ports_of(g, node, f.methods));
+        let marks = marks_of(g, f, node, &ports_of(g, node, &f.methods));
         f.fired.insert(node.name.clone(), marks);
     }
 }
@@ -873,7 +897,7 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
 fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for node in &g.nodes {
-        let ports = ports_of(g, node, f.methods);
+        let ports = ports_of(g, node, &f.methods);
         let mut held = 0usize;
         let mut empty: Vec<String> = Vec::new();
         for port in &ports {
@@ -941,10 +965,10 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
 
 /// Run until nothing more can fire, handing each def body's outputs back to the
 /// call that is waiting for them.
-fn drive<'a>(
-    g: &'a Graph,
+fn drive(
+    g: Arc<Graph>,
     trace: bool,
-    mut stack: Vec<Frame<'a>>,
+    mut stack: Vec<Frame>,
     seq_base: usize,
     mut entries: Vec<Entry>,
     mut sink: Option<&mut dyn FnMut(&Entry)>,
@@ -959,7 +983,7 @@ fn drive<'a>(
         resolve_parked(&mut stack[idx])?;
         let found = {
             let f = &stack[idx];
-            next_action(f, g, f.cursor)?
+            next_action(f, &g, f.cursor)?
         };
         let Some((at, action)) = found else {
             if !stack[idx].fired_in_pass {
@@ -1117,7 +1141,7 @@ fn drive<'a>(
                 {
                     let f = &mut stack[idx];
                     f.pending = Some((name.clone(), marks));
-                    if let Some(ins) = ins_of(f.g, &op, f.methods) {
+                    if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
                         mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
                     }
                     promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
@@ -1128,7 +1152,12 @@ fn drive<'a>(
                     ));
                 }
                 let caller = (name, body.outs.clone());
-                let child = Frame::new(&body.graph, &seed_child, Some(caller), stack[idx].methods);
+                let child = Frame::new(
+                    Arc::clone(&body.graph),
+                    &seed_child,
+                    Some(caller),
+                    Arc::clone(&stack[idx].methods),
+                );
                 stack.push(child);
             }
         }
@@ -1142,7 +1171,7 @@ fn drive<'a>(
         .filter(|n| !root.fired.contains_key(&n.name) && !root.seeded.contains(&n.name))
         .map(|n| n.name.clone())
         .collect();
-    let waiting = waiting(root.g, &root);
+    let waiting = waiting(&root.g, &root);
     Ok(Run {
         values: root.values,
         order: root.order,
@@ -1161,7 +1190,15 @@ fn run_element(
     op: &str,
     at: usize,
 ) -> Result<Run, String> {
-    run_from(&sub.graph, false, seed, 0).map_err(|e| format!("`{op}` on `xs[{at}]`: {e}"))
+    run_live(
+        Arc::clone(&sub.graph),
+        false,
+        seed,
+        0,
+        &Arc::new(Methods::std()),
+        &mut |_| {},
+    )
+    .map_err(|e| format!("`{op}` on `xs[{at}]`: {e}"))
 }
 
 fn run_container(
@@ -1480,16 +1517,16 @@ fn deliver_chosen(
 /// makes "the condition may read another node" cost nothing in the journal: the
 /// decision is a function of the values present, and replay reproduces them in
 /// the same order.
-fn resolve_parked(f: &mut Frame<'_>) -> Result<(), String> {
+fn resolve_parked(f: &mut Frame) -> Result<(), String> {
     if f.parked.is_empty() {
         return Ok(());
     }
     let parked = std::mem::take(&mut f.parked);
     for (src, v) in parked {
-        match choose_arms(f.g, &src, &f.values)? {
+        match choose_arms(&f.g, &src, &f.values)? {
             Some(chosen) => {
                 deliver_chosen(
-                    f.g,
+                    &f.g,
                     &chosen,
                     &v,
                     &mut f.values,
