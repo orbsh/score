@@ -556,6 +556,18 @@ fn what_a_container_s_body_leaves_is_read_before_the_run() {
         "{e}"
     );
 
+    // `fold` says the body leaves whatever the accumulator is, which only the
+    // call's own argument says: an Int accumulator with a body handing back a
+    // Text is refused here too.
+    let src = "def joins(acc: Int, x: Int) -> (out: Text) {\n  out = lit(value: \"x\")\n}\n\
+               xs = lit(value: [1, 2])\nt = fold(acc: 0, f: joins, xs: xs)\n";
+    let g = parser::parse(src).expect("parse");
+    let e = validate::validate(&g).expect_err("the accumulator is an Int");
+    assert!(
+        e.contains("`t` (fold) needs a body that leaves Int, and `joins` leaves Text"),
+        "{e}"
+    );
+
     // A body whose exit nobody can type is not refused: `Dyn` is not a claim
     // about the value, and the run is where it is found out.
     let ok = "def bump(x: Int) -> (out: Int) {\n  out = add(a: x, b: 1)\n}\n\
@@ -1331,6 +1343,20 @@ fn group_by_keeps_the_order_keys_first_showed_up_in() {
         other => panic!("expected a list of groups, got {other:?}"),
     };
     assert_eq!(keys, vec![Value::Int(0), Value::Int(2), Value::Int(1)]);
+
+    // What `group_by` produces is a list of records, each carrying a key and
+    // its items — so the def that reads a group takes a `Record`, and the
+    // elements of the groups come from the list it was given.
+    let g = build(include_str!("../../../examples/group_by.score"));
+    assert_eq!(
+        score_core::types::known_ty(
+            &g,
+            &g.nodes.iter().map(|x| (x.name.as_str(), x)).collect(),
+            g.nodes.iter().find(|x| x.name == "groups").expect("groups"),
+            0
+        ),
+        score_core::value::Ty::List(Box::new(score_core::value::Ty::Record))
+    );
 
     // A key has to be something a list could be ordered by, and that is settled
     // while the program is read: the run's own check stays as a backstop for a

@@ -27,6 +27,22 @@ fn arg_ty(
     }
 }
 
+/// What the body of a container node has to leave, with the node's own
+/// bindings put in. `fold` says `T`, which this call binds from its
+/// accumulator; a variable nothing bound is `Dyn`, and `Dyn` asks nothing.
+pub fn body_want(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node) -> Option<Ty> {
+    let want = ops::body_type(&n.op)?;
+    let sig = ops::signature(&n.op)?;
+    let mut env: BTreeMap<String, Ty> = BTreeMap::new();
+    for (port, declared) in &sig.ins {
+        if let Some(actual) = arg_ty(g, by_name, n, port, 0) {
+            let _ = bind_vars(declared, &actual, port, ops::widens(&n.op), &mut env);
+        }
+    }
+    let t = subst(&want, &env);
+    if t == Ty::Dyn { None } else { Some(t) }
+}
+
 /// The type a container's inlined body leaves: its exit node's own type, read
 /// in the body's graph. `None` when the body's exit is dynamic, which binds
 /// nothing.

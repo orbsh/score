@@ -137,8 +137,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             // promise, and it is answered where the program is read: a
             // `filter` whose body leaves an Int is refused here, not when the
             // first element reaches it.
-            if let Some(want) = ops::body_type(&n.op)
-                && !matches!(want, Ty::Var(_))
+            if let Some(want) = crate::types::body_want(g, &by_name, n)
                 && let Some(crate::ast::Arg::Sub(sub)) = n.args.get("f")
                 && let Some(leaves) = crate::types::body_exit_ty(g, sub, 0)
                 && !accepts(&want, &leaves)

@@ -242,8 +242,12 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "group_by",
                 Sig {
-                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("f", Ty::Dyn),
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                    ],
+                    // One record per key, each carrying the key and its items.
+                    outs: vec![("out", Ty::List(Box::new(Ty::Record)))],
                 },
             ),
             (
