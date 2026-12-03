@@ -90,7 +90,7 @@ pub fn parse(src: &str) -> Result<Graph, String> {
     Ok(g)
 }
 
-/// Build the `map` bodies and `match` arms that named a def written below them,
+/// Build the `map` bodies that named a def written below them,
 /// and put each clone on the node that asked for it: in the program, or in the
 /// body the node belongs to.
 ///
@@ -174,7 +174,7 @@ struct Decls {
     /// not see it — a body reads its parameters — and that used to be found by
     /// validation, which could only say the node was unknown.
     entry: Option<(String, usize)>,
-    /// A `map` body or a `match` arm whose def is written below the line that
+    /// A `map` body whose def is written below the line that
     /// names it. The body is cloned as the line is read, and a clone needs the
     /// body, so the job waits until the file has been read and every body is
     /// there. `owner` is the def body the node lives in; `None` is the program.
@@ -368,8 +368,8 @@ fn parse_lines(
     scope: Option<&str>,
 ) -> Result<Graph, String> {
     // Bodies declared before this scope are visible while it is read: a body
-    // is parsed before its own graph inherits `defs`, so without them a `match`
-    // inside it could not name an arm declared outside.
+    // is parsed before its own graph inherits `defs`, so without them a body
+    // could not name a def declared outside it.
     let mut g = Graph {
         defs: outer.clone(),
         ..Graph::default()
@@ -1028,7 +1028,7 @@ impl Held {
     }
 }
 
-/// What already holds `name`. `match` sits beside the operator table instead of
+/// What already holds `name`. A container sits beside the operator table instead of
 /// in it, and its name is just as taken; a def's own signature is already in
 /// `defs` when its body is read, so that site rules itself out.
 fn held(g: &Graph, defs: &Decls, consts: &BTreeMap<String, Value>, name: &str) -> Option<Held> {
@@ -1167,8 +1167,6 @@ fn parse_step(
             }
             let port = match toks.get(i) {
                 Some(Tok::Ident(n)) => n.clone(),
-                // `[*]: f` — the default arm of a `match`.
-                Some(Tok::StarArm) => "*".to_string(),
                 other => return Err(format!("expected an argument name, got {}", spelled(other))),
             };
             // A node does not decide whether it runs: the edge that carries its

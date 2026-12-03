@@ -16,7 +16,7 @@ pub enum Arg {
 /// seeds for each call, `output` is the node and port that carry the result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubGraph {
-    /// The def this body came from: a container or `match` arm keeps the body
+    /// The def this body came from: a container keeps the body
     /// inlined, but the name is what an exporter writes back (`f: inc`).
     pub def: String,
     pub graph: Graph,
@@ -193,8 +193,9 @@ pub struct Graph {
     /// Not in the fingerprint: a changed constant already changes the literal
     /// it was substituted into.
     pub consts: BTreeMap<String, Value>,
-    /// Output types for nodes that have no static operator signature — `match`
-    /// today: its arms agree on a type, so the node carries that type.
+    /// Output types for nodes that have no static operator signature: a step
+    /// whose type is worked out while checking (a field read, a call's exit, a
+    /// literal, an element).
     pub node_tys: BTreeMap<String, Ty>,
     /// The body behind each `def` name. A call is a node like any other; its
     /// `op` is the def name, and the runtime finds the body here.

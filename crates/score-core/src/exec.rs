@@ -348,7 +348,7 @@ enum Action<'a> {
 }
 
 /// The input ports of a node: an operator's declared ones, a def's parameters,
-/// or — for a constructor, `match`, or a variadic operator — whatever its
+/// or — for a constructor or a variadic operator — whatever its
 /// arguments and edges name.
 fn ins_of(g: &Graph, op: &str, methods: &Methods) -> Option<Vec<String>> {
     // A variadic operator takes its arguments as fields, so its ports are
@@ -377,7 +377,7 @@ fn ins_of(g: &Graph, op: &str, methods: &Methods) -> Option<Vec<String>> {
 }
 
 /// Whether the language itself answers `op`: an operator, a constructor, a
-/// struct, a def, or `match`. Anything else is this run's bindings' business.
+/// struct, or a def. Anything else is this run's bindings' business.
 pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
     ops::signature(op).is_some()
         || root.ctors.contains_key(op)

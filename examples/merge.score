@@ -1,0 +1,20 @@
+# 两条惯用法：扇入与兜底臂
+# 扇入：一个端口几条入边，每来一次算一次——这就是「或」
+a = lit(value: 3)
+b = lit(value: 4)
+total = add()
+a -> total<a|>
+b -> total<b|>
+print(value: total)
+
+# 兜底臂：条件都不成立时，值交给 `[*]`；没有 `[*]` 就哪也不去（那就是「这一轮不做」）
+x = lit(value: 2)
+y = lit(value: 9)
+mid = print()
+rest = print()
+x -[out > 5]-> mid<value|>
+x -[out < 0]-> mid<value|>
+x -[*]-> rest<value|>
+y -[out > 5]-> mid<value|>
+y -[out < 0]-> mid<value|>
+y -[*]-> rest<value|>

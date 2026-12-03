@@ -13,8 +13,6 @@ pub enum Tok {
     Branch,
     CondOpen,
     CondClose,
-    /// `[*]` in argument position: the default arm of a `match`.
-    StarArm,
     /// `[` … `]` around a list written out: `lit(value: [1, 2])`.
     LBracket,
     RBracket,
@@ -74,7 +72,6 @@ pub fn spelled(tok: Option<&Tok>) -> String {
         Tok::Branch => "`-->`".to_string(),
         Tok::CondOpen => "`-[`".to_string(),
         Tok::CondClose => "`]->`".to_string(),
-        Tok::StarArm => "`[*]`".to_string(),
         Tok::LBracket => "`[`".to_string(),
         Tok::RBracket => "`]`".to_string(),
         Tok::Lt => "`<`".to_string(),
@@ -236,8 +233,9 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 // `-[…]->` starts at the `-`; a bare `[*]` is the default arm
                 // of a `match`; any other `[` opens a list written out.
                 if src[i..].starts_with("[*]") {
-                    out.push((line, Tok::StarArm));
-                    i += 3;
+                    return Err(format!(
+                        "line {line}: `[*]` is the fallback arm of an edge, not an argument: `c -[*]-> p<value|>`"
+                    ));
                 } else {
                     out.push((line, Tok::LBracket));
                     i += 1;

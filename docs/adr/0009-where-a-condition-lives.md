@@ -55,6 +55,7 @@
 
 - `examples/recursion.score`、`mutual.score`：门控只用边。
 - `examples/match.score`、`visitor.score`、`default_arm.score`、`policy.score`：分派只用 `|=`，穷尽性与默认臂齐备。
+- `examples/merge.score`：扇入（一个端口几条入边）与兜底臂（`[*]` 接住没命中的值，没有兜底就哪也不去）。
 - 测试：`a_guard_dispatches_on_the_tag`、`a_port_that_tests_cases_accounts_for_every_one`、`a_guarded_port_may_have_no_fallback_and_then_the_value_goes_nowhere`、`a_node_fires_only_when_every_input_has_arrived`。
 
 ## 相关记录

@@ -339,7 +339,7 @@ fn a_run_is_the_same_run_twice() {
         assert_eq!(once, twice, "{name}: two runs of one program differ");
         compared += 1;
     }
-    assert_eq!(compared, 42, "the corpus changed size: {compared} compared");
+    assert_eq!(compared, 43, "the corpus changed size: {compared} compared");
     assert_eq!(
         unruly,
         vec!["roll.score".to_string()],
@@ -633,7 +633,7 @@ fn every_example_runs() {
     names.sort();
     assert_eq!(
         names.len(),
-        44,
+        45,
         "the corpus changed size, which is fine — change this number: {names:?}"
     );
 

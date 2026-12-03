@@ -475,8 +475,8 @@ pub fn port_names<T: std::fmt::Display>(ins: &[(T, Ty)]) -> String {
 }
 
 /// Every operator the table holds, in order. `input` and `param` are node kinds
-/// rather than things a step computes, and `match` is handled outside the table,
-/// so the list in the README is this without those two and with `match`.
+/// rather than things a step computes, and a container is handled outside the
+/// table, so the list in the README is this without those two.
 pub fn names() -> Vec<&'static str> {
     table().keys().copied().collect()
 }
