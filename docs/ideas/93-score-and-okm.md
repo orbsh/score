@@ -14,7 +14,7 @@
 
 ## 作为查询语言
 
-- **图是逻辑/物理计划**：节点是算子，list 进 list 出。行级工作留在节点内——容器不是给表的，百万行逐元素调度不可行（[88](88-containers-and-joins.md) 的逐元素模式用于几十到几百个元素）。
+- **图是逻辑/物理计划**：节点是算子，list 进 list 出。行级工作留在节点内——容器不是给表的，百万行逐元素调度不可行（[ADR-0008](../adr/0008-the-shape-of-the-language.md) 的逐元素模式用于几十到几百个元素）。
 - **okm-query 已有的**：有序 scan 流上的 merge（外连接的一般形式）/ intersect / difference / union、group_by、galloping 的 intersect_seek；一跳 = 一次 scan。set 语义不是 multiset：配对展开留给调用方，避免 k² 物化。
 - **计划负责**：前缀与索引选择、limit / top-k 下推（okm-query 明说 LIMIT 切不断 k² 物化）、set join 的顺序。这些是优化器的事；图本身不做优化，别指望它自动重排。
 - **score 白送的两样**：可渲染（查询为什么这么跑）、可审计（每次查询一份 run 文档）。
@@ -38,6 +38,6 @@
 - **原子提交只在同 store 内成立**：跨 store 永远有一条幂等缝。
 - **查询优化器是新组件**：score 不提供；没有它，计划靠人（或 LLM）写。
 
-**冲突**：[88](88-containers-and-joins.md)（容器与 combine）、[90](90-types.md)（值类型与布局）、[85](85-graph-linearization.md)（编译与压实）、[92](92-streams-and-batches.md)（批 = list，不是流）、[87](87-binary-graph-is-the-artifact.md)（产物格式）。
+**冲突**：[ADR-0008](../adr/0008-the-shape-of-the-language.md)（容器与 combine、值类型与布局）、[85](85-graph-linearization.md)（编译与压实）、[ADR-0008](../adr/0008-the-shape-of-the-language.md)（批 = list，不是流）、[ADR-0007](../adr/0007-positioning-and-artifact.md)（产物格式）。
 
 **若改掉会动到**：源/汇节点、run 文档的存放位置、恰好一次的实现、查询前端。

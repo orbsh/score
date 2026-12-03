@@ -4,7 +4,7 @@
 
 **一句话**：纯进程内 Rust 的图，每步固定开销 30–100 ns、吞吐由节点本体决定；日志做成可配置就是耐久旋钮，LSM 让它批量且可查询，但 fsync 那条地板仍在。
 
-**动机**：能不能编成机器码、编出来快不快，另见 [99](99-compiling-to-assembly.md)——那边讲映射，这边讲解释器本身的常数。[94](94-value-proposition.md) 给了四层成本表，但那张表回答的是「能不能跑」，没回答两件事：和 Python 是什么关系，日志写进 LSM 之后地板还在不在。
+**动机**：能不能编成机器码、编出来快不快，另见 [99](99-compiling-to-assembly.md)——那边讲映射，这边讲解释器本身的常数。README 的「有多快」给了四层成本表，但那张表回答的是「能不能跑」，没回答两件事：和 Python 是什么关系，日志写进 LSM 之后地板还在不在。
 
 **形态**：
 
@@ -65,6 +65,6 @@
 - **LSM 的读路径多一层**：memtable → L0 → …；热尾部通常在 memtable，冷读才走盘。
 - **具体数字依赖盘与文件系统**：NVMe / consumer SSD、ext4 / btrfs，差一倍以上是常态；上表是量级，不是承诺。
 
-**冲突**：[94](94-value-proposition.md)（价值主张里的四层成本表）、[85](85-graph-linearization.md)（压实）、[93](93-score-and-okm.md)（同批提交）、[92](92-streams-and-batches.md)（批的粒度就是延迟的粒度）。
+**冲突**：README 的「它填的那一格」（README 的「有多快」：四层成本表）、[85](85-graph-linearization.md)（压实）、[93](93-score-and-okm.md)（同批提交）、[ADR-0008](../adr/0008-the-shape-of-the-language.md)（批的粒度就是延迟的粒度）。
 
-**若改掉会动到**：94 的速度表、[91](91-constants-and-config.md) 的配置项、93 的恰好一次实现。
+**若改掉会动到**：README 的速度表、[ADR-0008](../adr/0008-the-shape-of-the-language.md) 的配置项、93 的恰好一次实现。

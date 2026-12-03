@@ -83,6 +83,6 @@ Rust 的皮会让人期待「编译器替我管生命周期」。这里没有那
 - **零参调用与名字同形**：`f` 是调用还是值，靠「函数只有闭包一种形态」这条语义分开（[16](16-methods-are-not-values.md), [18](18-named-functions.md)）——名字在值位置被读成一次零参调用，所以零参函数的返回值不能与同名绑定共存。
 - **`for` 是糖**：它展开成 `.each`，所以循环体内不能构造控制流之外的返回值（[59](59-single-expansion-target.md) 只认一个展开目标）。
 
-**冲突**：[12](12-arity-grouping.md)（不加括号 arity 分组）、[19](19-block-as-arg.md)（尾块站实参位）、[13](13-infix-by-spelling.md)（首字符挂档 vs Rust 的优先级表）、[18](18-named-functions.md)（函数不挂容器）、[21](21-unified-dot-access.md)（点只有一种读法，与 `::` 分工）、[71](../71-kdl-surface-syntax.md)（KDL 当表面）、[81](81-scala-surface.md)（同一层皮的另一个答案：Scala 形、花括号、扩展方法）。[82](../82-graph-is-the-semantics.md)：本条的表面是叶子的表面，不再是整程序的表面。
+**冲突**：[12](12-arity-grouping.md)（不加括号 arity 分组）、[19](19-block-as-arg.md)（尾块站实参位）、[13](13-infix-by-spelling.md)（首字符挂档 vs Rust 的优先级表）、[18](18-named-functions.md)（函数不挂容器）、[21](21-unified-dot-access.md)（点只有一种读法，与 `::` 分工）、[71](../71-kdl-surface-syntax.md)（KDL 当表面）、[81](81-scala-surface.md)（同一层皮的另一个答案：Scala 形、花括号、扩展方法）。[82](../../adr/0007-positioning-and-artifact.md)：本条的表面是叶子的表面，不再是整程序的表面。
 
 **若改掉会动到**：语法总表的每一个示例、[11](11-method-chain-primitive.md) 的调用形态、[12](12-arity-grouping.md)、[13](13-infix-by-spelling.md) 的表、[19](19-block-as-arg.md)、[21](21-unified-dot-access.md) 的示例、[25](25-decorators-as-tags.md) 的记法、[42](../42-path-segments.md) 的字面量形态、[56e](56e-drop-under-arena.md) 与 [56f](56f-concurrency-region-tree.md) 的示例、[66](66-iteration-protocol.md) 的 `for`。

@@ -4,7 +4,7 @@
 
 ## 背景
 
-`score-core` 今天同时装着两件事：文本一侧（`lexer`、`parser`、`validate` 里依赖原文的措辞）与引擎一侧（`ast`、`exec`、`journal`、`ops`、`methods`、`value`）。而语言的主张是「图是本体，文本只是一个来源」（[../ideas/87-binary-graph-is-the-artifact.md](../ideas/87-binary-graph-is-the-artifact.md)）——引擎只需要图格式，文本怎么来不该是它的问题。
+`score-core` 今天同时装着两件事：文本一侧（`lexer`、`parser`、`validate` 里依赖原文的措辞）与引擎一侧（`ast`、`exec`、`journal`、`ops`、`methods`、`value`）。而语言的主张是「图是本体，文本只是一个来源」（[../ideas/87-binary-graph-is-the-artifact.md](0007-positioning-and-artifact.md)）——引擎只需要图格式，文本怎么来不该是它的问题。
 
 ## 裁决
 
@@ -52,5 +52,5 @@
 ## 相关记录
 
 - [../PLAN.md](../PLAN.md) §计划。
-- [../ideas/87-binary-graph-is-the-artifact.md](../ideas/87-binary-graph-is-the-artifact.md)：为什么文本只是来源。
+- [../ideas/87-binary-graph-is-the-artifact.md](0007-positioning-and-artifact.md)：为什么文本只是来源。
 - [0001](0001-a-name-is-a-method.md)：引擎怎么回答图里的每一个名字。

@@ -6,7 +6,26 @@ A graph-first language: the language is a binary graph, and text is one source t
 
 Design: [docs/ideas/](docs/ideas/README.md) — one document per idea; retired ones live under docs/ideas/retired/ (written in Chinese). Decisions: [docs/adr/](docs/adr/README.md) — one ruling per document, with what it excludes and how it is checked. The pre-split long draft stays at [docs/design.md](docs/design.md) as history.
 
-Positioning: [docs/ideas/94-value-proposition.md](docs/ideas/94-value-proposition.md) — code generation is cheap now, so the cost that decides is the cost of a wrong step; a statically checked, resumable, parallel plan is the layer that bash and Python glue do badly.
+## The gap it takes
+
+Three facts, in order. Code generation is cheap now, so the cost that decides is the cost of a wrong step. A static language shortens that loop to one compile: errors appear at build time, worded precisely, and a model can read them — which is why, for code whose specification is already clear, a model plus Rust costs less than a model plus Python. That is not a win for the language, it is a win for checking. Python keeps two places: exploration, while the specification is still forming, and libraries that only exist behind a Python SDK. Both stay; neither is a reason to write the orchestration layer in Python.
+
+The gap is coarse-grained work that crosses tools, waits, resumes, runs in parallel, and has to be read by a person. bash has no types, cannot pause, cannot run two things at once. Python can, but checkpoints, concurrency and state are each a library to choose and wire. The heavy end is not it either: Temporal needs a service and an SDK, and its activities are code; Argo runs one pod per step, seconds each; n8n is low-code with its rules spread out into one JSON soup.
+
+Four properties both sides can have, at different cost:
+
+- **read and audit**: a picture is more direct. Text is a linear projection of a structure, so the reader — or the diagram — has to rebuild the structure; a graph *is* the structure, so what is audited and what is drawn are one thing.
+- **compose and decompose**: a function and a subgraph definition are the same idea. The difference is where the boundary lives: in text, "what may be changed" is discipline — an interface, a module convention; in a graph it is the artifact — the node table is the line between the core and the replaceable layer.
+- **pause and resume**: in text a pause point is "how far you managed to serialize", designed one at a time; in a graph it is a node boundary, the state is the value on each port, and the run document is the continuation.
+- **parallel and distributed**: values are immutable and a ready node runs, so parallelism is not written; in text it is libraries, ownership and scheduling.
+
+The other column is a bill too. Abstraction, expression and performance are what programming languages are for, and in a graph each has to be grown on purpose — subgraph definitions for abstraction, types and `validate` for expression, inlining and compaction for performance — and none reaches the depth of the other side. So the criterion is not "graphs are stronger" but "what is the layer you are writing": the layer that will be changed, read and replaced goes in the graph; the layer that needs abstraction and throughput stays in the nodes.
+
+**Low-code is not a direction to avoid; it is the main case.** Writing a program as a graph is low-code — drawing is debugging, and changing it is a new program, in one motion. What is worth avoiding is three faults of ordinary low-code: poor implementation; a promise that is not true ("you will not need to program"); and a representation that cannot be stored reliably, with the rules spread into one JSON soup that has to be patched by hand. Blender's geometry nodes are the counterexample — the idea is fine, the engineering is what differs.
+
+So the two things general low-code tools are blamed for become requirements here: text is optional — a graph does not exclude a text form (ADR-0008, and what this repository implements today) — and the store can be more reliable than text, because text is one total-order compression of a structure and a diff moves with the compression, while a graph in a database is a row whose diff is the structure's own. "Hard to keep in git" is not a property of low-code; it is a property of forcing a graph into a text file.
+
+Nor are the users one kind of person. The one who writes two hundred lines of bash can read and steer this graph; the one who does not write code can write it directly. The granularity of a graph is policy, and both stand on the same layer.
 
 ## Where it sits
 
@@ -16,7 +35,37 @@ Mechanism over policy, concretely: the engine does not embed a script that can d
 
 Two vantage points. **A flowgraph** is the inside predicate — steps, edges, scheduling, journal: what it is. **Policy** is the outside predicate — behaviour changes without touching the core, and the result stays readable, pausable, replaceable: what it is to the host. One artifact under two subjects, so "is this policy?" has no intrinsic answer. It is a relation, not a category.
 
-Two consequences. Turning a system into an operation table is work on the host side, not in this language — that is the adoption cost, and why a thin tool library is the ceiling of a first release (`73`). And what policy can say is bounded by the mechanism surface: a missing operation cannot be written at all, so it never fails in `validate` — people reshape the policy around what exists, and the policy comes out crooked.
+Two consequences. Turning a system into an operation table is work on the host side, not in this language — that is the adoption cost, and why a thin tool library is the ceiling of a first release (ADR-0007). And what policy can say is bounded by the mechanism surface: a missing operation cannot be written at all, so it never fails in `validate` — people reshape the policy around what exists, and the policy comes out crooked.
+
+## Why a model has an easier time
+
+Yes, with conditions.
+
+- **A program is data.** A graph is not a long function body, and generating structured data is more reliable than generating hundreds of lines of procedure. It can also be grown a piece at a time — a node added, an edge connected — with a checkable state in between, which is what a refusal can name. Editing is the same shape: a policy change is a node, an argument, an edge, not a patch applied to text. A text edit fails silently (the neighbouring line, the second match of the pattern, the indentation that carries meaning); a structural edit is refused by `validate`, and the model gets a located refusal instead of a plausible file. A policy can also be exported from a graph store and written back: rows, not files.
+- **Local checks.** Port types plus `validate` give compiler-style errors: deterministic, stably worded, in a short loop. It is the same dividend as the Rust compiler, for the same reason.
+- **A small surface.** No mutable state, no expressions outside an edge's condition, and a loop is a ring whose condition ends it rather than a `while`. Control branches at a port instead of falling through statements — several guarded arms out of one port, with `[*]` for "none held" — which is closer to a conditional jump than to a structured `if`. Few rules to hold in mind.
+- **The unit of reuse is a definition.** A subgraph defined once and referenced many times saves context and tokens — the direct payoff of storing definitions and instantiating them (ADR-0007).
+- **Readable back.** Rendering and source both come out of the same graph, so what a person reads and what a model reads are the same structure.
+- **The conditions.** The tool library has to be enumerable — its thickness is the floor of usefulness (ADR-0007) — and the wording of a refusal has to be stable, because a loop that rewords its error every time is a loop that cannot be closed. The leaf is still written by a person or a model, in Rust or Python, inside a node: that is the division of labour, not a failure of the language.
+
+## How fast
+
+Four layers. The magnitudes are estimates, not measurements:
+
+| layer | cost | what it is |
+| --- | --- | --- |
+| dispatch | sub-microsecond per step | table-driven, one dispatch, one readiness check; 10^6 steps/s and up in theory |
+| journal | 50–500µs per entry on NVMe | the real floor: 2k–20k steps/s; a spinning disk drops it to 200–2k; batched by wave, 10k–100k+ |
+| inside a node | tens of ns to µs | in-process Rust; a compacted pure region is the same order (`85`) |
+| an outside call | ms to s | decides the real throughput; a wait suspends and costs nothing — no thread, no memory |
+
+For scale: Temporal puts a service round trip and a write behind every activity (ms); Argo runs a pod per step (s); bash starts a process per step (ms). So the claim is not "faster than Rust" — it is "each step is cheap, waiting is free, and the journal is the only floor". Batching lowers that floor, and it is the same road as okm's batched commit (`93`).
+
+## What it costs
+
+- **A common word for a name.** Hard to own in search or as a mark, so a domain and an organization have to come first (ADR-0007).
+- **The same shelf as existing low-code tools.** CryEngine's Flow Graph, n8n and geometry nodes sit here, and a reader will apply their expectations. The distinctions are text optional, structure stored as data, audit and pause — not "not low-code".
+- **The speed table is an estimate.** Reporting numbers before measuring them is not allowed.
 
 ## Running the slice
 
@@ -135,14 +184,14 @@ leaf    the expression language, used at edge predicates                  this p
 
 Constraints that follow from the graph being the source of truth:
 
-- A subgraph's inside never connects to its outside except through its typed ports — otherwise collapsing it would hide edges and the drawing would lie (`84`). The line is enforced where the name is read: a body that reads a step from outside itself is refused as that, `a` is a step outside `f`'s body, one body cannot read another's names, the entry is not visible inside a body either, and a parameter is a name inside its own body — `x` is a parameter of `f`, not of `tall`, with the rest bound at the call site — none of them with the ordering sentence, which would only tell a reader to move a line that can never help.
-- A call is a node, and it runs its body in a frame of its own: no inlining at validate time, and no drawn-out expansion — the child is a frame, and frames are capped (1000), so a program that recurses without an arm that stops is refused by a cap rather than run to the end of memory (`83`, `57`).
+- A subgraph's inside never connects to its outside except through its typed ports — otherwise collapsing it would hide edges and the drawing would lie (ADR-0008). The line is enforced where the name is read: a body that reads a step from outside itself is refused as that, `a` is a step outside `f`'s body, one body cannot read another's names, the entry is not visible inside a body either, and a parameter is a name inside its own body — `x` is a parameter of `f`, not of `tall`, with the rest bound at the call site — none of them with the ordering sentence, which would only tell a reader to move a line that can never help.
+- A call is a node, and it runs its body in a frame of its own: no inlining at validate time, and no drawn-out expansion — the child is a frame, and frames are capped (1000), so a program that recurses without an arm that stops is refused by a cap rather than run to the end of memory (ADR-0008, `57`).
 - A `request` step may wait for days, so any lower artifact needs a resumable frame or the run document as its continuation (`85`).
-- The model is schematic's, extended in schematic — never a second parallel model — so a later engine replacement swaps `validate`/`ready`/`advance`, not the format (`87`).
+- The model is schematic's, extended in schematic — never a second parallel model — so a later engine replacement swaps `validate`/`ready`/`advance`, not the format (ADR-0007).
 
 ## The leaf
 
-The leaf is a pure expression language with one place in the model: an edge's `when` predicate (`x > 5`). The declaration door lowers a predicate to a selector node, so the kernel still only sees labels and `*`. Node arguments are literals or references — computation is drawn as nodes (`88`) — and whether arguments may also take expressions is a policy, not a mechanism.
+The leaf is a pure expression language with one place in the model: an edge's `when` predicate (`x > 5`). The declaration door lowers a predicate to a selector node, so the kernel still only sees labels and `*`. Node arguments are literals or references — computation is drawn as nodes (ADR-0008) — and whether arguments may also take expressions is a policy, not a mechanism.
 
 The expression surface is the one the earlier drafts described (a call is receiver + name + the arguments the declaration states; a type is data shape + a set of trait labels); the modules, traits and backend chapters do not apply. Evaluation belongs to the executor: a tree walk first, a bytecode evaluator only if measurement asks for one (`77`, `79`).
 

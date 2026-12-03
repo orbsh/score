@@ -37,6 +37,6 @@ def list(): Json = { ... }
 - **编译期跑任意代码**。即便有燃料与能力限制，构建时间仍可能被一个坏宏拖长；报错位置在宏内部，比手写代码难定位。
 - **两套展开层次要分清**：宏在语法层，产物再走 [59](59-single-expansion-target.md) 的单一展开目标。这是两层，不是两个目标；混起来写规则就会乘法增长。
 
-**冲突**：[25](25-decorators-as-tags.md)（内建语汇与用户宏的分界）、[26](26-python-decorators.md)（记法同源、语义不同：那条是运行期包装）、[57](../57-linear-compile.md)（线性变窄成「类型检查内线性」）、[58](58-whole-program.md)（宏不是链接进来的库，是同一程序里的函数）、[59](59-single-expansion-target.md)（宏是第二层展开）、[74](../74-asymmetric-payoff.md)（宏是被重新接纳的能力）。
+**冲突**：[25](25-decorators-as-tags.md)（内建语汇与用户宏的分界）、[26](26-python-decorators.md)（记法同源、语义不同：那条是运行期包装）、[57](../57-linear-compile.md)（线性变窄成「类型检查内线性」）、[58](58-whole-program.md)（宏不是链接进来的库，是同一程序里的函数）、[59](59-single-expansion-target.md)（宏是第二层展开）、[74](../../adr/0007-positioning-and-artifact.md)（宏是被重新接纳的能力）。
 
-**若改掉会动到**：[25](25-decorators-as-tags.md) 的语汇表、[57](../57-linear-compile.md) 的「无不动点」表述、[58](58-whole-program.md)、[74](../74-asymmetric-payoff.md)、[81](81-scala-surface.md)、语法总表，以及编译器必须内嵌 VM（[77](../77-bytecode-vm.md)）。
+**若改掉会动到**：[25](25-decorators-as-tags.md) 的语汇表、[57](../57-linear-compile.md) 的「无不动点」表述、[58](58-whole-program.md)、[74](../../adr/0007-positioning-and-artifact.md)、[81](81-scala-surface.md)、语法总表，以及编译器必须内嵌 VM（[77](../77-bytecode-vm.md)）。

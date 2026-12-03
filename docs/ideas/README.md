@@ -11,6 +11,7 @@
 - **不写否决理由，只写代价**。代价是「这么做的开销在哪」，不是「所以不该这么做」；同一条代价在另一份文档里可以是优点。
 - **示例按写作时的表面书写**。当前表面只在 [语法总表](../reference/syntax.md) 里冻结；想法文档里的片段只说明那一条想法，不与总表同步更新。
 - **允许空**。想法可以先只有一句话和一句动机，形态以后再补；空着比填一个假的定论好。
+- **支撑判断的论证要落盘**。判断落在 `adr/`，论证落在 `ideas/`；只在对话里说过一遍的对比或理由，等于没有——它下次不会出现在任何人的读路径上。
 
 ## 模板
 
@@ -31,30 +32,19 @@
 
 语义是一张二进制图：节点是操作，边是数据，run 是日志。
 
-- [82 图是语义，文本是它的表示](82-graph-is-the-semantics.md)
-- [87 二进制图是本体](87-binary-graph-is-the-artifact.md)
-- [83 子图即函数：签名、内联、没有调用栈](83-subgraph-is-a-function.md)
-- [84 折叠忠实：子图内部不得连到外部](84-folding-fidelity.md)
-- [88 容器与 combine：实例化的两个参数](88-containers-and-joins.md)
-- [89 边：端口到端口，一个值一次投递](89-edges.md)
-- [90 类型：标量、数组、记录与和](90-types.md)
-- [91 常量与配置：常量节点，覆盖在 run 创建时](91-constants-and-config.md)
-- [92 流与批：入口声明类型，不引入流原语](92-streams-and-batches.md)
-- [93 score 与 okm：查询语言与内置存储](93-score-and-okm.md)
-- [94 价值主张：AI 让写代码变便宜之后，编排层才是缺口](94-value-proposition.md)
-- [95 性能与耐久：导线很便宜，日志才是地板](95-performance-and-durability.md)
-- [96 语法 v0：连线为主体](96-syntax-v0.md)
-- [97 嵌入式规则：与 Lua 比](97-embedded-rules-vs-lua.md)
-- [98 eBPF 与流图：机制在核里，策略在图里](98-ebpf-and-flowgraphs.md)
-- [99 精确映射到汇编：能，但这不推出「更快」](99-compiling-to-assembly.md)
-- [85 图的线性化：顺序、跳转与可挂起帧](85-graph-linearization.md)
-- [73 不是通用语言，是协调语言](73-not-general-purpose.md)
-- [74 非对称收益：砍能力面，换每次操作](74-asymmetric-payoff.md)（判断「砍什么」的尺子）
-- [86 定名：score](86-name-score.md)
+已经裁定的不在这里：定位与产物见 [ADR-0007](../adr/0007-positioning-and-artifact.md)，语言的形状（表面、边、def、容器、类型、常量、入口）见 [ADR-0008](../adr/0008-the-shape-of-the-language.md)。这个目录只留还没定的、以及仍然可以争的。
+
 - [101 一步走出图：`invoke` 与宿主接缝](101-a-step-out-of-the-graph.md)
-- [103 Reflow 对照：图是产品的运行时，不是语言](103-reflow-and-the-graph-as-a-runtime.md)
 - [102 skill 是固态的，世界是液态的](102-skills-are-solid-the-world-is-liquid.md)
+- [103 Reflow 对照：图是产品的运行时，不是语言](103-reflow-and-the-graph-as-a-runtime.md)
 - [104 deck：轨道给空间，transport 给时间，键盘同时管两者](104-deck-tracks-and-the-keyboard.md)
+- [105 流程图不是程序的示意图，它就是程序](105-a-flowchart-is-the-program.md)
+- [85 图的线性化：顺序、跳转与可挂起帧](85-graph-linearization.md)（候选）
+- [93 score 与 okm：查询语言与内置存储](93-score-and-okm.md)（候选，未实现）
+- [95 性能与耐久：导线很便宜，日志才是地板](95-performance-and-durability.md)（候选）
+- [97 嵌入式规则：与 Lua 比](97-embedded-rules-vs-lua.md)（候选）
+- [98 eBPF 与流图：机制在核里，策略在图里](98-ebpf-and-flowgraphs.md)（候选）
+- [99 精确映射到汇编：能，但这不推出「更快」](99-compiling-to-assembly.md)（候选）
 
 候选： [100 条件是一次依赖：保护条件可以读运行期的值](100-a-guard-is-a-dependency.md) · [71 KDL 当图的文本前端](71-kdl-surface-syntax.md) · [78 宿主是游戏逻辑扩展](78-game-logic-extension.md) · [72 名字：ψ（旧名）](72-name-psi.md)
 
@@ -80,5 +70,5 @@
 
 ## 参考件
 
-- [语法总表](../reference/syntax.md)：纯表格与示例，不承载判断。现在只覆盖边谓词的表达式；整程序的表面（图的文本）未定。
+- [语法总表](../reference/syntax.md)：纯表格与示例，不承载判断。现在只覆盖边谓词的表达式；整程序的表面由 [ADR-0008](../adr/0008-the-shape-of-the-language.md) 裁定，尚未冻结进总表。
 - [拆分前的长文](../design.md)：`docs/design.md`，历史快照，与新文档冲突时以本目录为准。

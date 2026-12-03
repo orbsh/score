@@ -1,6 +1,6 @@
 # score：wasm 原生的方法链语言
 
-> **历史快照**：本文写于语义是方法链的时候。语义后来换成图（[ideas/82](ideas/82-graph-is-the-semantics.md)），名字定为 score（[ideas/86](ideas/86-name-score.md)）；与新文档冲突时以 `docs/ideas/` 为准。
+> **历史快照**：本文写于语义是方法链的时候。语义后来换成图（[ideas/82](adr/0007-positioning-and-artifact.md)），名字定为 score（[ideas/86](adr/0007-positioning-and-artifact.md)）；与新文档冲突时以 `docs/ideas/` 为准。
 
 > **状态**：设计草案（假想语言，未实现）。它依据的通用原则在 [现代编程语言设计](https://github.com/orbsh/wiki/blob/main/modern-language-design.md)，本文只写这门语言自己的取舍。
 
@@ -23,7 +23,7 @@ score 的目标不是通用语言，是同一份小产物落进三个宿主：
 
 ## 名字
 
-见 [ideas/86](ideas/86-name-score.md)：score，一份谱——静态、可读、可以排练与演出。
+见 [ideas/86](adr/0007-positioning-and-artifact.md)：score，一份谱——静态、可读、可以排练与演出。
 
 落盘一律 ASCII：`score run script.score`。
 

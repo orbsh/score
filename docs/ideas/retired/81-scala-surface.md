@@ -73,6 +73,6 @@ impl Shape {
 - **扩展方法增加一条名字解析路径**。同一个点可能落到自己的 `impl` 或外来模块的 `impl`，同名时的优先级要为 [21](21-unified-dot-access.md) 的「点只有一种读法」扩一条规则。
 - **隐式砍掉之后没有自动实例**。类型类实例要么手写、要么显式传；这在库作者那侧是负担，在读者那侧是透明。
 
-**冲突**：[75](75-rust-surface-syntax.md) 正面冲突（同一层皮的两个答案）、[12](12-arity-grouping.md)（不分括号的实参分组）、[19](19-block-as-arg.md)（尾块站实参位，本条取花括号）、[13](13-infix-by-spelling.md)（首字符定级，两边一致）、[21](21-unified-dot-access.md)（外来 `impl` 给点访问加了第二个来源）、[35](35-kinds.md) 与 [36](36-kind-inference.md)（HKT 把「种类参数」从派发用扩成真正的构造子参数，但仍拒绝种类推断）、[57](../57-linear-compile.md)（一阶匹配是一遍扫描内的匹配，不引入不动点）、[71](../71-kdl-surface-syntax.md)（KDL 当表面）。[82](../82-graph-is-the-semantics.md)：整程序的表面改成图的表示，本条降为叶子的表面。
+**冲突**：[75](75-rust-surface-syntax.md) 正面冲突（同一层皮的两个答案）、[12](12-arity-grouping.md)（不分括号的实参分组）、[19](19-block-as-arg.md)（尾块站实参位，本条取花括号）、[13](13-infix-by-spelling.md)（首字符定级，两边一致）、[21](21-unified-dot-access.md)（外来 `impl` 给点访问加了第二个来源）、[35](35-kinds.md) 与 [36](36-kind-inference.md)（HKT 把「种类参数」从派发用扩成真正的构造子参数，但仍拒绝种类推断）、[57](../57-linear-compile.md)（一阶匹配是一遍扫描内的匹配，不引入不动点）、[71](../71-kdl-surface-syntax.md)（KDL 当表面）。[82](../../adr/0007-positioning-and-artifact.md)：整程序的表面改成图的表示，本条降为叶子的表面。
 
 **若改掉会动到**：语法总表的每一个示例、[75](75-rust-surface-syntax.md)、[80](80-position-order.md) 的示例行、[22](22-three-containers.md)、[35](35-kinds.md)、[36](36-kind-inference.md)、[66](66-iteration-protocol.md) 的 `for`、[56e](56e-drop-under-arena.md) 与 [56f](56f-concurrency-region-tree.md) 的代码片段。

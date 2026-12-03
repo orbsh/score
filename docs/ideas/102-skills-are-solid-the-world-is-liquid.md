@@ -16,7 +16,7 @@
 
 三条不变量。每条都对应一个已经存在的机制，不是要新建的东西：
 
-- **身份**：图是值，带内容指纹（[87](87-binary-graph-is-the-artifact.md)）。日志头带指纹，续跑先核对「这份日志是不是这个程序跑出来的」。
+- **身份**：图是值，带内容指纹（[ADR-0007](../adr/0007-positioning-and-artifact.md)）。日志头带指纹，续跑先核对「这份日志是不是这个程序跑出来的」。
 - **检查**：两道门在跑之前把端口、守卫两侧的类型、def 与体的交界都否掉（[57](57-linear-compile.md)）。它不是「提前写」的产物，而是「每次写都要过」的东西，与什么时候写无关。
 - **记录**：journal 一趟一行，续跑靠 seq 前缀（[95](95-performance-and-durability.md)）。可暂停、可回放、可换机器接着走，都落在这一份日志上。
 
@@ -40,6 +40,6 @@
 - 生成出来的程序没有测试。所以「排练」比测试重要：同一张图跑一遍样例、journal 可回放、错在哪一行能指出来。
 - 「这一轮该写什么」的判断在 gravity 里，不在 score 里——那才是复杂度所在，语言只负责让判断的结果可检。
 
-**冲突**：[94](94-value-proposition.md)（同一个判断的另一半：AI 时代的缺口在编排层，不在生成）、[73](73-not-general-purpose.md)（不通用 = 能力面在随 run 来的表里，不在语法里）、[101](101-a-step-out-of-the-graph.md)（世界留在语言之外，所以世界必须能被描述）、[86](86-name-score.md)（谱每轮重写也还是谱，名字不冲突）。
+**冲突**：README 的「它填的那一格」（同一个判断的另一半：AI 时代的缺口在编排层，不在生成）、[ADR-0007](../adr/0007-positioning-and-artifact.md)（不通用 = 能力面在随 run 来的表里，不在语法里）、[101](101-a-step-out-of-the-graph.md)（世界留在语言之外，所以世界必须能被描述）、[ADR-0007](../adr/0007-positioning-and-artifact.md)（谱每轮重写也还是谱，名字不冲突）。
 
-**若改掉会动到**：[94](94-value-proposition.md) 的第一段、[73](73-not-general-purpose.md) 的落点、[101](101-a-step-out-of-the-graph.md) 对绑定表的依赖、PLAN 的 Phase 顺序（gravity / k10r 在什么位置）、README 的定位段。
+**若改掉会动到**：README 的「它填的那一格」 的第一段、[ADR-0007](../adr/0007-positioning-and-artifact.md) 的落点、[101](101-a-step-out-of-the-graph.md) 对绑定表的依赖、PLAN 的 Phase 顺序（gravity / k10r 在什么位置）、README 的定位段。

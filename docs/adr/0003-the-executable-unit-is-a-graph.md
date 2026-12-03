@@ -35,7 +35,7 @@
 
 - 不把 skill 目录当执行单位，也不做「把目录里的 skill 编成图」的转换器：目录是分发形态，不是能力模型。
 - 不做提前编好的组件目录（Reflow 那条路：88 个服务 codegen 成 6700 个 actor 模板）——世界在运行期出现，构建期不登记。
-- 不做 DAG：图带环，回边由条件结束，这是语言的一部分（[../ideas/89-edges.md](../ideas/89-edges.md)）。
+- 不做 DAG：图带环，回边由条件结束，这是语言的一部分（[../ideas/89-edges.md](0008-the-shape-of-the-language.md)）。
 
 ## 验收
 

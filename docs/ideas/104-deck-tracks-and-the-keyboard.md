@@ -44,6 +44,6 @@
 - **输入只有两样，别人要给就得先造出这两样**：deck 不认「谁在跑」，只认「一份图（节点、边、端口）」和「一段日志（每趟一行）」。今天只有 score 的 `journal` 是这个形状；prism 里要看 gravity 的那一步，前提是那一步也是 score 图、或者它先产出同样形状的日志——否则 deck 会变成一个只有 score 能喂的空壳。
 - **性能不重要是特权，不是设计**：调试模式可以慢，但如果它将来要当主编辑面，「2 万节点的图」就会从不可达变成目标。
 
-**冲突**：[94](94-value-proposition.md)（低代码是主场景，这里把它推到「图也可以是主编辑面」）、prism 的对话流（deck 是嵌在里面的一格，不是独立应用——所以它没有自己的窗口、菜单与文件，输入只有「一份图 + 一段日志」）、[96](96-syntax-v0.md)（文本表面仍在，deck 是第二条入口）、[87](87-binary-graph-is-the-artifact.md)（编辑作用于值，不是文件）、[102](102-skills-are-solid-the-world-is-liquid.md)（可检：编辑必须仍过两道门）。
+**冲突**：README 的「它填的那一格」（低代码是主场景，这里把它推到「图也可以是主编辑面」）、prism 的对话流（deck 是嵌在里面的一格，不是独立应用——所以它没有自己的窗口、菜单与文件，输入只有「一份图 + 一段日志」）、[ADR-0008](../adr/0008-the-shape-of-the-language.md)（文本表面仍在，deck 是第二条入口）、[ADR-0007](../adr/0007-positioning-and-artifact.md)（编辑作用于值，不是文件）、[102](102-skills-are-solid-the-world-is-liquid.md)（可检：编辑必须仍过两道门）。
 
-**若改掉会动到**：PLAN 的 Phase 顺序（trace 回调变成 deck 的前置）、`score-cli` 的 `--trace`（同一个数据，两种消费）、[96](96-syntax-v0.md) 关于「文本是主表面」的措辞。
+**若改掉会动到**：PLAN 的 Phase 顺序（trace 回调变成 deck 的前置）、`score-cli` 的 `--trace`（同一个数据，两种消费）、[ADR-0008](../adr/0008-the-shape-of-the-language.md) 关于「文本是主表面」的措辞。

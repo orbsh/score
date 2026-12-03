@@ -45,6 +45,6 @@ Cilium 已经在从策略模型生成 eBPF：那一步本来就是编译器，�
 - **不能做的要早说**：数据面做不到就是做不到，文档不能留「也许能」的暗示。
 - **没有生态**：clang 那一套不会为图让路。
 
-**冲突**：[73](73-not-general-purpose.md)（协调语言）、[82](82-graph-is-the-semantics.md)（执行模型）、[87](87-binary-graph-is-the-artifact.md)（本体）、[95](95-performance-and-durability.md)（trace 与 journal 分层）。
+**冲突**：[ADR-0007](../adr/0007-positioning-and-artifact.md)（协调语言、执行模型与本体）、[95](95-performance-and-durability.md)（trace 与 journal 分层）。
 
-**若改掉会动到**：宿主 API（挂载点与 maps 的绑定方式）、渲染的策略视图、[94](94-value-proposition.md) 的对外说法。
+**若改掉会动到**：宿主 API（挂载点与 maps 的绑定方式）、渲染的策略视图、README 的「它填的那一格」 的对外说法。

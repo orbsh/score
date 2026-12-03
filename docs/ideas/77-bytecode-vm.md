@@ -42,4 +42,4 @@
 
 **冲突**：[51](51-standard-wasm.md)（产物不再是标准 wasm）、[52](retired/52-no-optimizer.md)（解释器就是"没有下游编译器"的形态，"无优化器"的前提随之变化）、[61](retired/61-three-hosts.md)、[54](retired/54-wasm-gc.md) / [55](retired/55-own-gc.md) / [56](56-hierarchical-arena.md)（对象模型）。与 [79](79-batch-opcodes.md) 是前提关系。
 
-**若改掉会动到**：[51](51-standard-wasm.md)、[52](retired/52-no-optimizer.md)、[61](retired/61-three-hosts.md)、[62](62-byte-boundary.md)（边界从 wasm 导入表变成 VM 导入表）、[53](retired/53-cranelift.md)（native 产物改为字节码 + 可选 JIT）、整个编译与后端章节、[73](73-not-general-purpose.md) 的性能优先级排序。
+**若改掉会动到**：[51](51-standard-wasm.md)、[52](retired/52-no-optimizer.md)、[61](retired/61-three-hosts.md)、[62](62-byte-boundary.md)（边界从 wasm 导入表变成 VM 导入表）、[53](retired/53-cranelift.md)（native 产物改为字节码 + 可选 JIT）、整个编译与后端章节、[ADR-0007](../adr/0007-positioning-and-artifact.md) 的性能优先级排序。
