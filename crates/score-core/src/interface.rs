@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 use crate::ast::Graph;
 use crate::exec::is_program_op;
-use crate::value::{Ty, json_string};
+use crate::value::{Ty, Value, json_string};
 
 /// One operation a program names that the language does not implement, with the
 /// port names the text gives it. Types are the text's: `score` has nothing to
@@ -66,11 +66,15 @@ fn collect(g: &Graph, into: &mut Vec<Needs>) {
 
 /// One parameter of an interface: a name, what it holds, whether it may be
 /// left out, and a sentence for whoever reads the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
     pub ty: Ty,
     pub optional: bool,
+    /// What the caller may assume when it leaves the parameter out. Printing it
+    /// is the difference between "you may omit this" and "omit it and get
+    /// `celsius`": a model choosing arguments cannot guess the second.
+    pub default: Option<Value>,
     pub doc: String,
 }
 
@@ -80,12 +84,22 @@ impl Param {
             name: name.to_string(),
             ty,
             optional: false,
+            default: None,
             doc: String::new(),
         }
     }
 
     pub fn optional(mut self) -> Self {
         self.optional = true;
+        self
+    }
+
+    /// A parameter that may be left out, together with what it is when it is.
+    /// The two always travel together: a default on a required parameter would
+    /// say two contradictory things about the same argument.
+    pub fn default(mut self, v: Value) -> Self {
+        self.optional = true;
+        self.default = Some(v);
         self
     }
 
@@ -98,7 +112,7 @@ impl Param {
 /// What a host answers under one name: the facts a function-calling tool
 /// definition holds, in the same order. A caller builds these from its own
 /// table and can then render them for a model, a schema consumer, or a person.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Interface {
     /// The name the graph writes — the node's op, nothing else.
     pub name: String,
@@ -173,11 +187,18 @@ impl Interface {
             }
             props.push_str(&json_string(&p.name));
             props.push(':');
-            props.push_str(&ty_schema(&p.ty));
+            // The structure first, then what a reader needs to fill it in.
+            let mut schema = ty_schema(&p.ty);
+            if !p.doc.is_empty() {
+                schema = with_field(&schema, "description", &json_string(&p.doc));
+            }
+            if let Some(v) = &p.default {
+                schema = with_field(&schema, "default", &v.to_json());
+            }
+            props.push_str(&schema);
             if !p.optional {
                 required.push(&p.name);
             }
-            let _ = &p.doc;
         }
         props.push('}');
         let mut out = String::from("{\"type\":\"object\",\"properties\":");
@@ -192,6 +213,15 @@ impl Interface {
         out.push_str("]}");
         out
     }
+}
+
+/// One more field inside a schema object that is already written: the schema is
+/// built as text, so a field goes in before the closing brace.
+fn with_field(schema: &str, key: &str, value: &str) -> String {
+    let head = schema.strip_suffix('}').unwrap_or(schema);
+    // `Any` is written `{}`, and `{,"description":…}` is not JSON.
+    let comma = if head.ends_with('{') { "" } else { "," };
+    format!("{head}{comma}\"{key}\":{value}}}")
 }
 
 /// A score type as JSON Schema. `Any` is `{}` — the honest encoding of "the text

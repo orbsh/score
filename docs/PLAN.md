@@ -1,6 +1,6 @@
 # PLAN：这张图现在是什么，还差什么
 
-设计与裁决在 [ideas/](ideas/README.md)；这个文件记实施终态——已经是什么、还没有什么。写法上的规矩：记当前事实，过时的删掉而不是在后面补一句修正；两遍检查能拦下的错误，不该留到运行期。
+设计与动机在 [ideas/](ideas/README.md)，裁决在 [adr/](adr/README.md)；这个文件记实施终态——已经是什么、还没有什么。写法上的规矩：记当前事实，过时的删掉而不是在后面补一句修正；两遍检查能拦下的错误，不该留到运行期。
 
 ## 原则
 
@@ -18,7 +18,8 @@
 - **一个名字就是一个方法**：每个节点写的名字交给 `Methods`——一叠方法表，按加入顺序问，先匹配先答。语言自己的算子是最底一层 `Std`（`Methods::std()`），所以「算子」与「工具」在语言里没有区别，`run` / `run_from` / `resume` 的默认表就是它。
 - **层**：`MethodTable { signatures() -> Vec<Interface>, invoke(name, ports) -> Result<Value, String> }`，每个 `Interface` 是名字（可以是 glob：`*`、`?`）、参数（名 + 类型）、返回类型、出端口、描述。`.layer(t)` 可重复叠，先加的遮盖后加的；`.fallback(t)` 是最后一层的糖，它声明的接口通常是单个 `*`、没有参数，前面都没答的就落到它——所以不需要 `method_missing` 这个钩子：`invoke` 本来就收到名字，「负责剩下的」天然是一个层。`deny(pattern)` 把名字标成本表不提供，匹配时跳过、继续往下落（沙箱用）；彻底禁止由 fallback 按名拒绝。
 - **语言不问存在**：解析接受任何名字（`unknown operator or def` 这条拒绝没有了），校验不查存在（`ports()` 说不出来的按「参数名 → `Any`、出端口 → `Any`」），执行时问表——没有层匹配就是表的话（`no method \`x\` in this table`），由驱动层补上节点与行号。所以 score 内部不处理「工具不存在」，它当作都存在；调用方才知道，缺了就停或对外报错，能恢复就续跑，score 无感。
-- **调用方侧的工具**（保留，但不是接缝）：`needs(g) -> Vec<Needs{op, ports, out}>` 描述程序要什么；`interface::{Param, Interface}` + `to_json_schema()` / `to_tool_calls(&[Interface])` 描述调用方带来什么；`Value::from_json` / `to_json` 是非 Rust 宿主的门（浮点按名拒绝，语言只有整数）。解释器一样都不读。
+- **调用方侧的工具**（保留，但不是接缝）：`needs(g) -> Vec<Needs{op, ports, out}>` 描述程序要什么；`interface::{Param, Interface}` + `to_json_schema()` / `to_tool_calls(&[Interface])` 描述调用方带来什么（每个参数的 `description` 与 `default` 都印进 JSON Schema；带默认值的参数自动不进 `required`）；`Value::from_json` / `to_json` 是非 Rust 宿主的门（浮点按名拒绝，语言只有整数）。解释器一样都不读。
+- **接口列表能导出，但还没有命令行的出口**（见 [adr/0001](adr/0001-a-name-is-a-method.md) §6）：`needs(g)` 说程序要什么，`Interface::to_json_schema()` 与 `Interface::to_tool_calls(&[…])` 把「调用方能给什么」印成 JSON Schema / LLM tool-call 格式——两者都在库这一层落地，由 `a_caller_can_describe_what_it_brings_and_read_json_back` 守着。缺的是出口：`score` 只有 `validate`/`graph`/`source`/`run`，没有任何子命令把这两份 JSON 打出来，所以今天要拿到它们得写 Rust。另外 `needs` 与表的 `Interface` 从来没有对过一次（`interface.rs` 写明解释器不比，这是调用方的事）——「程序说它要什么、宿主说它能给什么」这两句话在跑之前对齐，正是 102 那条「每轮现写、写完可检」所依赖的一步，现在没有地方做。
 - 方法表挂在 `Frame` 上而不是一路传参，所以 `def` 的体里的步骤与调用方走同一叠表（子帧复制父帧的 `methods`）；续跑用 `resume_with(…, &methods)`，同一份 run 用同一叠表。值照常进 journal，重放不重算。
 - 守它的是 `a_step_the_table_lacks_is_the_tables_answer_at_the_firing`（std 没有 `recall` 时按名失败并带节点、死路径上的陌生名字不花代价、叠一层后值继续往下流且一次发火一次调用）、`layers_shadow_each_other_and_the_fallback_takes_the_rest`（`http.*` 第一层、`len` 落 std、陌生名字落 `*`、deny 后落空）与 `a_caller_can_describe_what_it_brings_and_read_json_back`（`needs` → `Interface` → `to_tool_calls`，`from_json` 往返与浮点拒绝）。`examples/bound.score` 用 `AnyLayer` 叠在 `std` 上跑；`score-cli` 只带 `std` 与下面的 `rand` 集合，所以它在两处语料测试里以 `no method \`recall\`` 失败——这是 CLI 的真实行为。
 - **`rand` 是一个集合，不是算子**：`rand.int(lo, hi)`（左闭右开，`hi <= lo` 报错）与 `rand.pick(of)`（空表报错）装在 `collections::Rand` 里，是一个 `MethodTable`，由调用方叠在 `std` 之上；`Rand::seeded(u64)` 给可复现的序列，`Rand::new()` / `default()` 用系统时间的纳秒，生成器是 xorshift64*，状态只有一个 `u64`，没有引入 `rand` 依赖。`signatures()` 声明这两条接口（`Int`、`Int` → `Int`，`List<Any>` → `Any`），所以 `validate_with` 会给节点定端口类型；`out_port` 留空，出端口就是节点自己的。CLI 的表因此是 `Methods::std().layer(collections::Rand::new())`，`validate_with`、`run_from_methods`、`resume_with` 都用这一叠。守它的是 `the_rand_collection_is_a_layer_the_language_does_not_carry`（`std` 不声明而叠上后有声明、两次 `rand.int` 都落在半开区间里、`rand.pick` 取到表里的元素、空表与空区间的错都点方法名）与 CLI 的 `the_command_line_brings_the_rand_collection`（临时文件跑 `rand.int`，数在区间里）。
@@ -82,7 +83,7 @@
 - **Phase 2 validate**：节点名唯一、算子存在、端口存在且类型匹配、条件里只点源节点的出口、同一源端口的条件分支必须有 `[*]` 兜底且不与无条件边混用、环的回边必须带条件、边上的类型、def 体的图也查。每条错误一个测试，措辞钉死。
 - **Phase 3 执行**：单线程工作表；节点入参齐了就发火，出口值按守卫投递；运行结束时报告还压着到达的节点（`Run.waiting`，CLI 打成 `waiting:` 一行：`collect` 缺几个、哪一边没来）。
 - **Phase 4 CLI**：`score validate|graph|source|run`；`run` 带 `--trace`、`--in name=value`、`--journal <path>`、`--resume <journal>`；退出码 0 成功、1 解析/校验/执行错误、2 用法错误。
-- **验收现状**：197 测试（smoke 168 + cli 26 + nonsense 3）、clippy `-D warnings` 0、43 个 example 全绿，且每个 example 记日志后原地续跑都是 0 步——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
+- **验收现状**：204 测试（smoke 174 + cli 27 + nonsense 3）、clippy `-D warnings` 0、44 个 example 全绿，且每个能跑的 example 记日志后原地续跑都是 0 步（`invoke.score` 无宿主，由两条语料测试按名拒绝，见上）——两条都在测试里：`every_example_runs`（带入口的五份由测试给值，断的是「跑得起来且发过火」）与 `every_example_round_trips_through_source`（导出再读回指纹相同），所以换机器跑 `cargo test` 就够了，不必再手工扫一遍。
 
 ## 语言表面
 
@@ -158,6 +159,14 @@
 - 条件永不失败的环（service run）未做；1000 帧、100 万次发火、1024 个排队值是安全网，不是设计目标。
 - `match` 不接受类型为 `Any` 的值。
 - 环的条件读不到运行期的值：条件比的是「箭头离开的那个节点的端口」对字面量或 `const`，所以 `len(xs)` 这类按数据决定停不停的界写不出来（报文已说清这条规则，不再只说「不是端口」）。要按数据停，得让条件读到别处来的值——候选方案 [100 条件是一次依赖](ideas/100-a-guard-is-a-dependency.md)；在那之前，环只能用常量或字面量收尾，按数据处理用容器（`map` / `fold` / `filter`）。
+
+## 计划（未实施）
+
+- **并行：没有依赖的节点同时发火**（裁决 [adr/0004](adr/0004-the-execution-point-is-replaceable.md)）。今天是一趟一个动作：`drive` 每轮问 `next_action(f, g, cursor)` 要**一个**动作，`cursor` 在节点表上走一遍，走完靠 `fired_in_pass` 决定要不要再来一趟。判定「此刻哪些节点可跑」本身不难：端口都有值、`zip`/`collect` 的队列够、守卫能判——每趟全扫 O(V+E)，做成增量（值落到槽上时给下游加一个计数）也是 O(E)。难的不是这个检测，是三件别的事：(i) 同一趟内的顺序今天是语义的一部分——`collect`/`zip` 的到达顺序、`print` 的输出顺序、`cursor` 保证「刚发火的节点不会在本趟再发火」；(ii) 守卫是运行期依赖（[100](ideas/100-a-guard-is-a-dependency.md)），静态图看不出谁依赖谁，所以「无依赖」只能按此刻的值判；(iii) `Entry.seq` 是续跑的依据，并行之后日志顺序仍须唯一——要定一个合并顺序（趟号 + 节点在表里的下标），否则 resume 与指纹都失去意义。
+- **分布：按并行度分配工作节点**（同上一条 ADR）。图是值、有指纹，可以整张发过去；把「执行一个动作」从本地调用换成「把（节点、端口值、方法名）发给工作节点、拿回值」就是分布。合并顺序与日志仍由驱动侧定，工作节点只算值——确定性留在驱动侧，工作节点可以随时换、随时加。
+- **扩展点今天就留**（[adr/0004](adr/0004-the-execution-point-is-replaceable.md)）：`drive` 里「取一个动作 → 执行它」这一对收成可替换的一层——`next_actions()` 返回本趟所有可跑的动作（今天只取第一个），`Executor::run(action)` 负责「执行并交回结果」（今天是内联调用 `eval_node`，将来是发消息）。今天没有线程可开，所以这不是「把开线程的地方抽象出来」，而是先把**唯一的执行点**做成接口；不做这一步，将来动的是调度器本身。
+- **core 与文本前端分开：引擎吃图格式，`score-lang` 做文本**（裁决 [adr/0005](adr/0005-the-engine-eats-the-graph-format.md)）。`score-core` 今天同时装着 lexer/parser/validate（文本一侧）与 ast/exec/journal/ops（引擎一侧）。方向是引擎只认图格式，文本→图的外部工具叫 `score-lang`，依赖单向（`score-lang` → `score-core`，反过来不成立）。搬的时候有一处不显然：`validate` 里一批拒绝句的措辞依赖「读者写的原文与行号」，拆开后引擎只该说图的事实；把图写回文本的 `render` / `source` 属于 `score-lang`。这是计划，不动代码。
+- **journal 的存储后端**（裁决 [adr/0006](adr/0006-the-journal-store-is-an-interface.md)）：现在是一份 JSON Lines 加指纹头。候选是 okm-series 这类时序存储，但 journal 的读法是「从头重放到 seq」——全序前缀，不是时间窗口查询；要存的是结构化 `Value`，不是数值列。可执行的判据四条：(a) 追加写、(b) 按 seq 全序读回任一前缀、(c) 带指纹头与版本号、(d) 一条 run 一个名字。满足就够接，不满足就造一个类似的——先在 score 里定 `JournalStore`（`append(entry)` / `read_prefix(seq)` / `header()`），今天的实现是文件，后端以后换。
 
 ## 验收总览
 

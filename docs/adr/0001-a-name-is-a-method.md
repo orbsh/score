@@ -65,6 +65,12 @@ Methods::new()
 
 今天宿主可以阻塞（载体在阻塞线程上跑，`ctx.invoke` 就这么做）。下一步是 `Answer::{Value, Pending}` + `resume_value(run, token, value)`：run 带 token 停下、进 journal，答案回来再续。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。
 
+### 6. 接口的导出（2026-12-02 补充）
+
+`Interface` 是这条裁决里「调用方能给什么」的形状，导出的两种写法都在库里：`to_json_schema()`（单个工具定义）与 `to_tool_calls(&[…])`（OpenAI 形状的列表）。每个参数的 `description` 与 `default` 都印出去——带默认值的参数同时不进 `required`，因为「可以省略」与「省略了是什么」是两句话，模型需要后者。
+
+缺的是出口：`score` 只有 `validate` / `graph` / `source` / `run`，没有任何子命令把这两份 JSON 打出来，今天要拿到它们得写 Rust。`needs`（程序要什么）与表的 `Interface`（宿主能给什么）也从来没有对过一次——解释器不比，这是调用方的事，但调用方目前也没有工具可比。
+
 ## 后果
 
 - **没有编译期存在性检查**：名字错了在发火时才失败。这是"语言不知道表"的必然，也是调用方用 `needs` 提前查的理由。

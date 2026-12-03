@@ -1849,7 +1849,9 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
     assert_eq!(len.params.len(), 1, "{len:?}");
     // std still runs through the stack: an arity error is std's own, from below
     // the network layer that did not claim the name.
-    let e = table.invoke("len", &BTreeMap::new()).expect_err("len needs an argument");
+    let e = table
+        .invoke("len", &BTreeMap::new())
+        .expect_err("len needs an argument");
     assert!(!e.contains("no method"), "{e}");
     assert_eq!(
         table.invoke("http.get", &BTreeMap::new()).unwrap(),
@@ -1870,9 +1872,11 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
 
     // And the whole thing on a graph: a program naming something the table has
     // never heard of still runs, because the fallback answers it.
-    let g = build(r#"x = anything(q: 1)
+    let g = build(
+        r#"x = anything(q: 1)
 x -> print
-"#);
+"#,
+    );
     let table = score_core::Methods::new().fallback(Tag("rest", vec!["*".to_string()]));
     let run = exec::run_with_methods(&g, false, &BTreeMap::new(), &table).expect("a fallback");
     assert_eq!(
@@ -5435,4 +5439,48 @@ out = id(v: hits)
         run.values.get(&("hits".to_string(), "out".to_string())),
         Some(&Value::Unit)
     );
+}
+
+#[test]
+fn a_parameter_carries_its_sentence_and_its_default() {
+    // A tool definition a model reads has to say what an argument is for and what
+    // it is when left out. Both facts were held on `Param` and neither reached the
+    // schema: `params_schema` dropped the sentence (`let _ = &p.doc;`) and there
+    // was no default to drop. `"you may omit this"` and `"omit it and get
+    // celsius"` are not the same instruction.
+    let it = score_core::Interface::new(
+        "get_weather",
+        vec![
+            score_core::Param::new("location", Ty::Text).doc("城市名，如：北京"),
+            score_core::Param::new("unit", Ty::Text)
+                .default(Value::Text("celsius".to_string()))
+                .doc("温度单位"),
+            score_core::Param::new("verbose", Ty::Bool).optional(),
+        ],
+        Ty::Text,
+    );
+    let json = it.to_json_schema();
+    assert!(
+        json.contains(r#""location":{"type":"string","description":"城市名，如：北京"}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""unit":{"type":"string","description":"温度单位","default":"celsius"}"#),
+        "{json}"
+    );
+    // A default means the argument may be left out; `verbose` has no default and
+    // is still not required, because `optional` says so on its own.
+    assert!(json.contains(r#""required":["location"]"#), "{json}");
+    // `Any` is `{}`, and a sentence on it must not come out as `{,"description":…}`.
+    let any = score_core::Interface::new(
+        "recall",
+        vec![score_core::Param::new("query", Ty::Any).doc("what to look for")],
+        Ty::Any,
+    );
+    let json = any.to_json_schema();
+    assert!(
+        json.contains(r#""query":{"description":"what to look for"}"#),
+        "{json}"
+    );
+    assert!(!json.contains("{,\"") && !json.contains("{,"), "{json}");
 }
