@@ -2086,6 +2086,26 @@ fn a_step_inside_a_body_is_still_the_hosts_to_answer() {
 }
 
 #[test]
+fn a_caller_reads_the_needs_as_json() {
+    // The list is the shape a caller composes against, so it is written the way a
+    // machine reads it — and it carries no types: names and ports are the text's,
+    // shapes are the caller's to declare (`Interface`).
+    let g = build("hits = recall(query: \"q\", k: 2)\nhits -> len -> print\n");
+    assert_eq!(
+        score_core::interface::needs_json(&score_core::needs(&g)),
+        r#"[{"op":"recall","ports":["k","query"],"out":"out"}]"#
+    );
+
+    // A program that asks for nothing says so, with an empty list rather than a
+    // missing line.
+    let g = build(include_str!("../../../examples/sum.score"));
+    assert_eq!(
+        score_core::interface::needs_json(&score_core::needs(&g)),
+        "[]"
+    );
+}
+
+#[test]
 fn a_step_the_table_lacks_is_the_tables_answer_at_the_firing() {
     // `recall` is not the language's: it is whatever the run's table puts under
     // that name. The parser reads it, the validator lets it stand, and the table

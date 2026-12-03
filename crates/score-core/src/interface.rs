@@ -70,6 +70,26 @@ fn collect(root: &Graph, g: &Graph, into: &mut Vec<Needs>) {
     }
 }
 
+impl Needs {
+    /// One need as JSON: the name, the ports the text wires it with, and the port
+    /// it answers on. No types — those are what the caller's own interfaces add.
+    pub fn to_json(&self) -> String {
+        let ports: Vec<String> = self.ports.iter().map(|p| json_string(p)).collect();
+        format!(
+            "{{\"op\":{},\"ports\":[{}],\"out\":{}}}",
+            json_string(&self.op),
+            ports.join(","),
+            json_string(&self.out)
+        )
+    }
+}
+
+/// The list as one document — what a caller reads to decide what it has to bring.
+pub fn needs_json(needs: &[Needs]) -> String {
+    let items: Vec<String> = needs.iter().map(|n| n.to_json()).collect();
+    format!("[{}]", items.join(","))
+}
+
 /// One parameter of an interface: a name, what it holds, whether it may be
 /// left out, and a sentence for whoever reads the list.
 #[derive(Debug, Clone, PartialEq)]

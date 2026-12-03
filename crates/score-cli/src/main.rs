@@ -2,18 +2,21 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
 
-use score_core::{Graph, Value, codec, collections, exec, journal, parser, render, validate};
+use score_core::{
+    Graph, Value, codec, collections, exec, interface, journal, parser, render, validate,
+};
 
-const USAGE: &str = "usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
+usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
+  needs     what the program asks the host for — name, ports, out port — as JSON
   source    the graph again as text, not the file you gave (a program round-trips to the same graph)
   run       run it; nothing is printed unless the program prints
   compile   write the graph as bytes, which is what the engine reads
@@ -151,7 +154,7 @@ fn main() -> ExitCode {
     // program the reader never asked to run.
     if !matches!(
         cmd.as_str(),
-        "validate" | "graph" | "source" | "run" | "compile"
+        "validate" | "graph" | "needs" | "source" | "run" | "compile"
     ) {
         eprintln!("unknown command `{cmd}`");
         return ExitCode::from(2);
@@ -219,6 +222,13 @@ fn main() -> ExitCode {
         }
         "graph" => {
             print!("{}", render::graph_text(&graph));
+            ExitCode::SUCCESS
+        }
+        "needs" => {
+            // The list the caller composes its layers against. It is a description
+            // of the program, not a claim about the world: nothing here says
+            // whether anybody answers a name.
+            println!("{}", interface::needs_json(&interface::needs(&graph)));
             ExitCode::SUCCESS
         }
         "source" => {

@@ -76,6 +76,7 @@ cargo run -p score-cli -- run examples/entry.score --in budget=3   # a program's
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # the graph as a listing
+cargo run -p score-cli -- needs examples/bound.score  # what the program asks the host for, as JSON
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the graph as bytes
 cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph

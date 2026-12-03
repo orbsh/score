@@ -76,6 +76,7 @@ cargo run -p score-cli -- run examples/entry.score --in budget=3   # 程序的�
 cargo run -p score-cli -- run examples/sum.score --journal /tmp/run.jsonl
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.jsonl --journal /tmp/run2.jsonl
 cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不保证能再解析
+cargo run -p score-cli -- needs examples/bound.score  # 程序要宿主提供什么，JSON
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写成字节
 cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读

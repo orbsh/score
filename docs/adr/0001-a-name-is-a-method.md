@@ -69,7 +69,7 @@ Methods::new()
 
 `Interface` 是这条裁决里「调用方能给什么」的形状，导出的两种写法都在库里：`to_json_schema()`（单个工具定义）与 `to_tool_calls(&[…])`（OpenAI 形状的列表）。每个参数的 `description` 与 `default` 都印出去——带默认值的参数同时不进 `required`，因为「可以省略」与「省略了是什么」是两句话，模型需要后者。
 
-缺的是出口：`score` 有 `validate` / `graph` / `source` / `run` / `compile`，但没有任何子命令把这两份 JSON 打出来，今天要拿到它们得写 Rust。`needs`（程序要什么）与表的 `Interface`（宿主能给什么）也从来没有对过一次——解释器不比，这是调用方的事，但调用方目前也没有工具可比。
+出口有了：`score needs <file>` 把 `needs` 印成 JSON——`[{"op":"recall","ports":["query"],"out":"out"}]`，文本与字节两种输入给同一个答案（`a_caller_reads_the_needs_as_json`、`the_needs_command_says_what_the_program_asks_for`）。`Interface` 那一侧仍是库函数（`to_json_schema` / `to_tool_calls`），没有子命令打印它。两边的对账仍然没有做过：解释器不比，这是调用方的事——现在调用方有左边那一半可读，右边那一半本来就在它手里，对账是它那边的两行代码。
 
 ## 后果
 

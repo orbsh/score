@@ -315,6 +315,7 @@ fn a_command_that_does_not_run_takes_no_run_flags() {
         ("validate", "--in=n=1"),
         ("graph", "--resume=x.jsonl"),
         ("compile", "--trace"),
+        ("needs", "--in=n=1"),
     ] {
         let (code, out, err) = run(&[cmd, &sum, flag]);
         assert_eq!(code, 2, "{cmd} {flag}: {err}");
@@ -629,6 +630,44 @@ fn a_call_body_follows_its_call_one_frame_deeper() {
 }
 
 #[test]
+fn the_needs_command_says_what_the_program_asks_for() {
+    // The list a caller composes its layers against, written as a document rather
+    // than a paragraph: this is the half of the tool a host actually reads. No
+    // types — those are the caller's to declare, and `validate_with` reads them
+    // back from the same interfaces.
+    let one = "[{\"op\":\"recall\",\"ports\":[\"query\"],\"out\":\"out\"}]\n";
+    let (code, out, err) = run(&["needs", &example("bound.score")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, one);
+
+    // A program that names nothing the language lacks asks for nothing — an empty
+    // list, not a missing line.
+    let (code, out, err) = run(&["needs", &example("sum.score")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "[]\n");
+
+    // The answer is about the graph, so a file of bytes gives the same one.
+    let (code, bytes, err) = run_bytes(&["compile", &example("bound.score")]);
+    assert_eq!(code, 0, "{err}");
+    let path = tmp("bound.scg");
+    std::fs::write(&path, &bytes).expect("write");
+    let (code, out, err) = run(&["needs", path.to_str().expect("a path")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, one);
+
+    // More than one port on one name: the ports are one sorted list, not one per
+    // mention.
+    let many = tmp("two_ports.score");
+    std::fs::write(&many, "hits = recall(query: \"q\", k: 2)\nhits -> print\n").expect("write");
+    let (code, out, err) = run(&["needs", many.to_str().expect("a path")]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "[{\"op\":\"recall\",\"ports\":[\"k\",\"query\"],\"out\":\"out\"}]\n"
+    );
+}
+
+#[test]
 fn the_help_is_the_help() {
     // The flag list is the one place the tool explains itself, and it is read in a
     // hurry: what each command is, what each flag takes, which commands the flags
@@ -638,10 +677,11 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
+        "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
+         \x20 needs     what the program asks the host for — name, ports, out port — as JSON\n\
          \x20 source    the graph again as text, not the file you gave (a program round-trips to the same graph)\n\
          \x20 run       run it; nothing is printed unless the program prints\n\
          \x20 compile   write the graph as bytes, which is what the engine reads\n\
