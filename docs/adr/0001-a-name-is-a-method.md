@@ -87,7 +87,7 @@ Methods::new()
 ## 验收
 
 ```
-cargo test                    # smoke 186、bytes 3、engine 6、score-core lib 2、nonsense 3、score-cli 29
+cargo test                    # smoke 186、bytes 3、idioms 6、engine 8、score-core lib 2、nonsense 3、score-cli 29
 cargo clippy --all-targets -- -D warnings
 ```
 
