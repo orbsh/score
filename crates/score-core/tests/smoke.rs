@@ -156,7 +156,7 @@ fn two_lists_of_different_element_types_make_one_list() {
     .expect("parse");
     let e = validate::validate(&g).expect_err("must be invalid");
     assert!(
-        e.contains("`s.xs` wants List<Any>, got List<Int> | Text"),
+        e.contains("`s.xs` wants List<Dyn>, got List<Int> | Text"),
         "{e}"
     );
 }
@@ -316,13 +316,13 @@ fn what_a_value_or_a_shape_is_wrong_about_says_which() {
         ),
         (
             "xs = lit(value: [{k: 1}, {k: \"a\"}])\n\
-             def keyk(r: Record) -> (out: Any) {\n  out = get(r: r, key: \"k\")\n}\n\
+             def keyk(r: Record) -> (out: Dyn) {\n  out = get(r: r, key: \"k\")\n}\n\
              s = sort_by(xs: xs, f: keyk)\n",
             "`s` (line 5): `sort_by` keys mix Int and Text: a list cannot be ordered two ways",
         ),
         (
             "xs = lit(value: [{k: [1]}])\n\
-             def keyk(r: Record) -> (out: Any) {\n  out = get(r: r, key: \"k\")\n}\n\
+             def keyk(r: Record) -> (out: Dyn) {\n  out = get(r: r, key: \"k\")\n}\n\
              s = sort_by(xs: xs, f: keyk)\n",
             "`s` (line 5): `sort_by` wants an Int or a Text key, got List<Int>",
         ),
@@ -370,7 +370,7 @@ fn push_refuses_a_non_list() {
     // read rather than when `push` is about to run.
     let g = parser::parse("t = lit(value: \"abc\")\nx = push(xs: t, v: t)\n").expect("parse");
     let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("`x.xs` wants List<Any>, got Text"), "{e}");
+    assert!(e.contains("`x.xs` wants List<Dyn>, got Text"), "{e}");
 }
 
 #[test]
@@ -512,6 +512,36 @@ fn a_list_of_the_wrong_element_is_rejected() {
     assert!(e.contains("got List<Int>"), "{e}");
 }
 
+#[test]
+fn no_value_has_an_unknown_type() {
+    // `Any` is not a type any more: a port either says what it carries or says
+    // `Dyn`, whose shape arrives with the value. What this pins is that the
+    // language cannot be asked for the shrug, and that no example is left
+    // carrying a type nobody wrote — every node answers, and the listing never
+    // says `Any`.
+    let g = parser::parse("def f(x: Any) -> (out: Int) {\n  out = lit(value: 1)\n}\n")
+        .expect_err("`Any` is refused where it is read");
+    assert!(g.contains("`Any` is not a type here"), "{g}");
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).expect("examples dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("score") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read");
+        let g = build_bound(&src);
+        let text = score_core::render::graph_text(&g);
+        assert!(
+            !text.contains(": Any"),
+            "{}: the listing still says Any\n{text}",
+            path.display()
+        );
+        seen += 1;
+    }
+    assert!(seen >= 18, "only {seen} examples");
+}
 #[test]
 fn a_known_input_makes_the_output_known() {
     // The sum, the field read off a case, the field read off a struct, the
@@ -1064,18 +1094,18 @@ fn one_name_answers_for_two_shapes() {
 
     // A union on a port takes either shape, and nothing narrows it back.
     let g = build(
-        "def f(x: Text | List<Any>) -> (out: Int) {\n  out = len(x: x)\n}\n\
+        "def f(x: Text | List<Dyn>) -> (out: Int) {\n  out = len(x: x)\n}\n\
          xs = range(n: 2)\nn = f(x: xs)\nprint(value: n)\n",
     );
     let run = exec::run(&g, false).expect("run");
     assert_eq!(int(&run, "n"), Some(Value::Int(2)));
 
-    let g = parser::parse("def f(x: Text | List<Any>) -> (out: Int) {\n  out = range(n: x)\n}\n")
+    let g = parser::parse("def f(x: Text | List<Dyn>) -> (out: Int) {\n  out = range(n: x)\n}\n")
         .expect("parse");
     let e = validate::validate(&g).expect_err("must be invalid");
     // A union prints in canonical order, so the same set written either way
     // is one type.
-    assert!(e.contains("wants Int, got List<Any> | Text"), "{e}");
+    assert!(e.contains("wants Int, got List<Dyn> | Text"), "{e}");
 }
 
 #[test]
@@ -1857,7 +1887,7 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
         fn signatures(&self) -> Vec<score_core::Interface> {
             self.1
                 .iter()
-                .map(|n| score_core::Interface::new(n, Vec::new(), Ty::Any))
+                .map(|n| score_core::Interface::new(n, Vec::new(), Ty::Dyn))
                 .collect()
         }
         fn invoke(&self, op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
@@ -2663,11 +2693,15 @@ fn the_listing_shows_the_types_the_checker_worked_out() {
     // line is noise, so the annotation is only where the program decided.
     assert!(text.contains("d  mul  .out  (a=@q, b=2)"), "{text}");
 
-    // A record's field is not known until the run, and the listing does not
-    // pretend: no annotation on that `get`.
+    // A field of a record built at run time is not known until then: the
+    // listing says the dynamic type rather than nothing, because "nothing" is
+    // how a reader used to be told a value had no type at all.
     let g = build("r = record(a: 1)\nv = get(r: r, key: \"a\")\n");
     let text = score_core::render::graph_text(&g);
-    assert!(text.contains("v  get  .out  (key=\"a\", r=@r)"), "{text}");
+    assert!(
+        text.contains("v  get  .out: Dyn  (key=\"a\", r=@r)"),
+        "{text}"
+    );
 
     // Inside a body as well, and a call carries the def's declared output.
     let g = build(include_str!("../../../examples/policy.score"));
@@ -2690,7 +2724,7 @@ fn a_def_body_shows_in_the_listing() {
     let g = build(include_str!("../../../examples/def.score"));
     let text = score_core::render::graph_text(&g);
     assert!(
-        text.contains("def double(x: Int) -> (result: Any)"),
+        text.contains("def double(x: Int) -> (result: Dyn)"),
         "{text}"
     );
     assert!(text.contains("body of double"), "{text}");
@@ -5388,7 +5422,7 @@ fn an_interface_with_no_parameters_takes_the_ports_the_node_names() {
     struct Loose;
     impl score_core::MethodTable for Loose {
         fn signatures(&self) -> Vec<score_core::Interface> {
-            vec![score_core::Interface::new("*", Vec::new(), Ty::Any)]
+            vec![score_core::Interface::new("*", Vec::new(), Ty::Dyn)]
         }
         fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
             Ok(Value::Unit)
@@ -5445,8 +5479,8 @@ fn a_parameter_carries_its_sentence_and_its_default() {
     // `Any` is `{}`, and a sentence on it must not come out as `{,"description":…}`.
     let any = score_core::Interface::new(
         "recall",
-        vec![score_core::Param::new("query", Ty::Any).doc("what to look for")],
-        Ty::Any,
+        vec![score_core::Param::new("query", Ty::Dyn).doc("what to look for")],
+        Ty::Dyn,
     );
     let json = any.to_json_schema();
     assert!(

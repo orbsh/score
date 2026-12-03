@@ -1260,7 +1260,7 @@ fn parse_step(
         for (param, want) in &params {
             let got = match args.get(param) {
                 Some(Arg::Lit(v)) => Some(type_of(v)),
-                Some(Arg::Sub(_)) => Some(Ty::Any),
+                Some(Arg::Sub(_)) => Some(Ty::Dyn),
                 Some(Arg::Ref(r)) => {
                     let rn = by_name
                         .get(r.as_str())
@@ -1493,7 +1493,11 @@ fn parse_step(
         if op == "map"
             && let Some(def) = walk.defs.defs.get(&def_name)
             && let Some((_, ty)) = def.outs.first()
+            && *ty != Ty::Dyn
         {
+            // An untyped exit (now `Dyn` in the header) is not copied in: the
+            // checker derives it from the body's exit instead of recording a
+            // guess as a fact.
             g.node_tys
                 .insert(name.clone(), Ty::List(Box::new(ty.clone())));
         }
@@ -1502,6 +1506,7 @@ fn parse_step(
         if op == "fold"
             && let Some(def) = walk.defs.defs.get(&def_name)
             && let Some((_, ty)) = def.outs.first()
+            && *ty != Ty::Dyn
         {
             g.node_tys.insert(name.clone(), ty.clone());
         }
@@ -1518,7 +1523,7 @@ fn parse_step(
         None => {
             loose_sig = Sig {
                 ins: Vec::new(),
-                outs: vec![("out", Ty::Any)],
+                outs: vec![("out", Ty::Dyn)],
             };
             &loose_sig
         }
@@ -1764,7 +1769,7 @@ fn check_fields(
             .ok_or_else(|| format!("`{op}` needs `{f}: {}`", ty.name()))?;
         let got = match arg {
             Arg::Lit(v) => type_of(v),
-            Arg::Sub(_) => Ty::Any,
+            Arg::Sub(_) => Ty::Dyn,
             // What a value is worth is the question `types::known_ty` answers,
             // and asking it any other way gets a different answer: a struct
             // built inside a body names a `param`, whose port is not in the
@@ -1949,7 +1954,9 @@ fn parse_def_header(toks: &[Tok]) -> Result<DefSig, String> {
                     t
                 } else {
                     i += 1;
-                    Ty::Any
+                    // The header did not say: the dynamic type, which the
+                    // body's exit then refines where it can.
+                    Ty::Dyn
                 };
                 if params.iter().any(|(p, _)| *p == o) {
                     return Err(format!(
@@ -2033,9 +2040,15 @@ fn parse_ty_atom(toks: &[Tok], i: usize) -> Result<(Ty, usize), String> {
         "Unit" => Ty::Unit,
         // A bare `List` says nothing about its elements; that is the same
         // statement as `List<Any>`.
-        "List" => Ty::List(Box::new(Ty::Any)),
+        "List" => Ty::List(Box::new(Ty::Dyn)),
         "Record" => Ty::Record,
-        "Any" => Ty::Any,
+        "Dyn" => Ty::Dyn,
+        "Any" => {
+            return Err(
+                "`Any` is not a type here: a port either says what it carries, or says `Dyn` — the shape arrives with the value"
+                    .to_string(),
+            );
+        }
         // Anything else names a type the program declares with `enum` or
         // `struct`; validate checks that the name exists.
         other => Ty::Named(other.to_string()),

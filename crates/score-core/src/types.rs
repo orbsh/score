@@ -80,7 +80,10 @@ pub fn record_derived(g: &mut Graph) {
                     .map(|(_, t)| t.clone())
             });
             let derived = known_ty(g, &by_name, n, 0);
-            if from_table.as_ref() != Some(&derived) {
+            // The table's silence about a type is worth breaking even when the
+            // table says the same thing: `Dyn` is a fact about the value the
+            // reader should see, not a default to leave out.
+            if from_table.as_ref() != Some(&derived) || derived == Ty::Dyn {
                 found.push((n.name.clone(), derived));
             }
         }
@@ -101,7 +104,9 @@ pub fn record_derived(g: &mut Graph) {
 /// constructor's sum, a struct, or a field read off one of those.
 pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usize) -> Ty {
     if depth > 4 {
-        return Ty::Any;
+        // Refs point at nodes written above, so this is a safety net rather
+        // than a cycle; when it trips the honest answer is the dynamic one.
+        return Ty::Dyn;
     }
     if let Some(t) = g.node_tys.get(&n.name) {
         return t.clone();
@@ -110,7 +115,28 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     if let Some((_, outs)) = g.sigs.get(&n.op)
         && let Some((_, t)) = outs.iter().find(|(p, _)| *p == n.out_port)
     {
-        return t.clone();
+        if *t != Ty::Dyn {
+            return t.clone();
+        }
+        // The header left the type out (`-> (result)`), so the body's exit is
+        // the answer: a def that adds two Ints carries an Int whether or not
+        // anyone wrote it down.
+        if let Some(body) = g.defs.get(&n.op)
+            && let Some((node, port)) = body.outs.iter().find(|(p, _)| *p == n.out_port)
+            && let Some(exit) = body.graph.nodes.iter().find(|x| x.name == *node)
+        {
+            let inner: BTreeMap<&str, &Node> = body
+                .graph
+                .nodes
+                .iter()
+                .map(|x| (x.name.as_str(), x))
+                .collect();
+            let _ = port;
+            let t = known_ty(&body.graph, &inner, exit, depth + 1);
+            if t != Ty::Dyn {
+                return t;
+            }
+        }
     }
     // A literal knows its own type, so `lit(value: 5)` is an Int rather than
     // Any: a port that wants a Bool (or `when:`) is then refused while the
@@ -129,7 +155,7 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             arg_ty(g, by_name, n, "b", depth),
         )
     {
-        if a == b && a != Ty::Any {
+        if a == b && a != Ty::Dyn {
             return a;
         }
         // Two lists of different element types still make one list, and the
@@ -146,7 +172,7 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         // the table says only in outline (`List<Any> | Text`): naming the list
         // the program actually has is the difference between a reader seeing
         // `List<Int> | Text` and wondering where an unknown list came from.
-        if a != Ty::Any && b != Ty::Any {
+        if a != Ty::Dyn && b != Ty::Dyn {
             return Ty::union(vec![a, b]);
         }
     }
@@ -173,8 +199,8 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             arg_ty(g, by_name, n, "xs", depth),
             arg_ty(g, by_name, n, "v", depth),
         )
-        && *t != Ty::Any
-        && v != Ty::Any
+        && *t != Ty::Dyn
+        && v != Ty::Dyn
     {
         return Ty::List(Box::new(Ty::union(vec![*t, v])));
     }
@@ -183,15 +209,32 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     // `id` hands on exactly what it was given.
     if n.op == "id"
         && let Some(t) = arg_ty(g, by_name, n, "v", depth)
-        && t != Ty::Any
+        && t != Ty::Dyn
     {
         return t;
+    }
+    // `map` keeps the shape of its body: a list of whatever the body's exit
+    // carries, which is written down in the def's header or derived from it.
+    if n.op == "map"
+        && let Some(Arg::Sub(sub)) = n.args.get("f")
+        && let Some(exit) = sub.graph.nodes.iter().find(|x| x.name == sub.output.0)
+    {
+        let inner: BTreeMap<&str, &Node> = sub
+            .graph
+            .nodes
+            .iter()
+            .map(|x| (x.name.as_str(), x))
+            .collect();
+        let t = known_ty(&sub.graph, &inner, exit, depth + 1);
+        if t != Ty::Dyn {
+            return Ty::List(Box::new(t));
+        }
     }
     // A fold hands on its accumulator, so its type is the `acc` it was given:
     // the body's exit is checked against it, not the other way round.
     if n.op == "fold"
         && let Some(t) = arg_ty(g, by_name, n, "acc", depth)
-        && t != Ty::Any
+        && t != Ty::Dyn
     {
         return t;
     }
@@ -200,15 +243,15 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             arg_ty(g, by_name, n, "then", depth),
             arg_ty(g, by_name, n, "else", depth),
         )
-        && a != Ty::Any
-        && b != Ty::Any
+        && a != Ty::Dyn
+        && b != Ty::Dyn
     {
         return Ty::union(vec![a, b]);
     }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.
     if n.op == "get" {
-        return field_ty(g, by_name, n, depth).unwrap_or(Ty::Any);
+        return field_ty(g, by_name, n, depth).unwrap_or(Ty::Dyn);
     }
     if let Some(sig) = ops::signature(&n.op)
         && let Some((_, t)) = sig.outs.iter().find(|(p, _)| *p == n.out_port)
@@ -221,5 +264,8 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     if g.structs.contains_key(&n.op) {
         return Ty::Named(n.op.clone());
     }
-    Ty::Any
+    // A method this graph does not describe: what it carries is the binding's
+    // business, and that is the dynamic type — not a shrug that makes every
+    // port accept it.
+    Ty::Dyn
 }

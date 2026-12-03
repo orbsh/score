@@ -171,6 +171,8 @@
 - **惯用法目录**（裁决 [adr/0009](adr/0009-where-a-condition-lives.md)）：这里不靠语法限制换规范，靠示例换规范。五条结构各要一个 `examples/*.score` 并被语料测试跑过——扇出（一个端口多条带守卫的臂）、带状态的环、扇入（一个端口多条入边 = merge）、攒批（`collect` 与它的 `waiting:`）、模板（`map`/`fold`/`filter` 的体与按名字绑定的额外参数）。
 - **journal 的存储后端**（裁决 [adr/0006](adr/0006-the-journal-store-is-an-interface.md)）：现在是一份 JSON Lines 加指纹头。候选是 okm-series 这类时序存储，但 journal 的读法是「从头重放到 seq」——全序前缀，不是时间窗口查询；要存的是结构化 `Value`，不是数值列。可执行的判据四条：(a) 追加写、(b) 按 seq 全序读回任一前缀、(c) 带指纹头与版本号、(d) 一条 run 一个名字。满足就够接，不满足就造一个类似的——先在 score 里定 `JournalStore`（`append(entry)` / `read_prefix(seq)` / `header()`），今天的实现是文件，后端以后换。
 
+- **`Any` 是检查器的耸肩，不是类型**：端口与节点既然能算出类型，就不该有一个「不知道」兜底——`Circle(r: 5)` 是 `Shape`，从变体读字段是那个字段声明的类型（各变体不一致时是并集），`select` 是两条臂的并集，`id` 是入参，`fold` 是累加器，`map` 是体出口的 `List`，`at` 是元素，`get` 读结构体是字段声明、读和类型是各变体的并集。算不出的只剩两类：跑的时候才成形的 record（`get` 出来的值）、图里没描述的宿主方法交回的值——那是有名字的动态类型 `Dyn`，不是 `Any`。`Any` 整个从类型格子里删掉（`Ty::Any` 变体不存在了），程序中写 `Any` 在读的时候就被拒（`` `Any` is not a type here: a port either says what it carries, or says `Dyn` ``）；签名里「什么都收」写成 `Dyn`；`def` 的出口没写类型也记成 `Dyn`，再由体的出口推导（`-> (result)` 的 `double` 调用得到 `Int`）。守它的是 `no_value_has_an_unknown_type`（45 份 example 逐节点、逐行断言没有 `Any`）、`a_known_input_makes_the_output_known`（六个推导逐条钉住）、`a_field_no_case_has_is_refused_where_it_is_read`。**边界**：`Dyn` 的值不按端口拒绝（静态说不出里面是什么），由运行时点名报错；`Record` 不是 `Dyn`——record 是对象，对象不是 `Int`，这条区分就是 `accepts` 里那一行。
+
 ## 验收总览
 
 ```

@@ -22,8 +22,8 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "lit",
                 Sig {
-                    ins: vec![("value", Ty::Any)],
-                    outs: vec![("out", Ty::Any)],
+                    ins: vec![("value", Ty::Dyn)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
@@ -120,7 +120,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "len",
                 Sig {
-                    ins: vec![("x", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))]))],
+                    ins: vec![("x", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Dyn))]))],
                     outs: vec![("out", Ty::Int)],
                 },
             ),
@@ -137,13 +137,13 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 "input",
                 Sig {
                     ins: vec![],
-                    outs: vec![("out", Ty::Any)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
                 "print",
                 Sig {
-                    ins: vec![("value", Ty::Any)],
+                    ins: vec![("value", Ty::Dyn)],
                     outs: vec![("out", Ty::Unit)],
                 },
             ),
@@ -157,50 +157,50 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "sum",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn)))],
                     outs: vec![("out", Ty::Int)],
                 },
             ),
             (
                 "join",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("sep", Ty::Text)],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("sep", Ty::Text)],
                     outs: vec![("out", Ty::Text)],
                 },
             ),
             (
                 "sort",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "reverse",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "take",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("n", Ty::Int)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "drop",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("n", Ty::Int)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "at",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("index", Ty::Int)],
-                    outs: vec![("out", Ty::Any)],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("index", Ty::Int)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
@@ -213,109 +213,109 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "map",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "sort_by",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "group_by",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "fold",
                 Sig {
                     ins: vec![
-                        ("f", Ty::Any),
-                        ("acc", Ty::Any),
-                        ("xs", Ty::List(Box::new(Ty::Any))),
+                        ("f", Ty::Dyn),
+                        ("acc", Ty::Dyn),
+                        ("xs", Ty::List(Box::new(Ty::Dyn))),
                     ],
-                    outs: vec![("out", Ty::Any)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
                 "filter",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "any",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "all",
                 Sig {
-                    ins: vec![("f", Ty::Any), ("xs", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "gt",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "collect",
                 Sig {
-                    ins: vec![("x", Ty::Any), ("n", Ty::Int)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("x", Ty::Dyn), ("n", Ty::Int)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "zip",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Record)],
                 },
             ),
             (
                 "select",
                 Sig {
-                    ins: vec![("cond", Ty::Bool), ("then", Ty::Any), ("else", Ty::Any)],
-                    outs: vec![("out", Ty::Any)],
+                    ins: vec![("cond", Ty::Bool), ("then", Ty::Dyn), ("else", Ty::Dyn)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
                 "lt",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "le",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "ge",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
             (
                 "ne",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
@@ -329,7 +329,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "eq",
                 Sig {
-                    ins: vec![("a", Ty::Any), ("b", Ty::Any)],
+                    ins: vec![("a", Ty::Dyn), ("b", Ty::Dyn)],
                     outs: vec![("out", Ty::Bool)],
                 },
             ),
@@ -343,14 +343,14 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "get",
                 Sig {
-                    ins: vec![("r", Ty::Any), ("key", Ty::Text)],
-                    outs: vec![("out", Ty::Any)],
+                    ins: vec![("r", Ty::Dyn), ("key", Ty::Text)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             (
                 "tag",
                 Sig {
-                    ins: vec![("v", Ty::Any)],
+                    ins: vec![("v", Ty::Dyn)],
                     outs: vec![("out", Ty::Text)],
                 },
             ),
@@ -359,7 +359,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "put",
                 Sig {
-                    ins: vec![("r", Ty::Record), ("key", Ty::Text), ("value", Ty::Any)],
+                    ins: vec![("r", Ty::Record), ("key", Ty::Text), ("value", Ty::Dyn)],
                     outs: vec![("out", Ty::Record)],
                 },
             ),
@@ -387,27 +387,27 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "push",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Any))), ("v", Ty::Any)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Any)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("v", Ty::Dyn)],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
                 },
             ),
             (
                 "cat",
                 Sig {
                     ins: vec![
-                        ("a", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))])),
-                        ("b", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))])),
+                        ("a", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Dyn))])),
+                        ("b", Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Dyn))])),
                     ],
                     outs: vec![(
                         "out",
-                        Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Any))]),
+                        Ty::union(vec![Ty::Text, Ty::List(Box::new(Ty::Dyn))]),
                     )],
                 },
             ),
             (
                 "to_text",
                 Sig {
-                    ins: vec![("v", Ty::Any)],
+                    ins: vec![("v", Ty::Dyn)],
                     outs: vec![("out", Ty::Text)],
                 },
             ),
@@ -425,8 +425,8 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "id",
                 Sig {
-                    ins: vec![("v", Ty::Any)],
-                    outs: vec![("out", Ty::Any)],
+                    ins: vec![("v", Ty::Dyn)],
+                    outs: vec![("out", Ty::Dyn)],
                 },
             ),
             // Out the other door: the boundary reads JSON (the entry, the
@@ -434,7 +434,7 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "to_json",
                 Sig {
-                    ins: vec![("v", Ty::Any)],
+                    ins: vec![("v", Ty::Dyn)],
                     outs: vec![("out", Ty::Text)],
                 },
             ),

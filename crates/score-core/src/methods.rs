@@ -50,7 +50,7 @@ impl MethodTable for Std {
                     .collect();
                 let (returns, port) = match sig.outs.as_slice() {
                     [(port, ty)] => (ty.clone(), Some(*port)),
-                    _ => (Ty::Any, None),
+                    _ => (Ty::Dyn, None),
                 };
                 let iface = Interface::new(name, params, returns);
                 Some(match port {

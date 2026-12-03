@@ -93,8 +93,8 @@ impl MethodTable for Rand {
             .describe("an Int in `lo..hi`: `lo` is included, `hi` is not"),
             Interface::new(
                 "rand.pick",
-                vec![Param::new("of", Ty::List(Box::new(Ty::Any)))],
-                Ty::Any,
+                vec![Param::new("of", Ty::List(Box::new(Ty::Dyn)))],
+                Ty::Dyn,
             )
             .describe("one element of a list, chosen at random"),
         ]

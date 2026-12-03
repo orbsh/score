@@ -152,7 +152,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                 }
                 let got = match arg {
                     Arg::Lit(v) => type_of(v),
-                    Arg::Sub(_) => Ty::Any,
+                    Arg::Sub(_) => Ty::Dyn,
                     Arg::Ref(r) => {
                         let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
                         known_ty(g, &by_name, rn, 0)
@@ -592,8 +592,8 @@ fn interface_ports(n: &Node, i: &Interface) -> Ports {
 
 fn bound_ports(n: &Node) -> Ports {
     (
-        n.args.keys().map(|k| (k.clone(), Ty::Any)).collect(),
-        vec![(n.out_port.clone(), Ty::Any)],
+        n.args.keys().map(|k| (k.clone(), Ty::Dyn)).collect(),
+        vec![(n.out_port.clone(), Ty::Dyn)],
     )
 }
 
@@ -648,7 +648,7 @@ fn ty_of_expr(
     by_name: &BTreeMap<&str, &Node>,
 ) -> Result<Ty, String> {
     fn dynamic(t: &Ty) -> bool {
-        matches!(t, Ty::Any | Ty::Record | Ty::Union(_))
+        matches!(t, Ty::Dyn | Ty::Record | Ty::Union(_))
     }
     match e {
         Expr::Lit(v) => Ok(type_of(v)),
@@ -688,7 +688,7 @@ fn ty_of_expr(
             // in them is settled when the value arrives, which is why a struct
             // (a record at run time) is not refused here.
             match &ta {
-                Ty::Any | Ty::Record | Ty::Named(_) | Ty::Union(_) => {}
+                Ty::Dyn | Ty::Record | Ty::Named(_) | Ty::Union(_) => {}
                 other => {
                     return Err(format!(
                         "`|=` tests a sum, got {}: the left side must be a value of a declared `enum`",

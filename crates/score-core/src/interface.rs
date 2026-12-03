@@ -234,7 +234,9 @@ pub fn ty_schema(ty: &Ty) -> String {
         Ty::Unit => "{\"type\":\"null\"}".to_string(),
         Ty::List(inner) => format!("{{\"type\":\"array\",\"items\":{}}}", ty_schema(inner)),
         Ty::Record => "{\"type\":\"object\"}".to_string(),
-        Ty::Any => "{}".to_string(),
+        // Nothing is claimed: `Dyn` is a value whose shape arrives at run
+        // time (and, in a signature, a port that accepts anything).
+        Ty::Dyn => "{}".to_string(),
         Ty::Named(name) => format!("{{\"title\":{}}}", json_string(name)),
         Ty::Union(members) => {
             let mut out = String::from("{\"anyOf\":[");

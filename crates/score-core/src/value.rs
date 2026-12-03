@@ -27,7 +27,11 @@ pub enum Ty {
     /// A list together with what it holds; `List<Any>` is an unknown element.
     List(Box<Ty>),
     Record,
-    Any,
+    /// A value whose shape is known only when it arrives: what a record built
+    /// at run time hands out of `get`, and what a method the graph does not
+    /// describe carries. It is a type, not a shrug — a port that wants an
+    /// `Int` still says so, and the run answers `Dyn` where it must.
+    Dyn,
     /// A type the program declared with `enum` or `struct`.
     Named(String),
     /// An unnamed sum: a port that takes either of these. The tag is the
@@ -60,7 +64,7 @@ impl Ty {
             Ty::Unit => "Unit".to_string(),
             Ty::List(t) => format!("List<{}>", t.name()),
             Ty::Record => "Record".to_string(),
-            Ty::Any => "Any".to_string(),
+            Ty::Dyn => "Dyn".to_string(),
             Ty::Named(n) => n.clone(),
             Ty::Union(ts) => ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(" | "),
         }
@@ -77,7 +81,7 @@ pub fn type_of(v: &Value) -> Ty {
         // `List<Any>`: a port that wants texts can then refuse it while the
         // program is read. An empty list says nothing, which is what `Any` is.
         Value::List(items) => Ty::List(Box::new(match items.split_first() {
-            None => Ty::Any,
+            None => Ty::Dyn,
             Some((first, rest)) => {
                 let mut members = vec![type_of(first)];
                 for v in rest {
@@ -87,7 +91,7 @@ pub fn type_of(v: &Value) -> Ty {
             }
         })),
         Value::Record(_) => Ty::Record,
-        Value::Variant { .. } => Ty::Any,
+        Value::Variant { .. } => Ty::Dyn,
     }
 }
 
@@ -96,7 +100,11 @@ pub fn accepts(declared: &Ty, actual: &Ty) -> bool {
         return true;
     }
     match (declared, actual) {
-        (Ty::Any, _) | (_, Ty::Any) => true,
+        // A value whose shape arrives at run time is not refused by a port:
+        // nothing static can say what is in it. The check is left to the run,
+        // which names the node, the line, and what it actually found. A record
+        // is not this: a record is an object, and an object is not an Int.
+        (Ty::Dyn, _) | (_, Ty::Dyn) => true,
         // A union takes what any of its members takes; a union arriving where
         // one type is wanted is refused unless that type takes every member.
         // Nothing here narrows: only `cat` narrows, and it does so in the
