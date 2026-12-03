@@ -27,6 +27,17 @@ fn arg_ty(
     }
 }
 
+/// Whether a type still has an open variable in it — after substitution, that
+/// is the dynamic type, not a name to hand back to a reader.
+fn has_var(t: &Ty) -> bool {
+    match t {
+        Ty::Var(_) => true,
+        Ty::List(i) => has_var(i),
+        Ty::Union(ms) => ms.iter().any(has_var),
+        _ => false,
+    }
+}
+
 /// Bind a def's open types to what the call site actually handed it. A `Dyn`
 /// argument binds nothing: nothing static is known about it, and the variable
 /// stays open until something tells it otherwise.
@@ -34,10 +45,19 @@ fn bind_vars(
     declared: &Ty,
     actual: &Ty,
     port: &str,
+    widen: bool,
     env: &mut BTreeMap<String, Ty>,
 ) -> Result<(), String> {
     match (declared, actual) {
         (Ty::Var(v), a) if *a != Ty::Dyn => match env.get(v) {
+            // An operator that widens says so: the two types become one union,
+            // which is what the value is — `push` onto `List<Int>` with a Text
+            // leaves a list holding both.
+            Some(had) if had != a && widen => {
+                let both = Ty::union(vec![had.clone(), a.clone()]);
+                env.insert(v.clone(), both);
+                Ok(())
+            }
             Some(had) if had != a => Err(format!(
                 "`{v}` is one type per call, and this one binds it to {} at `{port}` and to {} before that",
                 a.name(),
@@ -49,9 +69,9 @@ fn bind_vars(
                 Ok(())
             }
         },
-        (Ty::List(d), Ty::List(a)) => bind_vars(d, a, port, env),
+        (Ty::List(d), Ty::List(a)) => bind_vars(d, a, port, widen, env),
         (Ty::Union(ms), a) => match ms.iter().find(|m| *m == a) {
-            Some(m) => bind_vars(m, a, port, env),
+            Some(m) => bind_vars(m, a, port, widen, env),
             None => Ok(()),
         },
         _ => Ok(()),
@@ -73,7 +93,7 @@ pub fn bind_call(
     };
     for (port, want) in ins {
         if let Some(actual) = arg_ty(g, by_name, n, port, depth) {
-            bind_vars(want, &actual, port, &mut env)
+            bind_vars(want, &actual, port, false, &mut env)
                 .map_err(|e| format!("`{}` ({}): {e}", n.name, n.op))?;
         }
     }
@@ -177,13 +197,12 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         return t.clone();
     }
     // A call's type is the def's declared output: the body does not add to it.
-    if let Some((ins, outs)) = g.sigs.get(&n.op)
+    if let Some((_, outs)) = g.sigs.get(&n.op)
         && let Some((_, declared)) = outs.iter().find(|(p, _)| *p == n.out_port)
     {
         // A generic def is read at the call site: the arguments bind the open
         // types, and the exit is the declaration with those bindings in it.
         // A conflict is reported by validate; here the first binding stands.
-        let _ = ins;
         let env = bind_call(g, by_name, n, depth).unwrap_or_default();
         let subst_env = env.clone();
         let t = subst(declared, &env);
@@ -194,7 +213,7 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         // the answer: a def that adds two Ints carries an Int whether or not
         // anyone wrote it down.
         if let Some(body) = g.defs.get(&n.op)
-            && let Some((node, port)) = body.outs.iter().find(|(p, _)| *p == n.out_port)
+            && let Some((node, _port)) = body.outs.iter().find(|(p, _)| *p == n.out_port)
             && let Some(exit) = body.graph.nodes.iter().find(|x| x.name == *node)
         {
             let inner: BTreeMap<&str, &Node> = body
@@ -203,7 +222,6 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
                 .iter()
                 .map(|x| (x.name.as_str(), x))
                 .collect();
-            let _ = port;
             // The body answers in its own open types, so the call site's
             // bindings go in here too: an `at` off `List<T>` is `T`, and what
             // that is only the arguments of this call say.
@@ -214,7 +232,7 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         }
     }
     // A literal knows its own type, so `lit(value: 5)` is an Int rather than
-    // Any: a port that wants a Bool (or `when:`) is then refused while the
+    // the dynamic type: a port that wants a Bool is then refused while the
     // program is read, not when the node is about to fire.
     if n.op == "lit"
         && let Some(Arg::Lit(v)) = n.args.get("value")
@@ -236,7 +254,7 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         // Two lists of different element types still make one list, and the
         // elements widen to what either side holds — the same list a literal
         // written `[1, "x"]` is. Falling through to the table would answer the
-        // union of the two whole types (`List<Any> | Text`), which says the
+        // union of the two whole types (`List<Dyn> | Text`), which says the
         // result might be a text: the checker would then refuse to hand it to
         // any list port, when the only thing that can fail is what the list
         // holds, and it fails there with the element named.
@@ -244,52 +262,16 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             return Ty::List(Box::new(Ty::union(vec![(**x).clone(), (**y).clone()])));
         }
         // One text and one list stay the union of what they are, which is what
-        // the table says only in outline (`List<Any> | Text`): naming the list
+        // the table says only in outline (`List<Dyn> | Text`): naming the list
         // the program actually has is the difference between a reader seeing
         // `List<Int> | Text` and wondering where an unknown list came from.
         if a != Ty::Dyn && b != Ty::Dyn {
             return Ty::union(vec![a, b]);
         }
     }
-    // A list in, the same list out: these cut or reorder, they do not reshape.
-    // `filter` takes a def, so its element type cannot come from an input; it
-    // is the input list's type. `map` reshapes, and gets its type at the parse
-    // site from the def's declared output.
-    if matches!(
-        n.op.as_str(),
-        "take" | "drop" | "reverse" | "sort" | "sort_by" | "filter"
-    ) && let Some(t @ Ty::List(_)) = arg_ty(g, by_name, n, "xs", depth)
-    {
-        return t;
-    }
-    // Taking one element out of a list gives what the list holds; `push` puts
-    // one in, so the list afterwards may hold what it held plus that value.
-    if n.op == "at"
-        && let Some(Ty::List(t)) = arg_ty(g, by_name, n, "xs", depth)
-    {
-        return *t;
-    }
-    if n.op == "push"
-        && let (Some(Ty::List(t)), Some(v)) = (
-            arg_ty(g, by_name, n, "xs", depth),
-            arg_ty(g, by_name, n, "v", depth),
-        )
-        && *t != Ty::Dyn
-        && v != Ty::Dyn
-    {
-        return Ty::List(Box::new(Ty::union(vec![*t, v])));
-    }
-    // `select` hands on one of its two values and is not narrowed to which:
-    // what leaves it can be either, so a port below is checked against both.
-    // `id` hands on exactly what it was given.
-    if n.op == "id"
-        && let Some(t) = arg_ty(g, by_name, n, "v", depth)
-        && t != Ty::Dyn
-    {
-        return t;
-    }
     // `map` keeps the shape of its body: a list of whatever the body's exit
-    // carries, which is written down in the def's header or derived from it.
+    // carries, which the def's header may say and its body may settle. The
+    // table cannot: its type is not a function of `map`'s own arguments.
     if n.op == "map"
         && let Some(Arg::Sub(sub)) = n.args.get("f")
         && let Some(exit) = sub.graph.nodes.iter().find(|x| x.name == sub.output.0)
@@ -305,33 +287,27 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
             return Ty::List(Box::new(t));
         }
     }
-    // A fold hands on its accumulator, so its type is the `acc` it was given:
-    // the body's exit is checked against it, not the other way round.
-    if n.op == "fold"
-        && let Some(t) = arg_ty(g, by_name, n, "acc", depth)
-        && t != Ty::Dyn
-    {
-        return t;
-    }
-    if n.op == "select"
-        && let (Some(a), Some(b)) = (
-            arg_ty(g, by_name, n, "then", depth),
-            arg_ty(g, by_name, n, "else", depth),
-        )
-        && a != Ty::Dyn
-        && b != Ty::Dyn
-    {
-        return Ty::union(vec![a, b]);
-    }
-    // A field read is checked before the operator table: `get` declares its
-    // output as Any, while the field's type is often known exactly.
+    // A field read is checked before the operator table: what a field holds
+    // depends on which case the value is, and the table says `Dyn`.
     if n.op == "get" {
         return field_ty(g, by_name, n, depth).unwrap_or(Ty::Dyn);
     }
     if let Some(sig) = ops::signature(&n.op)
-        && let Some((_, t)) = sig.outs.iter().find(|(p, _)| *p == n.out_port)
+        && let Some((_, declared)) = sig.outs.iter().find(|(p, _)| *p == n.out_port)
     {
-        return t.clone();
+        // An operator's open types work the same way a def's do: `at` says
+        // `xs: List<T> -> T`, so the element type comes from the argument, and
+        // a table that finally says what it promises needs no derivation here.
+        let mut env: BTreeMap<String, Ty> = BTreeMap::new();
+        for (port, want) in &sig.ins {
+            if let Some(actual) = arg_ty(g, by_name, n, port, depth) {
+                let _ = bind_vars(want, &actual, port, ops::widens(&n.op), &mut env);
+            }
+        }
+        let t = subst(declared, &env);
+        if !has_var(&t) {
+            return t;
+        }
     }
     if let Some(c) = g.ctors.get(&n.op) {
         return Ty::Named(c.sum.clone());

@@ -177,6 +177,7 @@
 
 - **类型变量只做「一次调用一个类型」，不做推断**：`def head<T>(xs: List<T>) -> (out: T)` 里 `T` 是开放的，调用点按实参绑定（`bind_vars` 走 `List<T>` 对 `List<Int>`），绑完代入声明就是节点的类型；没绑上的变量是 `Dyn`（`subst`）。一次调用里把同一个变量绑成两种类型在读的时候就被拒：`` `pair` (pair): `T` is one type per call, and this one binds it to Text at `b` and to Int before that ``。这条路刻意窄：没有跨节点求解、没有隐式泛化，`types.rs` 的「这是查表不是推断」仍然成立——对一个节点的答案只来自它的声明与它的实参。`select` 不需要变量：两条臂类型一致时它本来就是那个类型，不一致时放宽成并集（`Int | Text`），变量只能把「放宽」换成「拒绝」，而这个语言里并集是合法的端口类型，没有理由拒。守它的是 `a_generic_def_is_read_at_the_call_site`（两种实例 + 未绑定 → `Dyn` + 冲突整句）与 `examples/generic.score`（进语料，跑得到、`source` 往返同指纹）。
 
+- **算子表说出自己的开放类型，`known_ty` 只剩四段真正推不出的**：`at`/`id`/`fold`/`take`/`drop`/`reverse`/`sort`/`sort_by`/`filter`/`push`/`select` 的 `ins`/`outs` 一律写 `T`（`at: List<T> → T`、`take: List<T> → List<T>`、`id: T → T`、`fold: T → T`），节点的类型就是这张表代入实参——一条规则覆盖十一个算子，原先每个算子一段的手写分支全删。`push` 与 `select` 是唯一允许 `T` 在一个节点里取两种类型的（`ops::widens`）：绑成 `Int` 又绑成 `Text` 时 `T` 变成 `Int | Text`，和原来的放宽一模一样；`def` 不放宽，`T` 一次调用一个类型，两种就是错。剩下四段手写各有理由：`lit` 的类型来自值本身、`cat` 要按两边收窄（`Text|Text → Text`、`List|List → 元素并集`）、`map` 的类型是体出口的 `List`（不是自己实参的函数）、`get` 是字段类型。报错句子不许漏出变量名：`validate::shown` 把没绑定的变量印成 `Dyn`（`` `x.xs` wants List<Dyn>, got Text ``），否则读者会去程序里找 `T` 这个类型。守它的是 `the_table_says_what_an_operator_promises`（十一个算子的输出逐条钉住，含 `push` 的 `List<Int | Text>`、`select` 的 `Text` 与 `Int | Text`、`take` 对 `List<Dyn>` 仍是 `List<Dyn>`）。
 ## 验收总览
 
 ```

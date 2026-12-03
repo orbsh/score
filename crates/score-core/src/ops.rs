@@ -171,36 +171,45 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "sort",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Var("T".into()))))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
                 "reverse",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![("xs", Ty::List(Box::new(Ty::Var("T".into()))))],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
                 "take",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("n", Ty::Int)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                        ("n", Ty::Int),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
                 "drop",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("n", Ty::Int)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                        ("n", Ty::Int),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
                 "at",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("index", Ty::Int)],
-                    outs: vec![("out", Ty::Dyn)],
+                    ins: vec![
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                        ("index", Ty::Int),
+                    ],
+                    outs: vec![("out", Ty::Var("T".into()))],
                 },
             ),
             (
@@ -220,8 +229,11 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "sort_by",
                 Sig {
-                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("f", Ty::Dyn),
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
@@ -236,17 +248,20 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 Sig {
                     ins: vec![
                         ("f", Ty::Dyn),
-                        ("acc", Ty::Dyn),
-                        ("xs", Ty::List(Box::new(Ty::Dyn))),
+                        ("acc", Ty::Var("T".into())),
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
                     ],
-                    outs: vec![("out", Ty::Dyn)],
+                    outs: vec![("out", Ty::Var("T".into()))],
                 },
             ),
             (
                 "filter",
                 Sig {
-                    ins: vec![("f", Ty::Dyn), ("xs", Ty::List(Box::new(Ty::Dyn)))],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("f", Ty::Dyn),
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
@@ -287,8 +302,12 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "select",
                 Sig {
-                    ins: vec![("cond", Ty::Bool), ("then", Ty::Dyn), ("else", Ty::Dyn)],
-                    outs: vec![("out", Ty::Dyn)],
+                    ins: vec![
+                        ("cond", Ty::Bool),
+                        ("then", Ty::Var("T".into())),
+                        ("else", Ty::Var("T".into())),
+                    ],
+                    outs: vec![("out", Ty::Var("T".into()))],
                 },
             ),
             (
@@ -387,8 +406,11 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "push",
                 Sig {
-                    ins: vec![("xs", Ty::List(Box::new(Ty::Dyn))), ("v", Ty::Dyn)],
-                    outs: vec![("out", Ty::List(Box::new(Ty::Dyn)))],
+                    ins: vec![
+                        ("xs", Ty::List(Box::new(Ty::Var("T".into())))),
+                        ("v", Ty::Var("T".into())),
+                    ],
+                    outs: vec![("out", Ty::List(Box::new(Ty::Var("T".into()))))],
                 },
             ),
             (
@@ -425,8 +447,8 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
             (
                 "id",
                 Sig {
-                    ins: vec![("v", Ty::Dyn)],
-                    outs: vec![("out", Ty::Dyn)],
+                    ins: vec![("v", Ty::Var("T".into()))],
+                    outs: vec![("out", Ty::Var("T".into()))],
                 },
             ),
             // Out the other door: the boundary reads JSON (the entry, the
@@ -486,6 +508,14 @@ pub fn is_container(op: &str) -> bool {
         op,
         "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by"
     )
+}
+
+/// Whether an open type may take more than one type in a single node. `push`
+/// onto a list of Ints adds a Text and the list then holds both; `select` hands
+/// on one of two values and is not narrowed to which. A def does not widen: `T`
+/// is one type per call there, and two bindings are a mistake.
+pub fn widens(op: &str) -> bool {
+    matches!(op, "push" | "select")
 }
 
 pub fn signature(op: &str) -> Option<&'static Sig> {

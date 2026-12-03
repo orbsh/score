@@ -543,6 +543,44 @@ fn no_value_has_an_unknown_type() {
     assert!(seen >= 18, "only {seen} examples");
 }
 #[test]
+fn the_table_says_what_an_operator_promises() {
+    // `at`, `id`, `fold`, `take`, `push` and `select` name an open type in the
+    // table instead of being derived one by one; what the table says is what
+    // the node answers, so the two cannot drift apart.
+    let g = build(
+        "xs = lit(value: [\"a\", \"b\"])\n\
+         one = at(xs: xs, index: 0)\nsame = id(v: one)\n\
+         kept = take(xs: xs, n: 1)\nback = reverse(xs: kept)\n\
+         nums = lit(value: [1])\nmixed = push(xs: nums, v: \"a\")\n\
+         b = lit(value: true)\n\
+         picked = select(cond: b, then: one, else: \"z\")\n\
+         mixed_pick = select(cond: b, then: one, else: 1)\n",
+    );
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("one  at  .out: Text"), "{text}");
+    assert!(text.contains("same  id  .out: Text"), "{text}");
+    assert!(text.contains("kept  take  .out: List<Text>"), "{text}");
+    assert!(text.contains("back  reverse  .out: List<Text>"), "{text}");
+    // A list of Ints with a Text pushed in holds both.
+    assert!(
+        text.contains("mixed  push  .out: List<Int | Text>"),
+        "{text}"
+    );
+    // A select is not narrowed to which arm ran: two Texts name Text, and two
+    // different types name both.
+    assert!(text.contains("picked  select  .out: Text"), "{text}");
+    assert!(
+        text.contains("mixed_pick  select  .out: Int | Text"),
+        "{text}"
+    );
+
+    // A list whose elements nobody knows keeps the shape and loses the element.
+    let g = build("r = record(a: 1)\nv = get(r: r, key: \"a\")\nkept = take(xs: v, n: 1)\n");
+    let text = score_core::render::graph_text(&g);
+    assert!(text.contains("kept  take  .out: List<Dyn>"), "{text}");
+}
+
+#[test]
 fn a_generic_def_is_read_at_the_call_site() {
     // `T` is one type per call, bound from what the call was handed: one def
     // serves a list of Ints and a list of Texts, and each call is checked

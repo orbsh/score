@@ -25,6 +25,16 @@ fn place(line: usize, e: String) -> String {
     }
 }
 
+/// A type as a sentence may say it: an open variable is the dynamic type.
+fn shown(t: &Ty) -> String {
+    match t {
+        Ty::Var(_) => Ty::Dyn.name(),
+        Ty::List(i) => format!("List<{}>", shown(i)),
+        Ty::Union(ms) => ms.iter().map(shown).collect::<Vec<_>>().join(" | "),
+        other => other.name(),
+    }
+}
+
 pub fn validate(g: &Graph) -> Result<(), String> {
     validate_with(g, &Methods::std())
 }
@@ -165,10 +175,13 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     }
                 };
                 if !accepts(want, &got) {
+                    // A port's open type is not a name the reader wrote: what
+                    // a refusal can honestly say is the dynamic type, which is
+                    // what this port would have taken anyway.
                     return Err(format!(
                         "`{}.{port}` wants {}, got {}",
                         n.name,
-                        want.name(),
+                        shown(want),
                         got.name()
                     ));
                 }
