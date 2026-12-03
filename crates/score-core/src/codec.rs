@@ -903,4 +903,118 @@ mod tests {
             "an edge from nowhere passed the checker"
         );
     }
+
+    /// Three refusals `validate` keeps, walked through the bytes. The first is one
+    /// the reader makes unreachable (it refuses an edge into a constructor while
+    /// reading), so only a graph that arrives as bytes can reach that branch; the
+    /// other two are refusals a file also meets, here because the decoded graph
+    /// is the one being checked.
+    #[test]
+    fn the_rules_a_file_cannot_break_hold_for_a_graph_from_bytes() {
+        let lit = |name: &str| Node {
+            name: name.to_string(),
+            op: "lit".to_string(),
+            args: BTreeMap::from([("value".to_string(), Arg::Lit(Value::Int(1)))]),
+            out_port: "out".to_string(),
+            line: 0,
+        };
+        let through = |g: Graph| Graph::decode(&g.encode()).expect("decode");
+
+        // An edge into a constructor: a variant is built from its fields.
+        let mut into_ctor = Graph::default();
+        into_ctor.ctors.insert(
+            "Circle".to_string(),
+            Ctor {
+                sum: "Shape".to_string(),
+                fields: vec![("r".to_string(), Ty::Int)],
+            },
+        );
+        into_ctor.nodes.push(lit("n"));
+        into_ctor.nodes.push(Node {
+            name: "c".to_string(),
+            op: "Circle".to_string(),
+            args: BTreeMap::from([("r".to_string(), Arg::Lit(Value::Int(1)))]),
+            out_port: "out".to_string(),
+            line: 0,
+        });
+        into_ctor.edges.push(Edge {
+            from: ("n".to_string(), "out".to_string()),
+            to: ("c".to_string(), "r".to_string()),
+            guard: Guard::Always,
+            line: 0,
+        });
+        let e = validate::validate(&through(into_ctor)).unwrap_err();
+        assert!(
+            e.contains("is a constructor; it takes no input edge"),
+            "{e}"
+        );
+
+        // A body that chains from its own parameter: a parameter is handed in,
+        // it is not a stream.
+        let mut body = Graph::default();
+        body.nodes.push(Node {
+            name: "x".to_string(),
+            op: "param".to_string(),
+            args: BTreeMap::new(),
+            out_port: "x".to_string(),
+            line: 0,
+        });
+        body.nodes.push(Node {
+            name: "out".to_string(),
+            op: "add".to_string(),
+            args: BTreeMap::from([("a".to_string(), Arg::Ref("x".to_string()))]),
+            out_port: "out".to_string(),
+            line: 0,
+        });
+        body.edges.push(Edge {
+            from: ("x".to_string(), "x".to_string()),
+            to: ("out".to_string(), "b".to_string()),
+            guard: Guard::Always,
+            line: 0,
+        });
+        let mut from_param = Graph::default();
+        from_param.sigs.insert(
+            "f".to_string(),
+            (
+                vec![("x".to_string(), Ty::Int)],
+                vec![("out".to_string(), Ty::Int)],
+            ),
+        );
+        from_param.defs.insert(
+            "f".to_string(),
+            Body {
+                graph: body,
+                params: vec![("x".to_string(), "x".to_string())],
+                outs: vec![("out".to_string(), ("out".to_string(), "out".to_string()))],
+            },
+        );
+        let e = validate::validate(&through(from_param)).unwrap_err();
+        assert!(e.contains("is a parameter"), "{e}");
+
+        // A value given to one port twice: an argument and an edge both.
+        let mut twice = Graph::default();
+        twice.nodes.push(lit("src"));
+        twice.nodes.push(Node {
+            name: "n".to_string(),
+            op: "add".to_string(),
+            args: BTreeMap::from([("a".to_string(), Arg::Lit(Value::Int(1)))]),
+            out_port: "out".to_string(),
+            line: 0,
+        });
+        twice.nodes.push(lit("b"));
+        twice.edges.push(Edge {
+            from: ("src".to_string(), "out".to_string()),
+            to: ("n".to_string(), "a".to_string()),
+            guard: Guard::Always,
+            line: 0,
+        });
+        twice.edges.push(Edge {
+            from: ("b".to_string(), "out".to_string()),
+            to: ("n".to_string(), "b".to_string()),
+            guard: Guard::Always,
+            line: 0,
+        });
+        let e = validate::validate(&through(twice)).unwrap_err();
+        assert!(e.contains("has both an argument and an edge"), "{e}");
+    }
 }
