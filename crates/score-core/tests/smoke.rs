@@ -513,6 +513,48 @@ fn a_list_of_the_wrong_element_is_rejected() {
 }
 
 #[test]
+fn a_known_input_makes_the_output_known() {
+    // The sum, the field read off a case, the field read off a struct, the
+    // `select` that could hand on either, the `id`, and the `fold` whose
+    // accumulator is written down: each node's type follows from what feeds
+    // it, and `graph` says so instead of leaving the line blank.
+    let g = build(
+        "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\n\
+         struct P { name: Text, age: Int }\n\
+         first = lit(value: 1)\ns = Circle(r: 5)\n\
+         f = get(r: s, key: \"r\")\no = P(name: \"ada\", age: 36)\n\
+         nm = get(r: o, key: \"name\")\nb = gt(a: first, b: 1)\n\
+         sel = select(cond: b, then: first, else: s)\nsame = id(v: first)\n\
+         def bump(acc: Int, x: Int) -> (out: Int) {\n  out = add(a: acc, b: x)\n}\n\
+         xs = lit(value: [1, 2])\ntotal = fold(f: bump, acc: first, xs: xs)\n",
+    );
+    let text = score_core::render::graph_text(&g);
+    for want in [
+        "f  get  .out: Int",
+        "nm  get  .out: Text",
+        "sel  select  .out: Int | Shape",
+        "same  id  .out: Int",
+        "total  fold  .out: Int",
+    ] {
+        assert!(text.contains(want), "{want} missing from\n{text}");
+    }
+}
+
+#[test]
+fn a_field_no_case_has_is_refused_where_it_is_read() {
+    let src = "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\n\
+               s = Circle(r: 5)\nf = get(r: s, key: \"nope\")\n";
+    let g = parser::parse(src).expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(
+        e.contains("no case of `Shape` has")
+            && e.contains("Circle has r")
+            && e.contains("Rect has w, h"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_variant_test_needs_a_value_with_cases() {
     // A list and a text have no cases, and the refusal comes while the program
     // is read rather than at the first arrival.

@@ -524,15 +524,47 @@ fn check_field(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node) -> Result<(
     let Ty::Named(name) = known_ty(g, by_name, src, 0) else {
         return Ok(());
     };
-    let Some(fields) = g.structs.get(&name) else {
+    if let Some(fields) = g.structs.get(&name) {
+        if !fields.iter().any(|(f, _)| f == key) {
+            let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+            return Err(format!(
+                "`{}` reads `{key}`, which `{name}` does not have (it has {})",
+                n.name,
+                names.join(", ")
+            ));
+        }
         return Ok(());
-    };
-    if !fields.iter().any(|(f, _)| f == key) {
-        let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+    }
+    // A sum: which cases carry the field is a fact the program wrote down, so
+    // a key no case has is refused while the program is read — the same place
+    // a struct's wrong key is refused. A case that lacks it while others have
+    // it is left to the run, because `x |= Shape` is how a program asks.
+    let cases: Vec<(&String, &Vec<(String, Ty)>)> = g
+        .ctors
+        .iter()
+        .filter(|(_, c)| c.sum == name)
+        .map(|(v, c)| (v, &c.fields))
+        .collect();
+    if cases.is_empty() {
+        return Ok(());
+    }
+    if !cases.iter().any(|(_, f)| f.iter().any(|(f, _)| f == key)) {
+        let have: Vec<String> = cases
+            .iter()
+            .map(|(v, f)| {
+                format!(
+                    "{v} has {}",
+                    f.iter()
+                        .map(|(f, _)| f.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect();
         return Err(format!(
-            "`{}` reads `{key}`, which `{name}` does not have (it has {})",
+            "`{}` reads `{key}`, which no case of `{name}` has ({})",
             n.name,
-            names.join(", ")
+            have.join("; ")
         ));
     }
     Ok(())

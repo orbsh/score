@@ -39,11 +39,27 @@ pub fn field_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
     let Ty::Named(name) = known_ty(g, by_name, by_name.get(src.as_str())?, depth + 1) else {
         return None;
     };
-    g.structs
-        .get(&name)?
-        .iter()
-        .find(|(f, _)| f == key)
-        .map(|(_, t)| t.clone())
+    if let Some(fields) = g.structs.get(&name) {
+        return fields
+            .iter()
+            .find(|(f, _)| f == key)
+            .map(|(_, t)| t.clone());
+    }
+    // A sum: the field is not one type but one per case that has it, and a
+    // case that does not have it is a run that dies rather than a type. What
+    // the read answers is the union of the types it can be — the same widening
+    // a list of mixed elements gets — so a port below it is checked against
+    // all of them instead of against nothing.
+    let mut tys: Vec<Ty> = Vec::new();
+    for c in g.ctors.values().filter(|c| c.sum == name) {
+        if let Some((_, t)) = c.fields.iter().find(|(f, _)| f == key) {
+            tys.push(t.clone());
+        }
+    }
+    if tys.is_empty() {
+        return None;
+    }
+    Some(Ty::union(tys))
 }
 
 /// Record the types the checker derived, so the listing can show them. Only the
@@ -161,6 +177,33 @@ pub fn known_ty(g: &Graph, by_name: &BTreeMap<&str, &Node>, n: &Node, depth: usi
         && v != Ty::Any
     {
         return Ty::List(Box::new(Ty::union(vec![*t, v])));
+    }
+    // `select` hands on one of its two values and is not narrowed to which:
+    // what leaves it can be either, so a port below is checked against both.
+    // `id` hands on exactly what it was given.
+    if n.op == "id"
+        && let Some(t) = arg_ty(g, by_name, n, "v", depth)
+        && t != Ty::Any
+    {
+        return t;
+    }
+    // A fold hands on its accumulator, so its type is the `acc` it was given:
+    // the body's exit is checked against it, not the other way round.
+    if n.op == "fold"
+        && let Some(t) = arg_ty(g, by_name, n, "acc", depth)
+        && t != Ty::Any
+    {
+        return t;
+    }
+    if n.op == "select"
+        && let (Some(a), Some(b)) = (
+            arg_ty(g, by_name, n, "then", depth),
+            arg_ty(g, by_name, n, "else", depth),
+        )
+        && a != Ty::Any
+        && b != Ty::Any
+    {
+        return Ty::union(vec![a, b]);
     }
     // A field read is checked before the operator table: `get` declares its
     // output as Any, while the field's type is often known exactly.
