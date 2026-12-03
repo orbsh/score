@@ -5022,6 +5022,37 @@ fn a_container_binds_the_bodys_extra_parameters() {
     );
 }
 
+/// A body is a template handed to a use site, not a mode. `is_big` leaves a
+/// `Bool`, so `map` over it is a list of Bools while `filter` over the same body
+/// still hands back the elements. If the mode were a property of the subgraph
+/// this program could not be written, and the two output types could not differ.
+#[test]
+fn one_body_serves_two_container_modes() {
+    let g = build(
+        "def is_big(x: Int) -> (out: Bool) {\n  lim = lit(value: 2)\n  out = gt(a: x, b: lim)\n}\n\
+         xs = range(n: 5)\nmask = map(f: is_big, xs: xs)\nkept = filter(f: is_big, xs: xs)\n",
+    );
+    let at = |name: &str| g.node_tys.get(name).map(|t| t.name());
+    assert_eq!(at("mask"), Some("List<Bool>".to_string()));
+    assert_eq!(at("kept"), Some("List<Int>".to_string()));
+
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("mask".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(true),
+        ]))
+    );
+    assert_eq!(
+        run.values.get(&("kept".to_string(), "out".to_string())),
+        Some(&Value::List(vec![Value::Int(3), Value::Int(4)]))
+    );
+}
+
 #[test]
 fn sort_and_reverse_order_a_list() {
     let g = build(include_str!("../../../examples/order.score"));
