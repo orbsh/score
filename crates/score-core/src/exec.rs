@@ -376,8 +376,8 @@ fn next_action<'a>(
         // carries the declarations that were above it when it was read. A body
         // that calls a def written below it — mutual recursion — is a call to a
         // def the run knows perfectly well.
-        let mut ports: Vec<String> =
-            ins_of(root, &node.op, f.methods).unwrap_or_else(|| node.args.keys().cloned().collect());
+        let mut ports: Vec<String> = ins_of(root, &node.op, f.methods)
+            .unwrap_or_else(|| node.args.keys().cloned().collect());
         // A container's arguments past its own ports are parameters of its
         // def: they are awaited like any other input.
         for k in node.args.keys() {

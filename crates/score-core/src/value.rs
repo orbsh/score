@@ -175,7 +175,6 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
-
 /// Read a value out of JSON text.
 ///
 /// This is the door a host that is not Rust uses: it builds the request as JSON,
@@ -190,7 +189,11 @@ pub fn json_string(s: &str) -> String {
 ///   back as a `Variant`);
 /// - trailing text after the value is an error, not ignored.
 pub fn from_json(text: &str) -> Result<Value, String> {
-    let mut p = Json { s: text.as_bytes(), i: 0, text };
+    let mut p = Json {
+        s: text.as_bytes(),
+        i: 0,
+        text,
+    };
     p.ws();
     let v = p.value()?;
     p.ws();
@@ -263,7 +266,12 @@ impl Json<'_> {
         self.text[start..self.i]
             .parse::<i64>()
             .map(Value::Int)
-            .map_err(|e| format!("json: `{}` is not a 64-bit integer: {e}", &self.text[start..self.i]))
+            .map_err(|e| {
+                format!(
+                    "json: `{}` is not a 64-bit integer: {e}",
+                    &self.text[start..self.i]
+                )
+            })
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -299,12 +307,15 @@ impl Json<'_> {
                             // surrogate is not a character at all.
                             if (0xD800..0xDC00).contains(&hi) {
                                 if !self.text[self.i..].starts_with("\\u") {
-                                    return Err("json: a high surrogate with no low one".to_string());
+                                    return Err(
+                                        "json: a high surrogate with no low one".to_string()
+                                    );
                                 }
                                 self.i += 2;
                                 let lo = self.hex4()?;
                                 if !(0xDC00..0xE000).contains(&lo) {
-                                    return Err("json: a high surrogate followed by a non-low one".to_string());
+                                    return Err("json: a high surrogate followed by a non-low one"
+                                        .to_string());
                                 }
                                 let c = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
                                 out.push(
@@ -339,7 +350,8 @@ impl Json<'_> {
             .get(self.i..self.i + 4)
             .ok_or_else(|| "json: `\\u` needs four hex digits".to_string())?;
         let s = std::str::from_utf8(four).map_err(|_| "json: bad escape".to_string())?;
-        let v = u32::from_str_radix(s, 16).map_err(|_| format!("json: `{s}` is not four hex digits"))?;
+        let v = u32::from_str_radix(s, 16)
+            .map_err(|_| format!("json: `{s}` is not four hex digits"))?;
         self.i += 4;
         Ok(v)
     }
@@ -404,7 +416,12 @@ impl Json<'_> {
                     };
                     return Ok(tagged.unwrap_or(Value::Record(fields)));
                 }
-                _ => return Err(format!("json: an object ends at byte {} without `}}`", self.i)),
+                _ => {
+                    return Err(format!(
+                        "json: an object ends at byte {} without `}}`",
+                        self.i
+                    ));
+                }
             }
         }
     }
