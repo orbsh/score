@@ -10,10 +10,12 @@ def even(n: Int) -> (out: Bool) {
   stop = le(a: n, b: zero)
   more = gt(a: n, b: zero)
   less = sub(a: n, b: one)
-  # n > 0 时才问 odd(n - 1)；到 0 这一层它整轮不发火
-  rest = odd(n: less, when: more)
-  # n <= 0 时才吐出 true，同样挂在 guard 上
-  base = same(b: stop, when: stop)
+  # 条件挂在边上：n > 0 时，n-1 才投给这次调用
+  rest = odd()
+  less -[more]-> rest<n|>
+  # 到 0 这一层才把 stop 投给基值那条臂
+  base = same()
+  stop -[stop]-> base<b|>
   merged = same()
   base -[*]-> merged<b|>
   rest -[*]-> merged<b|>
@@ -26,8 +28,11 @@ def odd(n: Int) -> (out: Bool) {
   stop = le(a: n, b: zero)
   more = gt(a: n, b: zero)
   less = sub(a: n, b: one)
-  rest = even(n: less, when: more)
-  base = not(b: stop, when: stop)
+  rest = even()
+  less -[more]-> rest<n|>
+  # 归约做完了才能取反：条件读的是 stop 本身
+  base = not()
+  stop -[stop]-> base<b|>
   merged = same()
   base -[*]-> merged<b|>
   rest -[*]-> merged<b|>

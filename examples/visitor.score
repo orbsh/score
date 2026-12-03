@@ -1,28 +1,43 @@
-# 一个 def 拿到和类型的参数就能 match 它：和类型不用每次都从构造器那一行流过来。
-# 臂的 def 在外面声明，体里照样看得见。
+# 和类型在边处分岔：每个变体一条 `|=` 臂，臂把值送进一个收整个和类型的 def
+# def 里用 `get` 取载荷——载荷的字段名不在类型里，取不到就是运行期错误
 enum Shape {
   Circle { r: Int }
   Rect { w: Int, h: Int }
 }
 
-def circle_area(r: Int) -> (out: Int) {
+def circle_area(s: Shape) -> (out: Int) {
+  r = get(r: s, key: "r")
   same = mul(a: r, b: r)
   pi = lit(value: 3)
   out = mul(a: same, b: pi)
 }
 
-def rect_area(w: Int, h: Int) -> (out: Int) {
+def rect_area(s: Shape) -> (out: Int) {
+  w = get(r: s, key: "w")
+  h = get(r: s, key: "h")
   out = mul(a: w, b: h)
-}
-
-def area_of(s: Shape) -> (out: Int) {
-  out = match(on: s, Circle: circle_area, Rect: rect_area)
 }
 
 c = Circle(r: 2)
 r = Rect(w: 2, h: 5)
-a = area_of(s: c)
-b = area_of(s: r)
+
+# 圆：两条臂只有一个发火，`id` 收集它
+ci_c = circle_area()
+re_c = rect_area()
+a = id()
+c -[Circle |= Circle]-> ci_c<s|>
+c -[Circle |= Rect]-> re_c<s|>
+ci_c -[*]-> a<v|>
+re_c -[*]-> a<v|>
+
+# 矩形：同样的两条臂，换一个值
+ci_r = circle_area()
+re_r = rect_area()
+b = id()
+r -[Rect |= Circle]-> ci_r<s|>
+r -[Rect |= Rect]-> re_r<s|>
+ci_r -[*]-> b<v|>
+re_r -[*]-> b<v|>
 
 print(value: a)
 print(value: b)

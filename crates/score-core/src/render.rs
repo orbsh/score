@@ -172,7 +172,7 @@ fn prec(op: BinOp) -> u8 {
     match op {
         Or => 1,
         And => 2,
-        Eq | Ne | Lt | Le | Gt | Ge => 3,
+        Eq | Ne | Lt | Le | Gt | Ge | IsVariant => 3,
         Add | Sub => 4,
         Mul | Div => 5,
     }
@@ -197,6 +197,7 @@ fn expr(x: &Expr) -> String {
     match x {
         Expr::Lit(v) => literal(v),
         Expr::Local(n) => n.clone(),
+        Expr::Variant(n) => n.clone(),
         // `!` binds tighter than every binary operator in the grammar, so `!a > 1`
         // is `(!a) > 1`. A tree that says `!(a > 1)` has to say so, or the file
         // this tool writes comes back as a different tree — and that one was

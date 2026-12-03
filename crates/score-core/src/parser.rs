@@ -1032,7 +1032,7 @@ impl Held {
 /// in it, and its name is just as taken; a def's own signature is already in
 /// `defs` when its body is read, so that site rules itself out.
 fn held(g: &Graph, defs: &Decls, consts: &BTreeMap<String, Value>, name: &str) -> Option<Held> {
-    if ops::signature(name).is_some() || name == "match" {
+    if ops::signature(name).is_some() {
         return Some(Held::Operator);
     }
     if defs.defs.contains_key(name) {
@@ -1171,6 +1171,15 @@ fn parse_step(
                 Some(Tok::StarArm) => "*".to_string(),
                 other => return Err(format!("expected an argument name, got {}", spelled(other))),
             };
+            // A node does not decide whether it runs: the edge that carries its
+            // value does. That is one mechanism instead of two, and the waiting
+            // happens where the condition is written.
+            if port == "when" {
+                return Err(
+                    "`when` is gone: gate the edge that feeds the node instead — `less -[more]-> rest<n|>`, with `more` a Bool"
+                        .to_string(),
+                );
+            }
             if !matches!(toks.get(i + 1), Some(Tok::Colon)) {
                 return Err(format!("expected `:` after `{port}`"));
             }
@@ -1212,15 +1221,9 @@ fn parse_step(
                         Tok::EqEq => "==",
                         _ => "!=",
                     };
-                    return Err(if port == "when" {
-                        format!(
-                            "`when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out {compare} 1]-> y`)"
-                        )
-                    } else {
-                        format!(
-                            "an argument is a name or a literal, not a comparison: a condition is written on the edge (`x -[out {compare} 1]-> y`)"
-                        )
-                    });
+                    return Err(format!(
+                        "an argument is a name or a literal, not a comparison: a condition is written on the edge (`x -[out {compare} 1]-> y`)"
+                    ));
                 }
                 other => return Err(format!("expected `,` or `)`, got {}", spelled(other))),
             }
@@ -1249,7 +1252,7 @@ fn parse_step(
             chained = Some((p.clone(), slot.clone()));
         }
         for given in args.keys() {
-            if given != "when" && !params.iter().any(|(n, _)| n == given) {
+            if !params.iter().any(|(n, _)| n == given) {
                 return Err(format!("`{op}` has no input `{given}`"));
             }
         }
@@ -1424,83 +1427,10 @@ fn parse_step(
     }
 
     if op == "match" {
-        let on = match args.get("on") {
-            Some(a @ (Arg::Ref(_) | Arg::Lit(_))) => a.clone(),
-            Some(Arg::Sub(_)) => return Err("`match.on` takes a value, not a def".to_string()),
-            None => return Err("`match` needs `on:`".to_string()),
-        };
-        let mut arms: BTreeMap<String, Arg> = BTreeMap::new();
-        let mut arm_ty: Option<(String, Ty)> = None;
-        for (k, a) in &args {
-            if k == "on" {
-                continue;
-            }
-            let target = match a {
-                Arg::Ref(r) => r.clone(),
-                _ => return Err(format!("`match.{k}` wants a def name")),
-            };
-            let def = walk.defs.defs.get(&target).ok_or_else(|| {
-                format!(
-                    "`match.{k}`: `{target}` is not a def{}",
-                    later(walk.defs, &target)
-                )
-            })?;
-            // The arms have to agree: a sum whose arms produce different types
-            // would make the node's output depend on the tag at run time, which
-            // the type algebra cannot express.
-            let ty = def.outs[0].1.clone();
-            match &arm_ty {
-                None => arm_ty = Some((k.clone(), ty)),
-                Some((first, t)) if *t != ty => {
-                    return Err(format!(
-                        "`match` arms must agree on a type: `{first}` gives {}, `{k}` gives {}",
-                        t.name(),
-                        ty.name()
-                    ));
-                }
-                _ => {}
-            }
-            let label = if k == "*" { "default" } else { k.as_str() };
-            let prefix = format!("{name}.{label}");
-            // The signature is enough to check that the arms agree; the copy
-            // waits until the file has been read, so that a body which is still
-            // being filled in is never copied half-made.
-            walk.defs.pending_subs.push(PendingSub {
-                owner: None,
-                node: name.clone(),
-                port: k.clone(),
-                prefix,
-                op: op.clone(),
-                def: target.clone(),
-            });
-            let sub = SubGraph {
-                def: target.clone(),
-                graph: Graph::default(),
-                inputs: Vec::new(),
-                output: (String::new(), String::new()),
-            };
-            arms.insert(k.clone(), Arg::Sub(Box::new(sub)));
-        }
-        if let Some((_, ty)) = arm_ty {
-            g.node_tys.insert(name.clone(), ty);
-        }
-        arms.insert("on".to_string(), on);
-        g.nodes.push(Node {
-            name: name.clone(),
-            op: op.clone(),
-            args: arms,
-            out_port: "out".to_string(),
-            line: 0,
-        });
-        return Ok((
-            Step {
-                name,
-                out_port: "out".to_string(),
-                in_port: None,
-                inlined: false,
-            },
-            i,
-        ));
+        return Err(
+            "`match` is gone: test the cases on the edges — `s -[out |= Circle]-> a<value|>`, and a port that tests cases with `|=` accounts for all of them (or takes one `[*]` arm)"
+                .to_string(),
+        );
     }
 
     let container_arity = match op.as_str() {
@@ -1599,7 +1529,7 @@ fn parse_step(
     // site; anything else is a typo.
     if container_arity.is_some() {
         for k in args.keys() {
-            if k == "f" || k == "when" || sig.ins.iter().any(|(p, _)| p == k) {
+            if k == "f" || sig.ins.iter().any(|(p, _)| p == k) {
                 continue;
             }
             if container_extras.contains(k) {
@@ -2423,6 +2353,23 @@ impl ExprParser<'_> {
     fn cmp(&mut self) -> Result<Expr, String> {
         let mut left = self.add()?;
         loop {
+            // `x |= Circle` is not an arithmetic comparison: the right side is
+            // a case name, not a value.
+            if self.eat(&Tok::PipeEq) {
+                let name = match self.peek() {
+                    Some(Tok::Ident(n)) => n.clone(),
+                    other => {
+                        return Err(format!("`|=` wants a variant name, got {}", spelled(other)));
+                    }
+                };
+                self.i += 1;
+                left = Expr::Bin(
+                    BinOp::IsVariant,
+                    Box::new(left),
+                    Box::new(Expr::Variant(name)),
+                );
+                continue;
+            }
             let op = match self.peek() {
                 Some(Tok::EqEq) => BinOp::Eq,
                 Some(Tok::Ne) => BinOp::Ne,

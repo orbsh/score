@@ -51,6 +51,8 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// `x |= Circle`: the left value is a sum, the right is one of its variants.
+    IsVariant,
 }
 
 impl BinOp {
@@ -71,6 +73,7 @@ impl BinOp {
             Ge => ">=",
             And => "&&",
             Or => "||",
+            IsVariant => "|=",
         }
     }
 
@@ -82,6 +85,7 @@ impl BinOp {
             And | Or => "wants Bool",
             Lt | Le | Gt | Ge => "compares Int with Int or Text with Text",
             Eq | Ne => "compares values of any kind",
+            IsVariant => "tests a sum against one of its cases",
         }
     }
 
@@ -113,6 +117,9 @@ pub enum Expr {
     Lit(Value),
     /// A bare name inside a condition: a port of the edge's source node.
     Local(String),
+    /// A variant name on the right of `|=`. Not a name of anything in the
+    /// graph: it is a case of the sum on the left.
+    Variant(String),
     Bin(BinOp, Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
 }

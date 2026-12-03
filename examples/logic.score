@@ -1,12 +1,16 @@
-# The three connectives as nodes. Inside a guard they short-circuit; here they
-# cannot, because a node fires only when both of its inputs are there.
+# Bool 是一个普通值（`gt` / `not` 产出它），而「与」「或」不是节点：
+# 一个节点有两个输入，就是在等两者都到（与）；一个端口有两条入边，就是来一个算一次（或）。
+# 短路只发生在守卫里，那里 `&&` / `||` 是表达式。
 
 temp = lit(value: 41)
 warm = gt(a: temp, b: 30)
 cold = not(b: warm)
-both = and(a: warm, b: cold)
-either = or(a: cold, b: warm)
 
+print(value: warm)
 print(value: cold)
-print(value: both)
-print(value: either)
+
+# 两个条件写在一条边上：`&&` 与 `||` 在守卫里求值，且能短路
+p = print()
+q = print()
+temp -[out > 30 && out < 50]-> p<value|>
+temp -[out < 0 || out > 100]-> q<value|>

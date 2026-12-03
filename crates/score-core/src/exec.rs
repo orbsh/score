@@ -251,6 +251,11 @@ struct Frame<'a> {
     /// A call this frame fired and is waiting on: its node name and the marks
     /// it fired with. The call is neither done nor re-fireable until then.
     pending: Option<(String, Vec<u64>)>,
+    /// Arrivals whose port is a decision the run cannot make yet: an arm's
+    /// condition reads a node that has not produced a value. The value waits
+    /// here — on the edge, where the condition lives — until every arm out of
+    /// that port can be decided. Nothing else in the frame moves for it.
+    parked: Vec<((String, String), Value)>,
     /// Where the current pass has got to. A pass fires nodes in order, so a
     /// node fired early does not jump ahead of the ones after it in the same
     /// round — that is what keeps a ring's downstream nodes seeing each turn.
@@ -265,6 +270,26 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// Hand a value to its port's arms, or park it when a condition reads a
+    /// node that has not produced a value yet.
+    fn deliver_on(&mut self, src: &(String, String), v: &Value) -> Result<(), String> {
+        match choose_arms(self.g, src, &self.values)? {
+            Some(chosen) => deliver_chosen(
+                self.g,
+                &chosen,
+                v,
+                &mut self.values,
+                &mut self.stamps,
+                &mut self.backlog,
+                &self.consumed,
+            ),
+            None => {
+                self.parked.push((src.clone(), v.clone()));
+                Ok(())
+            }
+        }
+    }
+
     fn new(
         g: &'a Graph,
         seed: &BTreeMap<(String, String), Value>,
@@ -287,6 +312,7 @@ impl<'a> Frame<'a> {
             fired: BTreeMap::new(),
             seeded,
             pending: None,
+            parked: Vec::new(),
             cursor: 0,
             fired_in_pass: false,
             caller,
@@ -357,7 +383,6 @@ pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
         || root.ctors.contains_key(op)
         || root.structs.contains_key(op)
         || root.sigs.contains_key(op)
-        || op == "match"
 }
 
 fn next_action<'a>(
@@ -451,23 +476,6 @@ fn next_action<'a>(
                 }
             }
         }
-        // `when:` is the node's own condition: the arm that is not taken is
-        // never entered, so a recursive call behind a false `when` does not
-        // unfold. A node that never holds is not an error — the other side of
-        // a merge is supposed to supply the value.
-        if node.args.contains_key("when") {
-            match inputs.get("when") {
-                Some(Value::Bool(true)) => {}
-                Some(Value::Bool(false)) | None => continue,
-                Some(other) => {
-                    return Err(format!(
-                        "`{}.when` wants Bool, got {}",
-                        node.name,
-                        type_of(other).name()
-                    ));
-                }
-            }
-        }
         if !ready || f.fired.get(&node.name) == Some(&marks) {
             continue;
         }
@@ -555,15 +563,6 @@ fn eval_node(
     inputs: &BTreeMap<String, Value>,
     subs: &BTreeMap<String, SubGraph>,
 ) -> Result<Value, String> {
-    if !subs.is_empty() && node.op == "match" {
-        let borrowed: BTreeMap<&str, &SubGraph> =
-            subs.iter().map(|(k, v)| (k.as_str(), v)).collect();
-        let borrowed_inputs: BTreeMap<&str, Value> = inputs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        return run_match(&borrowed, &borrowed_inputs);
-    }
     if !subs.is_empty() {
         let borrowed: BTreeMap<&str, &SubGraph> =
             subs.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -642,15 +641,7 @@ pub fn run_from_methods(
     }
     let mut f = Frame::new(g, seed, None, methods);
     for (slot, v) in seed {
-        deliver(
-            g,
-            slot,
-            v,
-            &mut f.values,
-            &mut f.stamps,
-            &mut f.backlog,
-            &f.consumed,
-        )?;
+        f.deliver_on(slot, v)?;
     }
     drive(g, trace, vec![f], seq_base, Vec::new())
 }
@@ -694,15 +685,7 @@ pub fn resume_with(
         f.values.insert(slot.clone(), v.clone());
         *f.stamps.entry(slot.clone()).or_insert(0) += 1;
         f.seeded.insert(slot.0.clone());
-        deliver(
-            g,
-            slot,
-            v,
-            &mut f.values,
-            &mut f.stamps,
-            &mut f.backlog,
-            &f.consumed,
-        )?;
+        f.deliver_on(slot, v)?;
     }
     settle_seeded(g, &mut f);
     for e in entries {
@@ -778,15 +761,7 @@ fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
             q.pop_front();
         }
     }
-    deliver(
-        g,
-        &slot,
-        &e.value,
-        &mut f.values,
-        &mut f.stamps,
-        &mut f.backlog,
-        &f.consumed,
-    )?;
+    f.deliver_on(&slot, &e.value)?;
     promote(&e.node, &mut f.values, &mut f.stamps, &mut f.backlog);
     Ok(())
 }
@@ -901,16 +876,6 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
                 Some(n) => format!("`collect` has {held} of {n}"),
                 None => format!("`collect` has {held}, and the count it wants has not arrived"),
             }
-        } else if matches!(node.args.get("when"), Some(Arg::Lit(Value::Bool(false))))
-            || matches!(node.args.get("when"), Some(Arg::Ref(src)) if matches!(
-                f.values.get(&(src.clone(), "out".to_string())),
-                Some(Value::Bool(false))
-            ))
-        {
-            // Every port is covered and it still did not fire: the gate said no,
-            // and that is the whole reason. "holding an arrival" would send a
-            // reader looking for a missing value that is not missing.
-            "its `when` said false".to_string()
         } else if !empty.is_empty() {
             format!(
                 "waiting on {}",
@@ -941,6 +906,10 @@ fn drive<'a>(
     let mut fires = 0usize;
     loop {
         let idx = stack.len() - 1;
+        // Anything that was waiting on a condition is retried first: a value
+        // parked on an edge is not an action of its own, it is a delivery that
+        // could not be decided when it was produced.
+        resolve_parked(&mut stack[idx])?;
         let found = {
             let f = &stack[idx];
             next_action(f, g, f.cursor)?
@@ -1020,15 +989,7 @@ fn drive<'a>(
                     }
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    deliver(
-                        parent.g,
-                        &slot,
-                        &v,
-                        &mut parent.values,
-                        &mut parent.stamps,
-                        &mut parent.backlog,
-                        &parent.consumed,
-                    )?;
+                    parent.deliver_on(&slot, &v)?;
                 }
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
@@ -1076,15 +1037,7 @@ fn drive<'a>(
                 }
                 f.order.push(name.clone());
                 f.fired_in_pass = true;
-                deliver(
-                    f.g,
-                    &slot,
-                    &out,
-                    &mut f.values,
-                    &mut f.stamps,
-                    &mut f.backlog,
-                    &f.consumed,
-                )?;
+                f.deliver_on(&slot, &out)?;
                 promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
                 fires += 1;
                 if fires > 1_000_000 {
@@ -1142,48 +1095,6 @@ fn drive<'a>(
         waiting,
         entries,
     })
-}
-
-/// `match` runs the arm named after the value's tag, seeding the arm's
-/// parameters from the payload fields of the same name.
-fn run_match(
-    subs: &BTreeMap<&str, &SubGraph>,
-    inputs: &BTreeMap<&str, Value>,
-) -> Result<Value, String> {
-    let v = inputs
-        .get("on")
-        .ok_or_else(|| "`match` has no `on` value".to_string())?;
-    let (tag, fields) = match v {
-        Value::Variant { tag, fields } => (tag, fields),
-        other => {
-            return Err(format!(
-                "`match` wants a variant, got {}",
-                type_of(other).name()
-            ));
-        }
-    };
-    let sub = subs
-        .get(tag.as_str())
-        .or_else(|| subs.get("*"))
-        .ok_or_else(|| format!("`match` has no arm for `{tag}` and no default arm"))?;
-    let mut seed = BTreeMap::new();
-    for (param, port) in &sub.inputs {
-        let v = fields
-            .get(param)
-            .cloned()
-            .ok_or_else(|| format!("`match.{tag}` wants the field `{param}`"))?;
-        seed.insert((param.clone(), port.clone()), v);
-    }
-    // Which arm ran is what the reader needs when it fails, the way a
-    // container says which element: both are one body out of many.
-    let run = run_from(&sub.graph, false, &seed, 0).map_err(|e| match subs.get(tag.as_str()) {
-        Some(_) => format!("`match` on `{tag}`: {e}"),
-        None => format!("`match` on `{tag}` (the default arm): {e}"),
-    })?;
-    run.values
-        .get(&sub.output)
-        .cloned()
-        .ok_or_else(|| format!("`match.{tag}`: the arm produced no `{}`", sub.output.0))
 }
 
 /// Run a template once, and say which element if it fails: a failure inside a
@@ -1424,15 +1335,15 @@ fn promote(
 /// A port takes any number of in-edges. When a value lands on a slot whose
 /// value the node has not used yet, it waits in the backlog instead of
 /// overwriting it, so every arrival gets its own turn.
-fn deliver(
+/// Which arms a value takes. `None` means the question is not answerable yet:
+/// at least one arm's condition reads a value that has not arrived, and a port
+/// with any guard is one decision — so no arm can be chosen until all of them
+/// can be.
+fn choose_arms(
     g: &Graph,
     src: &(String, String),
-    v: &Value,
-    values: &mut BTreeMap<(String, String), Value>,
-    stamps: &mut BTreeMap<(String, String), u64>,
-    backlog: &mut BTreeMap<(String, String), VecDeque<Value>>,
-    consumed: &BTreeMap<(String, String), u64>,
-) -> Result<(), String> {
+    values: &BTreeMap<(String, String), Value>,
+) -> Result<Option<Vec<usize>>, String> {
     let ids: Vec<usize> = g
         .edges
         .iter()
@@ -1441,40 +1352,51 @@ fn deliver(
         .map(|(i, _)| i)
         .collect();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(Some(Vec::new()));
     }
     let exclusive = ids
         .iter()
         .any(|i| matches!(g.edges[*i].guard, Guard::When(_) | Guard::Fallback));
+    if !exclusive {
+        return Ok(Some(ids));
+    }
     let mut chosen: Vec<usize> = Vec::new();
-    if exclusive {
-        for i in &ids {
-            if let Guard::When(expr) = &g.edges[*i].guard {
-                // A condition is read here, so this is where its arithmetic can
-                // fail — and the failure has to say which node and which line,
-                // like every other run-time failure. `division by zero` on its
-                // own sent the reader looking for a `div` that was not written.
-                let at = g.edges[*i].line;
-                let v = eval(expr, &src.0, values).map_err(|e| placed(&src.0, at, &e))?;
-                if truthy(&v).map_err(|e| placed(&src.0, at, &e))? {
-                    chosen.push(*i);
-                    break;
-                }
+    for i in &ids {
+        if let Guard::When(expr) = &g.edges[*i].guard {
+            // A condition is read here, so this is where its arithmetic can
+            // fail — and the failure has to say which node and which line,
+            // like every other run-time failure.
+            let at = g.edges[*i].line;
+            let Some(v) = eval(g, expr, &src.0, values).map_err(|e| placed(&src.0, at, &e))? else {
+                return Ok(None);
+            };
+            if truthy(&v).map_err(|e| placed(&src.0, at, &e))? {
+                chosen.push(*i);
+                break;
             }
         }
-        if chosen.is_empty()
-            && let Some(i) = ids
-                .iter()
-                .find(|i| matches!(g.edges[**i].guard, Guard::Fallback))
-        {
-            chosen.push(*i);
-        }
-    } else {
-        chosen = ids;
     }
+    if chosen.is_empty()
+        && let Some(i) = ids
+            .iter()
+            .find(|i| matches!(g.edges[**i].guard, Guard::Fallback))
+    {
+        chosen.push(*i);
+    }
+    Ok(Some(chosen))
+}
 
+fn deliver_chosen(
+    g: &Graph,
+    chosen: &[usize],
+    v: &Value,
+    values: &mut BTreeMap<(String, String), Value>,
+    stamps: &mut BTreeMap<(String, String), u64>,
+    backlog: &mut BTreeMap<(String, String), VecDeque<Value>>,
+    consumed: &BTreeMap<(String, String), u64>,
+) -> Result<(), String> {
     for i in chosen {
-        let edge = &g.edges[i];
+        let edge = &g.edges[*i];
         let slot = edge.to.clone();
         let used =
             consumed.get(&slot).copied().unwrap_or(0) == stamps.get(&slot).copied().unwrap_or(0);
@@ -1493,6 +1415,35 @@ fn deliver(
         } else {
             values.insert(slot.clone(), v.clone());
             *stamps.entry(slot).or_insert(0) += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Retry every arrival whose guard had no answer. A value parks on its edge and
+/// is retried whenever anything new lands anywhere in this frame — that is what
+/// makes "the condition may read another node" cost nothing in the journal: the
+/// decision is a function of the values present, and replay reproduces them in
+/// the same order.
+fn resolve_parked(f: &mut Frame<'_>) -> Result<(), String> {
+    if f.parked.is_empty() {
+        return Ok(());
+    }
+    let parked = std::mem::take(&mut f.parked);
+    for (src, v) in parked {
+        match choose_arms(f.g, &src, &f.values)? {
+            Some(chosen) => {
+                deliver_chosen(
+                    f.g,
+                    &chosen,
+                    &v,
+                    &mut f.values,
+                    &mut f.stamps,
+                    &mut f.backlog,
+                    &f.consumed,
+                )?;
+            }
+            None => f.parked.push((src, v)),
         }
     }
     Ok(())
@@ -1525,20 +1476,56 @@ fn placed(name: &str, line: usize, e: &str) -> String {
     }
 }
 
-fn eval(e: &Expr, src: &str, values: &BTreeMap<(String, String), Value>) -> Result<Value, String> {
+/// Answer a condition, or say it cannot be answered yet. A name is a port of
+/// the node the arrow leaves, or a node of the graph — the second is what lets
+/// an edge wait on another node's value, and it is why this returns `Option`:
+/// that node may not have produced one.
+fn eval(
+    g: &Graph,
+    e: &Expr,
+    src: &str,
+    values: &BTreeMap<(String, String), Value>,
+) -> Result<Option<Value>, String> {
     match e {
-        Expr::Lit(v) => Ok(v.clone()),
-        Expr::Local(name) => values
-            .get(&(src.to_string(), name.clone()))
-            .cloned()
-            .ok_or_else(|| {
-                format!("`{name}` is not a port of `{src}`: a condition reads the ports of the node the arrow leaves — `[out < 5]`, or `[out < LIMIT]` with `LIMIT` a `const`; another node's value is not there to read")
-            }),
-        Expr::Not(x) => Ok(Value::Bool(!truthy(&eval(x, src, values)?)?)),
+        Expr::Lit(v) => Ok(Some(v.clone())),
+        Expr::Local(name) => {
+            if let Some(v) = values.get(&(src.to_string(), name.clone())) {
+                return Ok(Some(v.clone()));
+            }
+            match g.node(name) {
+                Some(n) => Ok(values.get(&(name.clone(), n.out_port.clone())).cloned()),
+                None => Err(format!(
+                    "`{name}` is neither a port of `{src}` nor a node of this graph: a condition reads a port of the node the arrow leaves, or another node by name"
+                )),
+            }
+        }
+        Expr::Not(x) => match eval(g, x, src, values)? {
+            Some(v) => Ok(Some(Value::Bool(!truthy(&v)?))),
+            None => Ok(None),
+        },
+        Expr::Variant(name) => Err(format!(
+            "`{name}` is a variant name: it only reads on the right of `|=`, where the left side says which sum it belongs to"
+        )),
+        Expr::Bin(BinOp::IsVariant, a, b) => {
+            let Some(a) = eval(g, a, src, values)? else {
+                return Ok(None);
+            };
+            let Expr::Variant(want) = &**b else {
+                return Err("`|=` wants a variant name on its right".to_string());
+            };
+            match a {
+                Value::Variant { tag, .. } => Ok(Some(Value::Bool(&tag == want))),
+                other => Err(format!(
+                    "`|=` tests a sum, got {}: `{want}` is a case of a declared `enum`",
+                    type_of(&other).name()
+                )),
+            }
+        }
         Expr::Bin(op, a, b) => {
-            let a = eval(a, src, values)?;
-            let b = eval(b, src, values)?;
-            bin(*op, &a, &b)
+            let (Some(a), Some(b)) = (eval(g, a, src, values)?, eval(g, b, src, values)?) else {
+                return Ok(None);
+            };
+            Ok(Some(bin(*op, &a, &b)?))
         }
     }
 }

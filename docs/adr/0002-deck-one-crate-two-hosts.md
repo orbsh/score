@@ -42,6 +42,12 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 
 搜索过滤的暗 = 不匹配；运行态的暗 = 还没值（`waiting`）或永远不会有（`skipped`）。后两个字段 `Run` 里已有，不另算。
 
+### 8. 两块屏：轨道与表
+
+同一份日志两种视图。轨道图看得见形状（谁先发火、哪个值跨了哪几道泳道），看不出值；表视图回答「某个 `seq` 上这个列表到底是什么」——行是元素或节点、列是端口或 `seq`，与轨道图切换。数据不用新的：`Entry{seq, node, port, value}` 够拼一张表。
+
+这一条借自几何节点的电子表格编辑器（[../ideas/106-what-geometry-nodes-teach.md](../ideas/106-what-geometry-nodes-teach.md) §借二，用户裁定同意）：容器体内的发火不进日志这条边界会被表视图显形，那是它该显形的地方。
+
 ## 后果
 
 - **工作区第一次有依赖树**：`egui`/`eframe` 与 `wasm-bindgen`/`web-sys` 都进 `score-deck`，两套 optional、按目标与 feature 选。`score-core` / `score-cli` 的 `cargo test` 仍然不联网；变的是 `--workspace` 那一层。零依赖是语言与执行器的性质，不是查看器的性质。

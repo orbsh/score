@@ -100,7 +100,6 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             let (ins, outs) = if g.sigs.contains_key(&n.op)
                 || g.ctors.contains_key(&n.op)
                 || g.structs.contains_key(&n.op)
-                || n.op == "match"
             {
                 ports(g, &n.op).unwrap_or_else(|| bound_ports(n))
             } else {
@@ -130,24 +129,6 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                         && !by_name.contains_key(r.as_str())
                     {
                         return Err(unknown(g, r));
-                    }
-                    continue;
-                }
-                // `when` is the node's own condition, not a port: it is a Bool it
-                // reads before it fires, and the parser already refused a def.
-                if port == "when" {
-                    let got = match arg {
-                        Arg::Lit(v) => type_of(v),
-                        Arg::Sub(_) => {
-                            return Err(format!("`{}.when` takes a value, not a def", n.name));
-                        }
-                        Arg::Ref(r) => {
-                            let rn = by_name.get(r.as_str()).ok_or_else(|| unknown(g, r))?;
-                            known_ty(g, &by_name, rn, 0)
-                        }
-                    };
-                    if !accepts(&Ty::Bool, &got) {
-                        return Err(format!("`{}.when` wants Bool, got {}", n.name, got.name()));
                     }
                     continue;
                 }
@@ -223,25 +204,19 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     tn.op
                 ));
             }
-            let tty: Ty = if tn.op == "match" {
-                if e.to.1 != "on" {
-                    return Err(format!("`{}` only takes `on`", tn.name));
-                }
-                Ty::Any
-            } else {
-                let (ins, _) = tports.unwrap_or_else(|| bound_ports(tn));
-                ins.iter()
-                    .find(|(p, _)| *p == e.to.1)
-                    .map(|(_, t)| t.clone())
-                    .ok_or_else(|| {
-                        format!(
-                            "`{}` has no input port `{}`; it takes {}",
-                            tn.op,
-                            e.to.1,
-                            ops::port_names(&ins)
-                        )
-                    })?
-            };
+            let (ins, _) = tports.unwrap_or_else(|| bound_ports(tn));
+            let tty: Ty = ins
+                .iter()
+                .find(|(p, _)| *p == e.to.1)
+                .map(|(_, t)| t.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "`{}` has no input port `{}`; it takes {}",
+                        tn.op,
+                        e.to.1,
+                        ops::port_names(&ins)
+                    )
+                })?;
             if !accepts(&tty, &sty) {
                 return Err(format!(
                     "edge `{}.{}` -> `{}.{}` feeds {} into {}",
@@ -251,6 +226,20 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     e.to.1,
                     sty.name(),
                     tty.name()
+                ));
+            }
+            // A parameter is a value the body was handed, not a stream: its
+            // port is filled once, and nothing delivers from it. Branching on a
+            // sum is done by the caller's edge, or by a guard that reads a step.
+            if let Some(sn) = g.node(&e.from.0)
+                && sn.op == "param"
+            {
+                return Err(place(
+                    at,
+                    format!(
+                        "`{}.{}` is a parameter: a body does not chain from a parameter — pass it as an argument, and let the edge outside the body carry the sum",
+                        e.from.0, e.from.1
+                    ),
                 ));
             }
             if reaches(g, &e.to.0, &e.from.0) && !matches!(e.guard, Guard::When(_)) {
@@ -276,12 +265,12 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     })
                     .collect();
                 let names: Vec<String> = outs.iter().map(|(p, _)| p.clone()).collect();
-                check_expr(expr, &e.from.0, &names)?;
+                check_expr(expr, &e.from.0, &names, g)?;
                 // The types as well, since both sides are known here: a guard that
                 // compares an Int port to a text, or that is not a Bool at all, used
                 // to be accepted and then die at the first arrival with a message
                 // naming no line. A reading error belongs to the reading.
-                let ty = ty_of_expr(expr, &outs)?;
+                let ty = ty_of_expr(expr, &outs, g, &by_name)?;
                 if !accepts(&Ty::Bool, &ty) {
                     return Err(format!("a condition must be Bool, got {}", ty.name()));
                 }
@@ -294,7 +283,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
     for n in &g.nodes {
         let at = n.line;
         let checked = (|| -> Result<(), String> {
-            if g.ctors.contains_key(&n.op) || g.structs.contains_key(&n.op) || n.op == "match" {
+            if g.ctors.contains_key(&n.op) || g.structs.contains_key(&n.op) {
                 return Ok(());
             }
             let (ins, _) = ports(g, &n.op).unwrap_or_else(|| bound_ports(n));
@@ -344,15 +333,6 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                 ),
             ));
         }
-        if when && !fallback {
-            return Err(place(
-                at,
-                format!(
-                    "branch on `{}.{}` has conditions but no `[*]` arm",
-                    port.0, port.1
-                ),
-            ));
-        }
         // One value goes to one arm, and the `[*]` arm is the one that takes it
         // when no guard held: a second one would never fire, and an edge that
         // cannot fire is a program that reads one way and runs another.
@@ -368,6 +348,44 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     port.0, port.1
                 ),
             ));
+        }
+        // A port whose value is a sum, tested with `|=`, has to account for
+        // every case: adding a variant must break the arms that forgot it.
+        // That is what `match` used to buy, and it is kept where the tests are
+        // written — on the arms themselves.
+        if when
+            && !fallback
+            && let Some(sn) = g.node(&port.0)
+        {
+            let by: BTreeMap<&str, &Node> = g.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
+            if let Ty::Named(sum) = known_ty(g, &by, sn, 0) {
+                let mut tested: BTreeSet<String> = BTreeSet::new();
+                for (_, guard) in &guards {
+                    if let Guard::When(expr) = guard {
+                        variants_of(expr, &mut tested);
+                    }
+                }
+                if !tested.is_empty() {
+                    let has = |v: &str| tested.contains(v);
+                    let missing: Vec<String> = g
+                        .ctors
+                        .iter()
+                        .filter(|(v, c)| c.sum == sum && !has(v))
+                        .map(|(v, _)| format!("`{v}`"))
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(place(
+                            at,
+                            format!(
+                                "`{}.{}` is `{sum}` and its arms miss {}: a port that tests cases with `|=` accounts for all of them, or takes a `[*]` arm",
+                                port.0,
+                                port.1,
+                                missing.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -591,27 +609,68 @@ fn unknown(g: &Graph, r: &str) -> String {
     }
 }
 
-fn ty_of_expr(e: &Expr, outs: &[(String, Ty)]) -> Result<Ty, String> {
+fn ty_of_expr(
+    e: &Expr,
+    outs: &[(String, Ty)],
+    g: &Graph,
+    by_name: &BTreeMap<&str, &Node>,
+) -> Result<Ty, String> {
     fn dynamic(t: &Ty) -> bool {
         matches!(t, Ty::Any | Ty::Record | Ty::Union(_))
     }
     match e {
         Expr::Lit(v) => Ok(type_of(v)),
-        Expr::Local(name) => outs
-            .iter()
-            .find(|(p, _)| p == name)
-            .map(|(_, t)| t.clone())
-            .ok_or_else(|| format!("`{name}` is not a port of the node")),
+        Expr::Local(name) => match outs.iter().find(|(p, _)| p == name) {
+            Some((_, t)) => Ok(t.clone()),
+            None => match by_name.get(name.as_str()) {
+                Some(n) => Ok(known_ty(g, by_name, n, 0)),
+                None => Err(format!(
+                    "`{name}` is neither a port of the node the arrow leaves nor a node of this graph"
+                )),
+            },
+        },
+        Expr::Variant(name) => Err(format!(
+            "`{name}` is a variant name: it only reads on the right of `|=`"
+        )),
         Expr::Not(x) => {
-            let t = ty_of_expr(x, outs)?;
+            let t = ty_of_expr(x, outs, g, by_name)?;
             if !dynamic(&t) && !accepts(&Ty::Bool, &t) {
                 return Err(format!("`!` wants Bool, got {}", t.name()));
             }
             Ok(Ty::Bool)
         }
+        Expr::Bin(BinOp::IsVariant, a, b) => {
+            // The right side is a case name, not a value: it is not typed like
+            // one, and the left side is the only side that gets evaluated here.
+            let ta = ty_of_expr(a, outs, g, by_name)?;
+            let Expr::Variant(want) = &**b else {
+                return Err("`|=` wants a variant name on its right".to_string());
+            };
+            if !matches!(ta, Ty::Named(_) | Ty::Any | Ty::Record) && !matches!(ta, Ty::List(_)) {
+                return Err(format!(
+                    "`|=` tests a sum, got {}: the left side must be a value of a declared `enum`",
+                    ta.name()
+                ));
+            }
+            if let Ty::Named(case) = &ta {
+                let variants: Vec<&str> = g
+                    .ctors
+                    .iter()
+                    .filter(|(_, c)| &c.sum == case)
+                    .map(|(v, _)| v.as_str())
+                    .collect();
+                if !variants.is_empty() && !variants.contains(&want.as_str()) {
+                    return Err(format!(
+                        "`{want}` is not a variant of `{case}`: it has {}",
+                        variants.join(", ")
+                    ));
+                }
+            }
+            Ok(Ty::Bool)
+        }
         Expr::Bin(op, a, b) => {
-            let ta = ty_of_expr(a, outs)?;
-            let tb = ty_of_expr(b, outs)?;
+            let ta = ty_of_expr(a, outs, g, by_name)?;
+            let tb = ty_of_expr(b, outs, g, by_name)?;
             let known = !dynamic(&ta) && !dynamic(&tb);
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
@@ -625,6 +684,9 @@ fn ty_of_expr(e: &Expr, outs: &[(String, Ty)]) -> Result<Ty, String> {
                         return Err(op.sides_error(&ta.name(), &tb.name()));
                     }
                     Ok(Ty::Bool)
+                }
+                BinOp::IsVariant => {
+                    unreachable!("`|=` is handled above, before its sides are typed")
                 }
                 BinOp::Eq | BinOp::Ne => Ok(Ty::Bool),
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -640,22 +702,49 @@ fn ty_of_expr(e: &Expr, outs: &[(String, Ty)]) -> Result<Ty, String> {
     }
 }
 
-fn check_expr(e: &Expr, src: &str, outs: &[String]) -> Result<(), String> {
+fn check_expr(e: &Expr, src: &str, outs: &[String], g: &Graph) -> Result<(), String> {
     match e {
         Expr::Lit(_) => Ok(()),
         Expr::Local(name) => {
-            if outs.iter().any(|p| p == name) {
+            if outs.iter().any(|p| p == name) || g.node(name).is_some() {
                 Ok(())
             } else {
                 Err(format!(
-                    "`{name}` is not a port of `{src}`: a condition reads the ports of the node the arrow leaves — `[out < 5]`, or `[out < LIMIT]` with `LIMIT` a `const`; another node's value is not there to read"
+                    "`{name}` is neither a port of `{src}` nor a node of this graph: a condition reads a port of the node the arrow leaves, or another node by its name"
                 ))
             }
         }
-        Expr::Not(x) => check_expr(x, src, outs),
-        Expr::Bin(_, a, b) => {
-            check_expr(a, src, outs)?;
-            check_expr(b, src, outs)
+        Expr::Variant(name) => Err(format!(
+            "`{name}` is a variant name: it only reads on the right of `|=`, where the left side says which sum it belongs to"
+        )),
+        Expr::Not(x) => check_expr(x, src, outs, g),
+        Expr::Bin(BinOp::IsVariant, a, b) => {
+            check_expr(a, src, outs, g)?;
+            match &**b {
+                Expr::Variant(_) => Ok(()),
+                _ => Err("`|=` wants a variant name on its right".to_string()),
+            }
         }
+        Expr::Bin(_, a, b) => {
+            check_expr(a, src, outs, g)?;
+            check_expr(b, src, outs, g)
+        }
+    }
+}
+
+/// The variant names a condition tests with `|=`, wherever they sit in it.
+fn variants_of(e: &Expr, out: &mut BTreeSet<String>) {
+    match e {
+        Expr::Bin(BinOp::IsVariant, _, right) => {
+            if let Expr::Variant(name) = &**right {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Bin(_, a, b) => {
+            variants_of(a, out);
+            variants_of(b, out);
+        }
+        Expr::Not(x) => variants_of(x, out),
+        Expr::Lit(_) | Expr::Local(_) | Expr::Variant(_) => {}
     }
 }

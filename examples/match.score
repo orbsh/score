@@ -1,20 +1,28 @@
-# match 按变体名选臂；臂的形参与载荷字段同名
+# 一个和类型的值按 tag 分岔：每个变体一条带 `|=` 的臂，分支就是边
+# 没有 `match` 节点——臂是普通的边，靶是普通的节点
 enum Shape {
   Circle { r: Int }
   Rect { w: Int, h: Int }
 }
 
-def circle(r: Int) -> (out: Text) {
+def circle_label(s: Shape) -> (out: Text) {
   out = lit(value: "a circle")
 }
 
-def rect(w: Int, h: Int) -> (out: Text) {
+def rect_label(s: Shape) -> (out: Text) {
   out = lit(value: "a rect")
 }
 
-s = Circle(r: 3)
+c = Circle(r: 3)
 t = Rect(w: 2, h: 5)
-m = match(on: s, Circle: circle, Rect: rect)
-n = match(on: t, Circle: circle, Rect: rect)
-m -> print
-n -> print
+
+cl = circle_label()
+rl = rect_label()
+p = print()
+
+c -[Circle |= Circle]-> cl<s|>
+c -[Circle |= Rect]-> rl<s|>
+t -[Rect |= Circle]-> cl<s|>
+t -[Rect |= Rect]-> rl<s|>
+cl -[*]-> p<value|>
+rl -[*]-> p<value|>

@@ -23,6 +23,8 @@ pub enum Tok {
     Le,
     Ge,
     Pipe,
+    /// `|=` tests a sum's variant: `s |= Circle`.
+    PipeEq,
     LParen,
     RParen,
     LBrace,
@@ -80,6 +82,7 @@ pub fn spelled(tok: Option<&Tok>) -> String {
         Tok::Le => "`<=`".to_string(),
         Tok::Ge => "`>=`".to_string(),
         Tok::Pipe => "`|`".to_string(),
+        Tok::PipeEq => "`|=`".to_string(),
         Tok::LParen => "`(`".to_string(),
         Tok::RParen => "`)`".to_string(),
         Tok::LBrace => "`{`".to_string(),
@@ -268,7 +271,10 @@ pub fn lex(src: &str) -> Result<Vec<(usize, Tok)>, String> {
                 }
             }
             '|' => {
-                if src[i..].starts_with("||") {
+                if src[i..].starts_with("|=") {
+                    out.push((line, Tok::PipeEq));
+                    i += 2;
+                } else if src[i..].starts_with("||") {
                     out.push((line, Tok::Or));
                     i += 2;
                 } else {

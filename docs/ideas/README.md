@@ -39,6 +39,7 @@
 - [103 Reflow 对照：图是产品的运行时，不是语言](103-reflow-and-the-graph-as-a-runtime.md)
 - [104 deck：轨道给空间，transport 给时间，键盘同时管两者](104-deck-tracks-and-the-keyboard.md)
 - [105 流程图不是程序的示意图，它就是程序](105-a-flowchart-is-the-program.md)
+- [106 几何节点能借的三样东西，和一样坚决不借的](106-what-geometry-nodes-teach.md)
 - [85 图的线性化：顺序、跳转与可挂起帧](85-graph-linearization.md)（候选）
 - [93 score 与 okm：查询语言与内置存储](93-score-and-okm.md)（候选，未实现）
 - [95 性能与耐久：导线很便宜，日志才是地板](95-performance-and-durability.md)（候选）

@@ -513,24 +513,24 @@ fn a_list_of_the_wrong_element_is_rejected() {
 }
 
 #[test]
-fn match_arms_must_agree_on_a_type() {
-    let src = "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\ndef a(r: Int) -> (out: Text) {\n  out = lit(value: \"x\")\n}\ndef b(w: Int, h: Int) -> (out: Int) {\n  out = lit(value: 1)\n}\ns = Circle(r: 1)\nm = match(on: s, Circle: a, Rect: b)\n";
-    let e = parser::parse(src).expect_err("parse");
-    assert!(e.contains("arms must agree"), "{e}");
+fn a_variant_test_needs_a_sum() {
+    let src = "n = lit(value: 4)\np = print()\nn -[out |= Circle]-> p<value|>\n";
+    let g = parser::parse(src).expect("parse");
+    let e = validate::validate(&g).expect_err("must be invalid");
+    assert!(e.contains("`|=` tests a sum, got Int"), "{e}");
 }
 
 #[test]
-fn a_match_carries_its_arms_type() {
+fn an_arm_carries_the_sum_and_the_def_it_feeds_takes_it() {
     let g = build(include_str!("../../../examples/match.score"));
-    assert_eq!(
-        g.node_tys.get("m"),
-        Some(&Ty::Text),
-        "both arms produce Text"
-    );
+    // The label defs take `Shape` and give `Text`; nothing in the graph has to
+    // guess which case a value is.
     assert!(
         score_core::render::graph_text(&g).contains(".out: Text"),
         "the type shows in the rendering"
     );
+    let e = validate::validate(&g);
+    assert!(e.is_ok(), "{e:?}");
 }
 
 #[test]
@@ -549,25 +549,33 @@ fn a_variant_reports_its_tag_and_fields() {
 }
 
 #[test]
-fn match_dispatches_on_the_tag() {
-    let g = build(include_str!("../../../examples/match.score"));
+fn a_guard_dispatches_on_the_tag() {
+    let g = build(
+        "enum S {\n  A { v: Int }\n  B { v: Int }\n}\n\
+         a = A(v: 1)\nb = B(v: 2)\nx = id()\ny = id()\n\
+         a -[A |= A]-> x<v|>\na -[A |= B]-> y<v|>\n\
+         b -[B |= A]-> x<v|>\nb -[B |= B]-> y<v|>\n",
+    );
     let run = exec::run(&g, false).expect("run");
-    assert_eq!(
-        run.values.get(&("m".to_string(), "out".to_string())),
-        Some(&Value::Text("a circle".to_string()))
-    );
-    assert_eq!(
-        run.values.get(&("n".to_string(), "out".to_string())),
-        Some(&Value::Text("a rect".to_string()))
-    );
+    assert!(matches!(
+        run.values.get(&("x".to_string(), "out".to_string())),
+        Some(Value::Variant { tag, .. }) if tag == "A"
+    ));
+    assert!(matches!(
+        run.values.get(&("y".to_string(), "out".to_string())),
+        Some(Value::Variant { tag, .. }) if tag == "B"
+    ));
 }
 
 #[test]
-fn match_must_cover_every_variant() {
-    let src = "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int, h: Int }\n}\ndef a(r: Int) -> (out: Int) {\n  out = lit(value: 1)\n}\ns = Circle(r: 1)\nm = match(on: s, Circle: a)\n";
+fn a_port_that_tests_cases_accounts_for_every_one() {
+    // Adding a variant has to break the arms that forgot it: that is the one
+    // thing `match` bought, and it is kept on the arms themselves.
+    let src = "enum S {\n  A { v: Int }\n  B { v: Int }\n}\n\
+               a = A(v: 1)\nx = id()\na -[A |= A]-> x<v|>\n";
     let g = parser::parse(src).expect("parse");
     let e = validate::validate(&g).expect_err("validate");
-    assert!(e.contains("leaves out Rect"), "{e}");
+    assert!(e.contains("miss `B`"), "{e}");
 }
 
 #[test]
@@ -646,21 +654,13 @@ fn a_default_arm_covers_the_rest() {
     let g = build(include_str!("../../../examples/default_arm.score"));
     let run = exec::run(&g, false).expect("run");
     assert_eq!(
-        run.values.get(&("m1".to_string(), "out".to_string())),
+        run.values.get(&("ok_a".to_string(), "out".to_string())),
         Some(&Value::Text("ok".to_string()))
     );
     assert_eq!(
-        run.values.get(&("m2".to_string(), "out".to_string())),
+        run.values.get(&("other_b".to_string(), "out".to_string())),
         Some(&Value::Text("other".to_string()))
     );
-
-    // A default arm cannot take the payload: the variants do not share fields.
-    let eager = parser::parse(
-        "enum S {\n  A\n  B\n}\ndef one(x: Int) -> (out: Text) {\n  out = lit(value: \"x\")\n}\na = A()\nm = match(on: a, [*]: one)\n",
-    )
-    .expect("parse");
-    let e = validate::validate(&eager).expect_err("must fail");
-    assert!(e.contains("takes no parameters"), "{e}");
 }
 
 #[test]
@@ -788,9 +788,9 @@ fn a_declaration_may_fit_on_its_line() {
 }
 
 #[test]
-fn a_def_may_match_on_the_sum_it_was_given() {
-    // A parameter whose declared type is a sum is enough to match on: the
-    // value does not have to come from a constructor on the same line.
+fn a_sum_is_dispatched_at_the_edge_that_leaves_it() {
+    // Dispatch is a property of the edge, not of the def that receives the
+    // value: the arms pick, and the def it feeds takes the whole sum.
     let g = build(include_str!("../../../examples/visitor.score"));
     let run = exec::run(&g, false).expect("run");
     assert_eq!(
@@ -801,26 +801,6 @@ fn a_def_may_match_on_the_sum_it_was_given() {
         run.values.get(&("b".to_string(), "out".to_string())),
         Some(&Value::Int(10))
     );
-
-    // An arm declared outside the body is visible inside it, and an arm that
-    // is not a variant of that sum is still refused there.
-    let g = parser::parse(
-        "enum S {\n  A { x: Int }\n  B { y: Int }\n}\n\
-         def arm(x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n\
-         def use(s: S) -> (out: Int) {\n  out = match(on: s, A: arm, C: arm)\n}\n",
-    )
-    .expect("parse");
-    let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("not a variant of `S`"), "{e}");
-
-    // A type that is not a sum cannot be matched on at all.
-    let g = parser::parse(
-        "def arm(x: Int) -> (out: Int) {\n  out = add(a: x, b: x)\n}\n\
-         def use(n: Int) -> (out: Int) {\n  out = match(on: n, A: arm)\n}\n",
-    )
-    .expect("parse");
-    let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("wants a variant"), "{e}");
 }
 
 #[test]
@@ -889,40 +869,36 @@ fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
 }
 
 #[test]
-fn a_connective_waits_for_both_of_its_inputs() {
-    // `&&` in a guard can skip its right side. A node cannot: it fires only
-    // when both inputs are there. So a false left side does not make a false
-    // `and` — the node simply never fires.
+fn a_node_fires_only_when_every_input_has_arrived() {
+    // Conjunction is the graph's: two inputs, both must be there. So a value
+    // that a guard refused to deliver is the same as a value that never came —
+    // the node simply does not fire, and nothing downstream is required to
+    // have a value.
     let g = build(
-        "f = lit(value: false)\nn = lit(value: true)\noff = not(b: n)\n\
-         gate = not(b: off, when: off)\nt = and(a: f, b: gate)\nprint(value: t)\n",
+        "f = lit(value: 1)\nn = lit(value: 2)\nno = gt(a: n, b: 99)\nz = id(v: f)\n\
+         s = add()\nf -> s<a|>\nz -[no]-> s<b|>\nprint(value: s)\n",
     );
     let run = exec::run(&g, false).expect("run");
-    let out = |run: &exec::Run, node: &str| {
-        run.values
-            .get(&(node.to_string(), "out".to_string()))
-            .cloned()
-    };
-    assert_eq!(out(&run, "f"), Some(Value::Bool(false)));
-    assert_eq!(out(&run, "t"), None, "short-circuiting would have fired");
+    assert_eq!(
+        run.values.get(&("s".to_string(), "out".to_string())),
+        None,
+        "one input never arrived, so the node never fired"
+    );
 
-    // A Bool is not an Int under another name: `and` refuses the other type at
-    // validation time, where C would have accepted any non-zero number.
-    let g =
-        parser::parse("one = lit(value: 1)\nsame = gt(a: one, b: one)\nt = and(a: same, b: one)\n")
-            .expect("parse");
-    let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("wants Bool, got Int"), "{e}");
-
+    // Disjunction is the graph's too: a port with two in-edges takes each
+    // arrival as its own turn, so either side is enough to fire it.
     let g = build(
-        "t = lit(value: true)\nf = not(b: t)\nboth = and(a: t, b: f)\n\
-         either = or(a: t, b: f)\n",
+        "a = lit(value: 1)\nb = lit(value: 2)\np = print()\n\
+         a -[out > 5]-> p<value|>\nb -[out > 0]-> p<value|>\n",
     );
     let run = exec::run(&g, false).expect("run");
-    assert_eq!(out(&run, "f"), Some(Value::Bool(false)));
-    assert_eq!(out(&run, "both"), Some(Value::Bool(false)));
-    assert_eq!(out(&run, "either"), Some(Value::Bool(true)));
+    assert_eq!(
+        run.values.get(&("p".to_string(), "value".to_string())),
+        Some(&Value::Int(2)),
+        "the second arrival is what fired it"
+    );
 }
+
 #[test]
 fn text_comes_apart_and_goes_back_together() {
     let g = build(
@@ -1081,19 +1057,21 @@ fn a_recursion_stops_because_the_other_arm_never_fires() {
         Some(&Value::Bool(true))
     );
 
-    // `when` is a condition, not a port: a node that never holds simply never
-    // fires, and nothing downstream is required to have a value.
+    // A condition that never holds means the value never arrives: the node it
+    // feeds simply never fires, and nothing downstream is required to have a
+    // value — that is how a recursive arm is skipped.
     let g = build(
-        "a = lit(value: 1)\nnever = lit(value: false)\nb = add(a: a, b: a, when: never)\nprint(value: a)\n",
+        "a = lit(value: 1)\nz = id(v: a)\nnever = lit(value: false)\nb = add()\na -> b<a|>\nz -[never]-> b<b|>\nprint(value: a)\n",
     );
     let run = exec::run(&g, false).expect("run");
     assert!(run.skipped.contains(&"b".to_string()), "{:?}", run.skipped);
 
-    // It has to be a Bool, and a literal knows its own type, so this is
-    // refused while the program is read.
-    let g = parser::parse("a = lit(value: 1)\nb = add(a: a, b: a, when: a)\n").expect("parse");
+    // The condition has to be a Bool, and a literal knows its own type, so this
+    // is refused while the program is read.
+    let g = parser::parse("a = lit(value: 1)\nb = add()\na -> b<a|>\na -[out]-> b<b|>\n")
+        .expect("parse");
     let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("`b.when` wants Bool, got Int"), "{e}");
+    assert!(e.contains("a condition must be Bool, got Int"), "{e}");
 }
 
 #[test]
@@ -1363,7 +1341,7 @@ fn the_waiting_line_says_what_each_node_is_short_of() {
     // count was not, until a `collect` whose `n` is a node's value stopped
     // printing `has 1 of ?`, and a port supplied by an argument whose node never
     // fired stopped printing "holding an arrival" with no word about the port.
-    let cases: [(&str, &str, &str); 5] = [
+    let cases: [(&str, &str, &str); 4] = [
         (
             "a batch short of its count",
             include_str!("../../../examples/batch.score"),
@@ -1377,20 +1355,14 @@ fn the_waiting_line_says_what_each_node_is_short_of() {
         ),
         (
             "a count whose own node never fired",
-            "k = lit(value: 3, when: false)\na1 = lit(value: 1)\nc = collect(n: k)\n\
-             a1 -> c<x|>\nprint(value: c)\n",
+            "k3 = lit(value: 3)\nno = lit(value: false)\nk = id()\nk3 -[no]-> k<v|>\n\
+             a1 = lit(value: 1)\nc = collect(n: k)\na1 -> c<x|>\nprint(value: c)\n",
             "`collect` has 1, and the count it wants has not arrived",
         ),
         (
-            "a gate that said no",
-            "a = lit(value: 1)\nb = lit(value: 2)\nc = add(when: false)\n\
-             a -> c<a|>\nb -> c<b|>\nprint(value: c)\n",
-            "its `when` said false",
-        ),
-        (
-            "a port whose node never fired",
-            "p = lit(value: 1)\nq = lit(value: 2, when: false)\nr = add(b: q)\n\
-             p -> r<a|>\nprint(value: r)\n",
+            "a port whose value never arrives",
+            "p = lit(value: 1)\nq = lit(value: 2)\nno = lit(value: false)\nr = add()\n\
+             p -> r<a|>\nq -[no]-> r<b|>\nprint(value: r)\n",
             "waiting on `b`",
         ),
     ];
@@ -1520,7 +1492,6 @@ fn every_operator_appears_in_an_example() {
         .filter(|op| *op != "input" && *op != "param")
         .filter(|op| !text.contains(&format!("{op}(")) && !text.contains(&format!("{op}<")))
         .collect();
-    unshown.push("match"); // not in the table, but a call like any other
     unshown.retain(|op| !text.contains(&format!("{op}(")) && !text.contains(&format!("{op}<")));
     assert!(
         unshown.is_empty(),
@@ -1691,7 +1662,7 @@ fn every_shape_is_written_out_the_way_it_reads_back() {
         ),
         (
             "a chain, an unnamed step and a gate",
-            "n = lit(value: 8)\nn -> half -> print\ng = add(a: n, b: n, when: false)\n\
+            "n = lit(value: 8)\nn -> half -> print\ng = add(a: n, b: n)\n\
              print(value: g)\ndef half(x: Int) -> (out: Int) {\n  two = lit(value: 2)\n\
              \x20 out = div(a: x, b: two)\n}\n",
         ),
@@ -2511,7 +2482,7 @@ fn a_file_may_start_with_a_byte_order_mark_and_a_name_is_ascii() {
 }
 
 #[test]
-fn a_condition_reads_ports_of_its_own_node_a_literal_or_a_const() {
+fn a_condition_reads_a_port_a_literal_a_const_or_another_node() {
     // A `const` is a value the reader already knows, so it belongs in a guard.
     let g = build(
         "const N = 3\nzero = lit(value: 0)\none = lit(value: 1)\ni = add(b: one)\nzero -> i<a|>\ni -[out < N]-> i<a|>\ni -[*]-> print\n",
@@ -2522,47 +2493,29 @@ fn a_condition_reads_ports_of_its_own_node_a_literal_or_a_const() {
         Some(&Value::Int(3))
     );
 
-    // Another node's value does not: it has not necessarily arrived when the
-    // guard is asked, so the refusal says what a guard may compare instead of
-    // calling the name a bad port.
-    let g = parser::parse(
+    // Another node is readable too: a condition may ask a value that is
+    // produced elsewhere, and the arrival waits on its edge until the answer
+    // exists. Same ring, with the bound computed by a step instead of declared.
+    let g = build(
         "xs = lit(value: [4, 5, 6])\nzero = lit(value: 0)\none = lit(value: 1)\nn = len(x: xs)\ni = add(b: one)\nzero -> i<a|>\ni -[out < n]-> i<a|>\ni -[*]-> print\n",
+    );
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("i".to_string(), "out".to_string())),
+        Some(&Value::Int(3)),
+        "the ring stopped where `n` said, not where a literal did"
+    );
+
+    // A name that is neither is still refused, and the sentence says which two
+    // things a condition may name.
+    let g = parser::parse(
+        "n = lit(value: 5)\np = print()\nn -[value > 5]-> p<value|>\nn -[*]-> p<value|>\n",
     )
     .expect("parse");
-    let e = validate::validate(&g).expect_err("a step is not readable in a guard");
+    let e = validate::validate(&g).expect_err("neither a port nor a node");
     assert!(
-        e.contains(
-            "`n` is not a port of `i`: a condition reads the ports of the node the arrow leaves"
-        ),
+        e.contains("`value` is neither a port of `n` nor a node of this graph"),
         "{e}"
-    );
-    assert!(
-        e.contains("another node's value is not there to read"),
-        "{e}"
-    );
-}
-
-#[test]
-fn a_failure_in_an_arm_says_which_arm_it_was() {
-    // A `match` runs one arm, so its failure names that arm — the same shape a
-    // container uses for the element it was working on.
-    let g = build(
-        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = A(v: n)\nm = match(on: a, A: boom, B: ok)\nprint(value: m)\n\ndef boom(v: Int) -> (out: Int) {\n  out = div(a: v, b: 0)\n}\ndef ok(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
-    );
-    let e = exec::run(&g, false).expect_err("must divide by zero");
-    assert_eq!(
-        e,
-        "`m` (line 4): `match` on `A`: `m.A/out` (line 8): `div` by zero: 2 / 0"
-    );
-
-    // The default arm says so, and still says which tag it caught.
-    let g = build(
-        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = B(v: n)\nm = match(on: a, A: ok, [*]: boom)\nprint(value: m)\n\ndef boom() -> (out: Int) {\n  out = div(a: 1, b: 0)\n}\ndef ok(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
-    );
-    let e = exec::run(&g, false).expect_err("must divide by zero");
-    assert_eq!(
-        e,
-        "`m` (line 4): `match` on `B` (the default arm): `m.default/out` (line 8): `div` by zero: 1 / 0"
     );
 }
 
@@ -2754,7 +2707,7 @@ fn a_checker_refusal_is_pinned_where_a_program_can_reach_it() {
     // going red. Every line here is a program a person can write, and the
     // message is what they get back. Placement is part of it: a check error
     // carries the line of the thing it is about.
-    let cases: [(&str, &str); 9] = [
+    let cases: [(&str, &str); 6] = [
         // a step that names an output the operator does not have
         (
             "x = add<|bad>(a: 1, b: 2)\nprint(value: x)\n",
@@ -2765,35 +2718,10 @@ fn a_checker_refusal_is_pinned_where_a_program_can_reach_it() {
             "n = lit(value: 1)\nx = add(a: n, b: 2)\nn -> x<a|>\nprint(value: x)\n",
             "input `x.a` has both an argument and an edge",
         ),
-        // `match` wants a node to dispatch on, not a literal
+        // `|=` wants a sum on its left, not an Int
         (
-            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
-             def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
-             m = match(on: 5, Circle: f, Rect: f, [*]: f)\nprint(value: m)\n",
-            "`m.on` must be a node, not a literal",
-        ),
-        // nor a name that is not there
-        (
-            "def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
-             m = match(on: nope, A: f)\nprint(value: m)\n",
-            "`m.on` names unknown node `nope`",
-        ),
-        // an arm named after something that is not a variant of the sum
-        (
-            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
-             def f(r: Int) -> (out: Int) {\n  out = id(v: r)\n}\n\
-             s = Circle(r: 1)\nm = match(on: s, Nope: f, Rect: f)\nprint(value: m)\n",
-            "`m` has an arm `Nope`, which is not a variant of `Shape`",
-        ),
-        // an arm whose parameters are not the variant's fields — the payload is
-        // sown into the arm by name, so the two lists have to be the same list
-        (
-            "enum Shape { Circle { r: Int } Rect { w: Int, h: Int } }\n\
-             def wrong(w: Int, h: Int) -> (out: Int) {\n  out = add(a: w, b: h)\n}\n\
-             def zero() -> (out: Int) {\n  one = lit(value: 0)\n  out = id(v: one)\n}\n\
-             s = Circle(r: 1)\nm = match(on: s, Circle: wrong, Rect: wrong, [*]: zero)\n\
-             print(value: m)\n",
-            "`m.Circle` takes (w, h) but `Circle` carries (r)",
+            "n = lit(value: 5)\np = print()\nn -[out |= Circle]-> p<value|>\n",
+            "`|=` tests a sum, got Int",
         ),
         // `get` on a named type asks for a field that type declares
         (
@@ -2833,9 +2761,10 @@ fn a_runtime_refusal_says_which_node_and_which_line() {
         // a body that never produces its declared exit: the call is where to
         // look, not the body, because that is the line the reader wrote
         (
-            "def f(x: Int) -> (out: Int) {\n  out = id(v: x, when: false)\n}\n\
+            "def f(x: Int) -> (out: Int) {\n  no = lit(value: false)\n  z = id(v: x)\n  out = id()\n\
+             z -[no]-> out<v|>\n}\n\
              y = f(x: 1)\nprint(value: y)\n",
-            "`y` (line 4): the body produced no `out`",
+            "`y` (line 7): the body produced no `out`",
         ),
         // a container given a value the checker could not see through: `get`
         // answers `Any`, so what is in it is decided at the run
@@ -3165,8 +3094,8 @@ fn a_name_declared_twice_is_refused_not_overwritten() {
         // `match` is handled beside the operator table rather than in it, and
         // its name is just as taken.
         (
-            "match = lit(value: 1)\n",
-            "`match` is already an operator; a step cannot take that name",
+            "map = lit(value: 1)\n",
+            "`map` is already an operator; a step cannot take that name",
         ),
         // The same namespace across the declarations themselves: whether the
         // type or the value came first used to decide which one a use meant.
@@ -3565,7 +3494,7 @@ fn a_variant_leaves_on_the_nodes_own_port() {
     // And a variant read out of a struct is a value `match` can consume: this
     // is the shape the misnamed slot broke.
     let g = build(
-        "enum Tier { Plain Gold }\nstruct Order { tier: Tier }\ndef zero() -> (out: Int) {\n  out = lit(value: 0)\n}\ndef twelve() -> (out: Int) {\n  out = lit(value: 12)\n}\ndef rate(t: Tier) -> (out: Int) {\n  out = match(on: t, Plain: zero, Gold: twelve)\n}\ninput o: Order\nt = get(r: o, key: \"tier\")\nr = rate(t: t)\nprint(value: r)\n",
+        "enum Tier { Plain Gold }\nstruct Order { tier: Tier }\ninput o: Order\nt = get(r: o, key: \"tier\")\nz = lit(value: 0)\ntw = lit(value: 12)\nr = id()\nz -[t |= Plain]-> r<v|>\ntw -[t |= Gold]-> r<v|>\nprint(value: r)\n",
     );
     let mut inputs = BTreeMap::new();
     inputs.insert(
@@ -3637,10 +3566,13 @@ fn a_later_error_is_placed_too() {
     let e = validate::validate(&g).expect_err("must not validate");
     assert_eq!(e, "line 2: input `b.b` has no source");
 
-    // A branch that has conditions but no fallback is placed at the port's edge.
-    let g = parser::parse("s = lit(value: 1)\ns -[out > 0]-> print\n").expect("parse");
+    // A port that mixes a conditional edge with an unconditional one is placed
+    // at the port's edge: the guards of one port are judged together.
+    let g =
+        parser::parse("s = lit(value: 1)\np = print()\ns -> p<value|>\ns -[out > 0]-> p<value|>\n")
+            .expect("parse");
     let e = validate::validate(&g).expect_err("must not validate");
-    assert!(e.starts_with("line 2: branch on `s.out`"), "{e}");
+    assert!(e.starts_with("line 3: `s.out` mixes conditional"), "{e}");
 
     // Run: an operator that fails says which node, and where it was written.
     let g =
@@ -4016,12 +3948,11 @@ fn a_complaint_about_an_edge_says_which_line_it_is_on() {
             "`||` wants Bool, got Bool and Int",
         ),
         (
-            "an edge into a match",
-            "enum Shape {\n  Circle { r: Int }\n}\ndef show(r: Int) -> (out: Int) {\n\
-             \x20 out = add(a: r, b: 1)\n}\nc = Circle(r: 1)\n\
-             m = match(on: c, Circle: show)\nxs = lit(value: 1)\nxs -> m\nprint(value: m)\n",
-            "xs -> m",
-            "`m` is a `match`: what it matches on is an argument",
+            "a port that tests cases and misses one",
+            "enum Shape {\n  Circle { r: Int }\n  Rect { w: Int }\n}\n\
+             c = Circle(r: 1)\nx = id()\nc -[Circle |= Circle]-> x<v|>\n",
+            "c -[Circle |= Circle]-> x<v|>",
+            "`c.Circle` is `Shape` and its arms miss `Rect`: a port that tests cases with `|=` accounts for all of them, or takes a `[*]` arm",
         ),
     ];
     for (what, src, marker, want) in cases {
@@ -4058,11 +3989,6 @@ fn a_complaint_about_a_node_says_which_line_it_is_on() {
     let nested = "def inner(x: Int) -> (out: Int) {\n  zero = lit(value: 0)\n  out = div(a: x, b: zero)\n}\n\
                   def outer(xs: List<Int>) -> (out: List<Int>) {\n  out = map(f: inner, xs: xs)\n}\n\
                   groups = lit(value: [[1, 2]])\nys = map(f: outer, xs: groups)\nprint(value: ys)\n";
-    let arm = "enum Shape {\n  Circle { r: Int }\n  Square { s: Int }\n}\n\
-               def circle(r: Int) -> (out: Int) {\n  zero = lit(value: 0)\n  out = div(a: r, b: zero)\n}\n\
-               def square(s: Int) -> (out: Int) {\n  out = mul(a: s, b: s)\n}\n\
-               def area(sh: Shape) -> (out: Int) {\n  out = match(on: sh, Circle: circle, Square: square)\n}\n\
-               c = Circle(r: 4)\na = area(sh: c)\nprint(value: a)\n";
 
     // What the run says about a node, and the line the node is written on: the
     // line is looked up in the source, because writing it down would test the
@@ -4091,11 +4017,6 @@ fn a_complaint_about_a_node_says_which_line_it_is_on() {
                 ("out = map", "ys/out"),
                 ("out = div", "out/out"),
             ],
-        },
-        Case {
-            what: "a body, run as a match arm",
-            src: arm,
-            wants: &[("out = match", "out"), ("out = div", "out.Circle/out")],
         },
     ];
     for Case { what, src, wants } in cases {
@@ -4323,11 +4244,12 @@ fn a_comparison_in_an_argument_says_where_conditions_go() {
     // `when: n > 1` is the shape everyone writes first. There are no
     // expressions in an argument, and a condition is not an argument anyway —
     // it goes on the edge, so the answer says that rather than "expected `,`".
+    // `when` is gone: the argument name is refused before its value is read.
     let e = parser::parse("n = lit(value: 4)\nm = add(a: n, b: 2, when: n > 1)\n")
-        .expect_err("a comparison in `when`");
-    assert_eq!(
-        e,
-        "line 2: `when` takes a Bool or a name of one, not a comparison: a condition is written on the edge (`x -[out > 1]-> y`)"
+        .expect_err("`when` no longer exists");
+    assert!(
+        e.starts_with("line 2: `when` is gone: gate the edge that feeds the node instead"),
+        "{e}"
     );
 
     let e = parser::parse("n = lit(value: 4)\nm = add(a: n > 1, b: 2)\n")
@@ -4428,22 +4350,6 @@ fn a_run_says_what_it_left_waiting() {
         vec![("z".to_string(), "waiting on `b`".to_string())]
     );
 
-    // A gate that said no is the whole reason: every port is covered, so the
-    // line must not send the reader looking for a value that is not missing.
-    // Both ways of writing it — a literal and a name — say the same thing.
-    for src in [
-        "a1 = lit(value: 1)\na2 = lit(value: 2)\nz = zip(when: false)\na1 -> z<a|>\na2 -> z<b|>\nprint(value: a1)\n",
-        "a1 = lit(value: 1)\na2 = lit(value: 2)\nno = lit(value: false)\nz = zip(when: no)\na1 -> z<a|>\na2 -> z<b|>\nprint(value: no)\n",
-    ] {
-        let g = build(src);
-        let run = exec::run(&g, false).expect("run");
-        assert_eq!(
-            run.waiting,
-            vec![("z".to_string(), "its `when` said false".to_string())],
-            "{src}"
-        );
-    }
-
     // An arm a branch did not take holds nothing, so it is skipped, not waiting.
     let g = build(include_str!("../../../examples/branch.score"));
     let run = exec::run(&g, false).expect("run");
@@ -4506,16 +4412,6 @@ fn a_declaration_is_read_before_the_lines_that_use_it() {
             Value::Int(2),
             Value::Int(4)
         ]))
-    );
-
-    // A `match` whose arms are written below it.
-    let g = build(
-        "enum S { A { v: Int } B { v: Int } }\nn = lit(value: 2)\na = A(v: n)\nm = match(on: a, A: dbl, B: keep)\nprint(value: m)\n\ndef dbl(v: Int) -> (out: Int) {\n  out = mul(a: v, b: 2)\n}\ndef keep(v: Int) -> (out: Int) {\n  out = id(v: v)\n}\n",
-    );
-    let run = exec::run(&g, false).expect("run");
-    assert_eq!(
-        run.values.get(&("m".to_string(), "out".to_string())),
-        Some(&Value::Int(4))
     );
 
     // A struct and a sum may be written below the value built from one.
@@ -5117,19 +5013,29 @@ fn both_argument_and_edge_is_rejected() {
 }
 
 #[test]
-fn branch_without_fallback_is_rejected() {
-    let src = "n = lit(value: 5)\nn -[out > 5]-> print\n";
-    let g = parser::parse(src).expect("parse");
-    let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("no `[*]` arm"), "{e}");
+fn a_guarded_port_may_have_no_fallback_and_then_the_value_goes_nowhere() {
+    // `[*]` is no longer required: a condition that does not hold means the
+    // value is not delivered, and that is how a node is skipped. Requiring a
+    // fallback forced every gate to invent a sink for the value it was not
+    // sending.
+    let g = build("n = lit(value: 5)\np = print()\nn -[out > 5]-> p<value|>\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("p".to_string(), "value".to_string())),
+        None,
+        "5 is not greater than 5, so nothing was delivered"
+    );
 }
 
 #[test]
-fn condition_names_must_be_source_ports() {
-    let src = "n = lit(value: 5)\nn -[value > 5]-> print\nn -[*]-> print\n";
+fn a_condition_name_is_a_port_or_a_node() {
+    // The old rule was "only the ports of the node the arrow leaves". A guard
+    // may now read another node — that is how recursion is gated — so what is
+    // refused is a name that is neither, and the sentence says both halves.
+    let src = "n = lit(value: 5)\np = print()\nn -[value > 5]-> p<value|>\nn -[*]-> p<value|>\n";
     let g = parser::parse(src).expect("parse");
     let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("not a port of"), "{e}");
+    assert!(e.contains("neither a port of `n` nor a node"), "{e}");
 }
 
 #[test]
@@ -5158,21 +5064,26 @@ fn skipped_counts_the_program_s_own_nodes() {
         run.order
     );
 
+    // A branch not taken is not a body of its own: its target is an ordinary
+    // node of this graph, so it is counted when it never fires. That is the
+    // half a reader gets wrong, and it is what the report says now.
     let matched = build(
         "enum S {\n  A { v: Int }\n  B { v: Int }\n}\n\
-         def one(v: Int) -> (out: Int) {\n  out = add(a: v, b: 1)\n}\n\
-         def two(v: Int) -> (out: Int) {\n  out = mul(a: v, b: 2)\n}\n\
-         c = A(v: 1)\nm = match(on: c, A: one, B: two)\nprint(value: m)\n",
+         def one(s: S) -> (out: Int) {\n  v = get(r: s, key: \"v\")\n  out = add(a: v, b: 1)\n}\n\
+         def two(s: S) -> (out: Int) {\n  v = get(r: s, key: \"v\")\n  out = mul(a: v, b: 2)\n}\n\
+         c = A(v: 1)\nmi = one()\nmt = two()\n\
+         c -[A |= A]-> mi<s|>\nc -[A |= B]-> mt<s|>\n\
+         m = id()\nmi -[*]-> m<v|>\nmt -[*]-> m<v|>\nprint(value: m)\n",
     );
-    let run = exec::run_from(&matched, false, &BTreeMap::new(), 0).expect("the match runs");
+    let run = exec::run_from(&matched, false, &BTreeMap::new(), 0).expect("the dispatch runs");
     assert_eq!(
         run.values.get(&("m".to_string(), "out".to_string())),
         Some(&Value::Int(2)),
         "the arm that was taken ran"
     );
     assert!(
-        run.skipped.is_empty(),
-        "an arm is a body, so nothing in the program's own graph was skipped: {:?}",
+        run.skipped.contains(&"mt".to_string()),
+        "the branch not taken is a node of this graph, so it is counted: {:?}",
         run.skipped
     );
 }

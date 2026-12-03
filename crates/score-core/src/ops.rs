@@ -327,20 +327,6 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                 },
             ),
             (
-                "and",
-                Sig {
-                    ins: vec![("a", Ty::Bool), ("b", Ty::Bool)],
-                    outs: vec![("out", Ty::Bool)],
-                },
-            ),
-            (
-                "or",
-                Sig {
-                    ins: vec![("a", Ty::Bool), ("b", Ty::Bool)],
-                    outs: vec![("out", Ty::Bool)],
-                },
-            ),
-            (
                 "eq",
                 Sig {
                     ins: vec![("a", Ty::Any), ("b", Ty::Any)],
@@ -811,16 +797,11 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             };
             Ok(Value::Bool(out))
         }
-        // The three connectives as nodes. They are not short-circuiting: a
-        // node fires when both inputs are there, so `and` cannot skip its
-        // right side the way `&&` can inside a guard.
+        // Conjunction and disjunction are the graph's, not an operator's: a node
+        // with two inputs fires when both have arrived (`and`), and a port with
+        // two in-edges takes each arrival as its own turn (`or`). What is left
+        // is negation, which has no shape in the graph.
         "not" => Ok(Value::Bool(!as_bool(op, "b", &get("b")?)?)),
-        "and" => Ok(Value::Bool(
-            as_bool(op, "a", &get("a")?)? && as_bool(op, "b", &get("b")?)?,
-        )),
-        "or" => Ok(Value::Bool(
-            as_bool(op, "a", &get("a")?)? || as_bool(op, "b", &get("b")?)?,
-        )),
         "gt" => {
             let a = get("a")?;
             let b = get("b")?;

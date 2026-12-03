@@ -157,6 +157,8 @@
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。
 - 条件永不失败的环（service run）未做；1000 帧、100 万次发火、1024 个排队值是安全网，不是设计目标。
+- `collect` 的入口用名字给（`collect(n: 5, x: a)`）时它永远攒不满：名字读的是源槽的当前值，不是一次到达，所以 `x` 上没有排队可攒。而 `waiting:` 数的是槽位与队列，于是这个节点既不报「缺几个」、也不被 `waiting:` 提到，整趟只报 `ok`。两种修法：`validate` 拒（`collect` 的入口必须是一条边），或让 `waiting` 说出真原因（「`x` 由名字给，名字只读一次」）。
+- `select` 的出口是 `Any`，所以两侧不同类型的 `select` 能流进具体类型的端口：`select(cond: c, then: 1, else: "x")` 喂 `add1(x: Int)`，`validate` 报 `ok`，运行到下一跳才报 `` `add.a` wants Int, got Text("x") ``。修法是 `types::known_ty` 给 `select` 返回两侧的联合，与 `cat` 同一条规矩。
 - `match` 不接受类型为 `Any` 的值。
 - 环的条件读不到运行期的值：条件比的是「箭头离开的那个节点的端口」对字面量或 `const`，所以 `len(xs)` 这类按数据决定停不停的界写不出来（报文已说清这条规则，不再只说「不是端口」）。要按数据停，得让条件读到别处来的值——候选方案 [100 条件是一次依赖](ideas/100-a-guard-is-a-dependency.md)；在那之前，环只能用常量或字面量收尾，按数据处理用容器（`map` / `fold` / `filter`）。
 
@@ -166,6 +168,7 @@
 - **分布：按并行度分配工作节点**（同上一条 ADR）。图是值、有指纹，可以整张发过去；把「执行一个动作」从本地调用换成「把（节点、端口值、方法名）发给工作节点、拿回值」就是分布。合并顺序与日志仍由驱动侧定，工作节点只算值——确定性留在驱动侧，工作节点可以随时换、随时加。
 - **扩展点今天就留**（[adr/0004](adr/0004-the-execution-point-is-replaceable.md)）：`drive` 里「取一个动作 → 执行它」这一对收成可替换的一层——`next_actions()` 返回本趟所有可跑的动作（今天只取第一个），`Executor::run(action)` 负责「执行并交回结果」（今天是内联调用 `eval_node`，将来是发消息）。今天没有线程可开，所以这不是「把开线程的地方抽象出来」，而是先把**唯一的执行点**做成接口；不做这一步，将来动的是调度器本身。
 - **core 与文本前端分开：引擎吃图格式，`score-lang` 做文本**（裁决 [adr/0005](adr/0005-the-engine-eats-the-graph-format.md)）。`score-core` 今天同时装着 lexer/parser/validate（文本一侧）与 ast/exec/journal/ops（引擎一侧）。方向是引擎只认图格式，文本→图的外部工具叫 `score-lang`，依赖单向（`score-lang` → `score-core`，反过来不成立）。搬的时候有一处不显然：`validate` 里一批拒绝句的措辞依赖「读者写的原文与行号」，拆开后引擎只该说图的事实；把图写回文本的 `render` / `source` 属于 `score-lang`。这是计划，不动代码。
+- **惯用法目录**（裁决 [adr/0009](adr/0009-where-a-condition-lives.md)）：这里不靠语法限制换规范，靠示例换规范。五条结构各要一个 `examples/*.score` 并被语料测试跑过——扇出（一个端口多条带守卫的臂）、带状态的环、扇入（一个端口多条入边 = merge）、攒批（`collect` 与它的 `waiting:`）、模板（`map`/`fold`/`filter` 的体与按名字绑定的额外参数）。
 - **journal 的存储后端**（裁决 [adr/0006](adr/0006-the-journal-store-is-an-interface.md)）：现在是一份 JSON Lines 加指纹头。候选是 okm-series 这类时序存储，但 journal 的读法是「从头重放到 seq」——全序前缀，不是时间窗口查询；要存的是结构化 `Value`，不是数值列。可执行的判据四条：(a) 追加写、(b) 按 seq 全序读回任一前缀、(c) 带指纹头与版本号、(d) 一条 run 一个名字。满足就够接，不满足就造一个类似的——先在 score 里定 `JournalStore`（`append(entry)` / `read_prefix(seq)` / `header()`），今天的实现是文件，后端以后换。
 
 ## 验收总览
