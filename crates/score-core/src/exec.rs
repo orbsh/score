@@ -250,6 +250,9 @@ struct Elements {
     slot: (String, String),
     marks: Vec<u64>,
     items: Vec<Value>,
+    /// `fold`'s running accumulator: what the next element will be given as its
+    /// first argument. For every other container it is `Unit` and unused.
+    acc: Value,
     extra: Vec<((String, String), Value)>,
     answers: Vec<Option<Value>>,
 }
@@ -259,7 +262,14 @@ struct Elements {
 /// knows which element it was.
 fn spawn(stack: &mut Vec<Frame>, els: &Elements, at: usize) {
     let mut seed = BTreeMap::new();
-    seed.insert(els.sub.inputs[0].clone(), els.items[at].clone());
+    if els.op == "fold" {
+        // A fold is a chain: each element's output is the next one's accumulator,
+        // so only one element can be in flight, and it runs in list order.
+        seed.insert(els.sub.inputs[0].clone(), els.acc.clone());
+        seed.insert(els.sub.inputs[1].clone(), els.items[at].clone());
+    } else {
+        seed.insert(els.sub.inputs[0].clone(), els.items[at].clone());
+    }
     for (slot, v) in &els.extra {
         seed.insert(slot.clone(), v.clone());
     }
@@ -339,6 +349,7 @@ fn assemble(els: &Elements, op: &str) -> Result<Value, String> {
             }
             Ok(Value::Bool(true))
         }
+        "fold" => Ok(els.acc.clone()),
         "sort_by" => {
             // A stable sort on a key the body computes for each element: the list
             // keeps its own order wherever two keys are equal.
@@ -664,7 +675,7 @@ fn next_action<'a>(
         if !subs.is_empty()
             && matches!(
                 node.op.as_str(),
-                "map" | "filter" | "any" | "all" | "sort_by"
+                "map" | "filter" | "any" | "all" | "sort_by" | "fold"
             )
             && let Some(sub) = subs.get("f").cloned()
         {
@@ -1255,6 +1266,10 @@ impl Instance {
                                     )
                                 })?;
                             els.answers[index] = Some(value);
+                            if els.op == "fold" {
+                                // The element's output is the next one's accumulator.
+                                els.acc = els.answers[index].clone().expect("just set");
+                            }
                             match els.answers.iter().position(|a| a.is_none()) {
                                 // The next element runs now, with the container frame
                                 // still underneath it.
@@ -1536,6 +1551,22 @@ impl Instance {
                                 .map(|n| n.out_port.clone())
                                 .unwrap_or_default(),
                         );
+                        let acc = if op == "fold" {
+                            match inputs.get("acc") {
+                                Some(v) => v.clone(),
+                                None => {
+                                    return Err(match stack[idx].g.node(&name) {
+                                        Some(n) if n.line != 0 => format!(
+                                            "`{name}` (line {}): `fold` needs `acc`",
+                                            n.line
+                                        ),
+                                        _ => format!("`{name}`: `fold` needs `acc`"),
+                                    });
+                                }
+                            }
+                        } else {
+                            Value::Unit
+                        };
                         let els = Elements {
                             node: name.clone(),
                             op: op.clone(),
@@ -1543,6 +1574,7 @@ impl Instance {
                             slot: slot.clone(),
                             marks: marks.clone(),
                             items: items.clone(),
+                            acc,
                             extra: extra.clone(),
                             answers: vec![None; items.len()],
                         };

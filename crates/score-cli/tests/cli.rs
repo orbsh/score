@@ -843,13 +843,13 @@ fn a_containers_element_is_a_step_of_its_own() {
     // A def call shows its body indented, and so does a container now: an element
     // is a frame of its own, so its firings are steps of the run (ADR-0012 §4) and
     // the trace shows them. The container still appears once, as the node that
-    // produced the list. `fold` is a chain and still runs its elements inside one
-    // firing, so it has no such lines yet.
+    // produced the list. `fold` is a chain — one element at a time, each one's
+    // output the next one's accumulator — so its elements show the same way.
     let (code, out, err) = run(&["run", &example("containers.score"), "--trace"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "xs (range) -> [0, 1, 2, 3, 4]\n  ys/result (add) -> 1\n  ys/result (add) -> 2\n  ys/result (add) -> 3\n  ys/result (add) -> 4\n  ys/result (add) -> 5\nys (map) -> [1, 2, 3, 4, 5]\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
+        "xs (range) -> [0, 1, 2, 3, 4]\n  ys/result (add) -> 1\n  ys/result (add) -> 2\n  ys/result (add) -> 3\n  ys/result (add) -> 4\n  ys/result (add) -> 5\nys (map) -> [1, 2, 3, 4, 5]\n  total/result (add) -> 1\n  total/result (add) -> 3\n  total/result (add) -> 6\n  total/result (add) -> 10\n  total/result (add) -> 15\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
     );
 }
 
