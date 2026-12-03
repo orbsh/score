@@ -59,7 +59,7 @@
 
 ## 验收
 
-**已落地**：`cargo test -p score-core` 跑 5 条（字节两条 + 手建图两条 + doctests 0），里面没有一段 `.score` 文本、不读 `examples/`。语料那一侧在 `score-lang`：`every_example_round_trips_through_bytes`（全语料 parse → encode → decode：指纹相同、图逐字段相等、导出文本相同）、`the_bytes_carry_the_program_and_the_lines`、`a_broken_file_is_refused_and_never_half_read`（每个前缀都拒、坏 magic 拒、版本过新拒）；CLI 那一面是 `the_bytes_are_the_program_the_engine_reads`（两面对比、再编译字节不变、坏文件按图拒）。
+**已落地**：`cargo test -p score-core` 跑 8 条（`codec` 2 + `tests/engine.rs` 6），里面没有一段 `.score` 文本、不读 `examples/`。`engine.rs` 的六条手建图盯着引擎自己的行为：发火顺序与日志编号（`seq` 从 1 起、一条 entry 一次发火）、假守卫留下的 `skipped`、入口按声明的类型拒错形状的值（并说明入口是播种、不是发火）、journal 写读往返与「跑完的 run 再续跑不再发火」、类型在交界处不合时 `validate` 与 `run` 各拒一次、以及 `record_derived` 只写表没答过的类型。语料那一侧在 `score-lang`：`every_example_round_trips_through_bytes`（全语料 parse → encode → decode：指纹相同、图逐字段相等、导出文本相同）、`the_bytes_carry_the_program_and_the_lines`、`a_broken_file_is_refused_and_never_half_read`（每个前缀都拒、坏 magic 拒、版本过新拒）；CLI 那一面是 `the_bytes_are_the_program_the_engine_reads`（两面对比、再编译字节不变、坏文件按图拒）。
 
 拆分完成的条件，逐条对上：
 
