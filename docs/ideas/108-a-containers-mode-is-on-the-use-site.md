@@ -41,12 +41,12 @@ print(value: kept)
 | `fold` | 2 | `T`（累加器） | 串 | 有 |
 | `zip` / `collect` | 无体 | — | 改就绪规则 | 无 |
 
-所以「模式做成数据」能收的是**机制**，不是表面：一张 `ContainerSpec` 表（名字、元数、输出形状、体交出什么、运行体、允不允许额外形参）可以把「加一个容器要改六处」收成一处——`ops` 的签名表、`apply` 的兜底臂、`parser` 的 `container_arity`、`ops::is_container`、`ops::body_type`、`exec::run_container`。这才是值得做的那一步，而它不改语言表面。
+所以「模式做成数据」能收的是**机制**，不是表面：`ops::containers()` 一张表装下每个容器的静态事实——在不在名单里、元数（体被播种几个值）、`leaves`（体要交出什么）；`parser` 的元数、`is_container`、`body_type`、`apply` 的兜底臂都从它派生。没被收进去的只有 `run_container` 的跑法：收集、筛选、归约、按键排序、按键分桶是算法，不是事实。这改的是登记面，不是语言表面。
 
 **代价**：
 
-- 每加一个容器要改六处，其中 `container_arity`、`is_container`、`body_type`、`run_container` 的分支编译器不会提醒，忘了就是运行期才炸。
-- 容器的承诺分两处说：端口与输出在表里，体交出什么在 `ops::body_type` 里（见 [107](107-types-are-looked-up-not-solved.md)）。
+- 每加一个容器现在是三处：`table()` 的端口行、`containers()` 的一行事实、`run_container` 的一支算法。前两处对不上会被 `a_container_states_its_body_once` 拦，第三处漏了只在运行期显形。
+- 容器的承诺分两处说：端口与输出在表里，体交出什么在 `ops::containers()` 里（见 [107](107-types-are-looked-up-not-solved.md)）。
 - 模式与名字绑死意味着「一个新的逐元素语义」就得多一个算子名；名字面会随容器面线性长。
 
 **冲突**：[ADR-0008](../adr/0008-the-shape-of-the-language.md) §5（容器改就绪规则，所以进内核）——那条定的是「进不进内核」，这条补的是「模式能不能上移到体」，两者不冲突但容易被读成一句；[106 几何节点](106-what-geometry-nodes-teach.md) 的字段（field）看起来像反例：它在「某个节点上下文」里按元素求值——差别是那边的上下文是隐式的、同一棵字段子树接两处可以给出不同结果，这里的体是显式挂在节点上的模板，两处各自一份拷贝。

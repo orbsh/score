@@ -510,11 +510,76 @@ pub fn names() -> Vec<&'static str> {
     table().keys().copied().collect()
 }
 
+/// What a container declares about its body, besides the ports the table
+/// gives it: how many values the body is seeded with, and what it has to
+/// leave.
+///
+/// These were three matches in three places — `is_container`, the parser's
+/// arity, and `body_type` — so a new container could land in two of them and
+/// say nothing about the third, and the type it forgot would quietly fall back
+/// to `Dyn`. One table, so there is one place to add a container; only
+/// `exec::run_container` is separate, because that part is an algorithm rather
+/// than a fact.
+pub struct Container {
+    /// Values the body is seeded with: the element, plus `fold`'s accumulator.
+    pub arity: usize,
+    /// What the body has to leave; `None` for a container that takes no body.
+    pub leaves: Option<Ty>,
+}
+
+/// The containers that take a body. `zip` and `collect` change when a node is
+/// ready instead of running anything per element, so they are not here.
+fn containers() -> &'static BTreeMap<&'static str, Container> {
+    static TABLE: OnceLock<BTreeMap<&'static str, Container>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t: BTreeMap<&'static str, Container> = BTreeMap::new();
+        t.insert(
+            "map",
+            Container {
+                arity: 1,
+                leaves: Some(Ty::Var("U".to_string())),
+            },
+        );
+        t.insert(
+            "fold",
+            Container {
+                arity: 2,
+                leaves: Some(Ty::Var("T".to_string())),
+            },
+        );
+        for op in ["filter", "any", "all"] {
+            t.insert(
+                op,
+                Container {
+                    arity: 1,
+                    leaves: Some(Ty::Bool),
+                },
+            );
+        }
+        for op in ["sort_by", "group_by"] {
+            t.insert(
+                op,
+                Container {
+                    arity: 1,
+                    leaves: Some(Ty::union(vec![Ty::Int, Ty::Text])),
+                },
+            );
+        }
+        t
+    })
+}
+
+pub fn container(op: &str) -> Option<&'static Container> {
+    containers().get(op)
+}
+
+/// Every container that takes a body, in order.
+pub fn container_names() -> Vec<&'static str> {
+    containers().keys().copied().collect()
+}
+
 pub fn is_container(op: &str) -> bool {
-    matches!(
-        op,
-        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by"
-    )
+    container(op).is_some()
 }
 
 /// What the body of a container operator has to leave. This is the rule the
@@ -529,13 +594,7 @@ pub fn is_container(op: &str) -> bool {
 /// A body that leaves anything else is refused at the port, and no operator
 /// states it twice.
 pub fn body_type(op: &str) -> Option<Ty> {
-    match op {
-        "map" => Some(Ty::Var("U".to_string())),
-        "fold" => Some(Ty::Var("T".to_string())),
-        "filter" | "any" | "all" => Some(Ty::Bool),
-        "sort_by" | "group_by" => Some(Ty::union(vec![Ty::Int, Ty::Text])),
-        _ => None,
-    }
+    container(op).and_then(|c| c.leaves.clone())
 }
 
 /// Whether an open type may take more than one type in a single node. `push`
@@ -896,7 +955,7 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
                 )),
             }
         }
-        "map" | "fold" | "filter" | "any" | "all" | "sort_by" | "group_by" => Err(format!(
+        _ if is_container(op) => Err(format!(
             "`{op}` runs a def per element and is driven by the runtime, not by `apply`"
         )),
         "param" => Err("a parameter is seeded by the runtime, it never fires".to_string()),

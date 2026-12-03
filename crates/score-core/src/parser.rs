@@ -1431,11 +1431,7 @@ fn parse_step(
         );
     }
 
-    let container_arity = match op.as_str() {
-        "map" | "filter" | "any" | "all" | "sort_by" | "group_by" => Some(1),
-        "fold" => Some(2),
-        _ => None,
-    };
+    let container_arity = ops::container(&op).map(|c| c.arity);
     let mut container_extras: Vec<String> = Vec::new();
     if let Some(want) = container_arity {
         let sub = match args.get("f") {

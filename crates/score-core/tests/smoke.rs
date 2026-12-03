@@ -5053,6 +5053,46 @@ fn one_body_serves_two_container_modes() {
     );
 }
 
+/// The facts about a container's body live in one table (score ADR-0011), so a
+/// container cannot be one thing in the parser and another in the checker. The
+/// variable a body leaves has to be one the signature mentions — otherwise the
+/// type it stands for never binds and every call quietly answers `Dyn`.
+#[test]
+fn a_container_states_its_body_once() {
+    fn vars(t: &Ty, seen: &mut Vec<String>) {
+        match t {
+            Ty::Var(v) => seen.push(v.clone()),
+            Ty::List(i) => vars(i, seen),
+            Ty::Union(ms) => ms.iter().for_each(|m| vars(m, seen)),
+            _ => {}
+        }
+    }
+    let names = score_core::ops::container_names();
+    assert!(names.len() >= 7, "the containers went missing: {names:?}");
+    for name in names {
+        let sig = score_core::ops::signature(name).expect("a container has a row in the table");
+        let leaves = score_core::ops::body_type(name).expect("a container states its body");
+        let mut ports: Vec<String> = Vec::new();
+        for (_, t) in sig.ins.iter().chain(sig.outs.iter()) {
+            vars(t, &mut ports);
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        vars(&leaves, &mut wanted);
+        for v in wanted {
+            assert!(
+                ports.contains(&v),
+                "`{name}` leaves `{v}`, and no port of its signature mentions it"
+            );
+        }
+    }
+    // `fold`'s body is handed the accumulator as well as the element; the rest
+    // are handed one value each.
+    assert_eq!(score_core::ops::container("fold").map(|c| c.arity), Some(2));
+    assert_eq!(score_core::ops::container("map").map(|c| c.arity), Some(1));
+    // `zip` and `collect` change when a node is ready instead of running a body.
+    assert!(score_core::ops::container("zip").is_none());
+}
+
 #[test]
 fn sort_and_reverse_order_a_list() {
     let g = build(include_str!("../../../examples/order.score"));
