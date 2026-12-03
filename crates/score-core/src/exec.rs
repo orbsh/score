@@ -1224,6 +1224,8 @@ impl Action {
 /// nothing has to live on the Rust stack — that is what makes a run something a
 /// host can hold, step, or put down and pick up.
 pub struct Instance {
+    /// Entries the transitions wrote while a phase was being collected.
+    pending: Vec<Entry>,
     root: Arc<Graph>,
     stack: Vec<Frame>,
     seq: usize,
@@ -1244,6 +1246,7 @@ impl Instance {
             frame.deliver_on(slot, v)?;
         }
         Ok(Instance {
+            pending: Vec::new(),
             root,
             stack: vec![frame],
             seq: seq_base,
@@ -1255,6 +1258,7 @@ impl Instance {
     /// A run whose frame the caller has already put back together (a resume).
     fn with_frame(root: Arc<Graph>, frame: Frame, seq_base: usize) -> Self {
         Instance {
+            pending: Vec::new(),
             root,
             stack: vec![frame],
             seq: seq_base,
@@ -1301,8 +1305,8 @@ impl Instance {
 
     /// Run to the end, one phase at a time.
     fn drive(&mut self, trace: bool, sink: &mut dyn FnMut(&Entry)) -> Result<(), String> {
-        while let Some(phase) = self.begin_phase(trace, sink)? {
-            self.commit(phase, trace, sink)?;
+        while let Some(phase) = self.claim(trace)? {
+            self.submit(phase, trace, sink)?;
         }
         Ok(())
     }
@@ -1312,11 +1316,7 @@ impl Instance {
     /// later is the same as doing it now — which is what makes a phase something
     /// a host can run elsewhere. A call ends the phase: the frame that made it is
     /// waiting on its body.
-    fn begin_phase(
-        &mut self,
-        trace: bool,
-        sink: &mut dyn FnMut(&Entry),
-    ) -> Result<Option<Phase>, String> {
+    pub fn claim(&mut self, trace: bool) -> Result<Option<Phase>, String> {
         loop {
             let idx = self.stack.len() - 1;
             resolve_parked(&mut self.stack[idx])?;
@@ -1428,7 +1428,7 @@ impl Instance {
                                     port: slot.1.clone(),
                                     value: out.clone(),
                                 };
-                                sink(&e);
+                                self.pending.push(e.clone());
                                 self.entries.push(e);
                             }
                             f.values.insert(slot.clone(), out.clone());
@@ -1514,7 +1514,7 @@ impl Instance {
                             port: slot.1.clone(),
                             value: v.clone(),
                         };
-                        sink(&e);
+                        self.pending.push(e.clone());
                         self.entries.push(e);
                     }
                     parent.values.insert(slot.clone(), v.clone());
@@ -1534,12 +1534,18 @@ impl Instance {
     /// Apply a phase: the firings happen here, in the order the phase lists them.
     /// `seq` is handed out here too, so a journal does not depend on which worker
     /// produced which value.
-    fn commit(
+    pub fn submit(
         &mut self,
         phase: Phase,
         trace: bool,
         sink: &mut dyn FnMut(&Entry),
     ) -> Result<(), String> {
+        // Whatever the transitions before this phase wrote down goes out first:
+        // a container that fired while the phase was being collected is earlier
+        // than anything the phase itself fires.
+        for e in self.pending.drain(..) {
+            sink(&e);
+        }
         for Step { frame: idx, action } in phase.steps {
             match action {
                 Action::Fire {

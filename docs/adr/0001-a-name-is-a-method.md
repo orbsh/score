@@ -33,6 +33,7 @@ pub struct Methods { /* layers, index: Vec<(层, Interface)>, deny */ }
 - `Methods::std()` = 语言自己的算子那一层。`run` / `run_from` / `resume` 的默认就是它，所以不带来任何东西的调用方行为和以前一样。
 - `.layer(t)` 可以叠任意多次，**按加入顺序问**：先加的遮盖后加的，所以调用方可以把 `std` 放在任何位置，或者覆盖 `len`。
 - `.deny(pattern)` 把名字或 glob 标成本表不提供：匹配时跳过，继续往下落（沙箱用）。要彻底禁止，由 fallback 按名拒绝。
+- **一层可以由三种载体供给**：进程内 Rust 方法、wasm 模块、进程外 runner（mount）。语言只认名字，选哪一格是部署决定，换载体不动图（[../ideas/110-three-carriers.md](../ideas/110-three-carriers.md)）。
 
 ### 2. fallback：不需要 `method_missing` 这个名字
 

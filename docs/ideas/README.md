@@ -49,6 +49,7 @@
 - [98 eBPF 与流图：机制在核里，策略在图里](98-ebpf-and-flowgraphs.md)（候选）
 - [99 精确映射到汇编：能，但这不推出「更快」](99-compiling-to-assembly.md)（候选）
 - [109 深度学习：图该占的是框架上面那层](109-the-layer-above-the-framework.md)（候选）
+- [110 载体有三格：进程内方法、wasm 模块、进程外 runner](110-three-carriers.md)（候选）
 
 候选： [100 条件是一次依赖：保护条件可以读运行期的值](100-a-guard-is-a-dependency.md) · [71 KDL 当图的文本前端](71-kdl-surface-syntax.md) · [78 宿主是游戏逻辑扩展](78-game-logic-extension.md) · [72 名字：ψ（旧名）](72-name-psi.md)
 
