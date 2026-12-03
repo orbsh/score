@@ -38,7 +38,8 @@
 ```
 Step      { graph, frame, node, op, args, marks }        一次发火，可发送的值，不带 &mut
 Outcome   { fired, call, container, yielded, returned }  纯：只由 Step 与输入算出
-Phase     { steps }                                      只读；每节点最多一个步
+Phase     { steps, kind }                                只读；每节点最多一个步
+PhaseKind { All, OneOf }                                 这个阶段是「都要」还是「任一」
 Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、阶段号 }
 ```
 
@@ -55,6 +56,8 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 - **不需要 `Arc<Mutex<Instance>>`**：worker 只需要只读的阶段表 + 一个原子取号器；写回走各自的槽，合并单线程。阶段内不变量保证这件事成立：每节点最多发一次火、步只读阶段开始前的 stamps、写出互不相交（不同节点不同槽）。
 - **完成检测用剩余计数**（`AtomicUsize` 递减到 0），不用「全局标记 + 每步检查」：`claim() == None` 只说明都已被取走，有的还在跑；计数为 0 才是这一阶段齐了，最后一个交回的 worker（或下一次 `commit`）接手合并。
 - 结论：`PhaseStatus { yields: Vec<Yield>, returned: Option<Value>, more: bool }`。`more == false` 即结束。
+
+**`kind`：一个阶段问的是「都要」还是「任一」。** `All`——每个步的结果都要，合并全收。`OneOf`——这些步是同一个问题的备选，第一个给出答案的步进合并，其余可以弃；`any` 是它今天唯一的来源，`select` 与异步的「任一先到」以后是同一个形状。弃得掉是因为步是纯的：步只读阶段开始的值，唯一的产出是它的 `Outcome`，所以「弃」等于不合并，没有半途写坏的状态要回滚——这条不变式在这里付利息。要不要把剩下的步跑完是宿主的策略，不是语言的语义：参考实现（串行循环）照今天全跑取或，`print` 一次不少；竞速宿主可以在第一个 `true` 之后不再取步，元素体里的 `print` 也就少了。
 
 宿主的两种适配器（都是薄糖，契约只有一条：**一个步进，一个结果出**）：
 
@@ -79,7 +82,18 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 
 ### 4. 容器：元素体各成一帧，进同一个阶段
 
-**这一节先做**：它也是 §3 的前提——容器在扫描里跑元素的时候，扫描不是只读的。`map` / `filter` / `any` / `all` / `sort_by` / `group_by` 的元素体互不依赖：每元素一帧塞进实例，同批取步。`fold` 的累计器是链式依赖，元素不独立，不进同一阶段（元素之间仍串行，语义不变）。`run_element` 与嵌套 `run_from` 删除：容器节点发火 = 压 N 帧 + `pending` 记还差几个，全部收敛后才轮到调用点。这一条是「一次 `map` 里有一段不可打断的一小时」的来源，也是它消失的地方。
+**这一节先做**：它也是 §3 的前提——容器在扫描里跑元素的时候，扫描不是只读的。容器发火 = 压元素帧 + `pending` 记还差几个；还要看它的元素之间问的是「都要」还是「任一」：
+
+| 容器 | 阶段 | 为什么 |
+|:--|:--|:--|
+| `map` / `filter` / `sort_by` / `group_by` | `All` | 每个元素的结果都要，按下标装配 |
+| `all` | `All` | 每个元素都要跑：今天 `any`/`all`/`filter` 共用一段循环，谁都不 `break`，第一个 `false` 不停 |
+| `any` | `OneOf` | 任一为真即答；跑不跑完剩下的元素是宿主的策略（参考宿主照今天全跑） |
+| `fold` | 链 | 第 i 个元素的 `acc` 是第 i−1 个的输出，一次只有一帧在栈上；元素之间仍串行，语义不变 |
+
+`map` / `filter` / `any` / `all` 已按 `All` 落了：容器发火 = 置 `pending`、记下 body 与元素，元素各成一帧、一次一帧按序（容器帧始终在它下面，所以弹回来的帧总知道自己是第几个），最后一个答案回来时容器才真正发火——entry、投递、`order` 全在这一刻记账，与普通发火同一条路。journal 与改动前逐字节相同（46 个例子 45 个一致，剩下那个 `roll` 用 `rand`）。`fold` 的链与 `sort_by`/`group_by` 还没做，仍在扫描里跑。可见的变化只有 trace：元素的发火现在是步，缩进打出来；journal 仍只记根帧。
+
+`run_element` 与嵌套 `run_from` 删除。`run_element` 与嵌套 `run_from` 删除：容器节点发火 = 压 N 帧 + `pending` 记还差几个，全部收敛后才轮到调用点。这一条是「一次 `map` 里有一段不可打断的一小时」的来源，也是它消失的地方。
 
 ### 5. 暂停、日志、service run
 
@@ -109,6 +123,7 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 
 - 旧接口：`cargo test` 全绿；`run()` 产出的 journal 与今天逐条相同（`seq`、节点、端口、值）。
 - 阶段（§4 落地之后）：串行跑一个阶段 == 今天的一趟；两个 worker 并行取步，结果与串行相同（`values` 与 `entries` 都相同）。
+- `any`：参考宿主全跑取或，值与 `print` 与今天逐条相同；`OneOf` 只取消「必须跑完所有元素才算完」，不取消「任一为真即答」。
 - 顺序：`collect`/`zip` 的到达序与 `print` 的输出序在并行下不变（按阶段号 + 表下标合并）。
 - `yield`：环里 `yield(v: acc)` 每轮交出一个值，scope 为 `Root`；`map` 体内 yield 的 scope 是 `在([("m", 0)])`。
 - 暂停：在阶段边界暂停再恢复，最终 `values` 与一次跑完相同。

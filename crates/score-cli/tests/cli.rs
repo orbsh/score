@@ -2,9 +2,9 @@
 // mode is quiet: a flag that is parsed as an argument, or dropped, leaves a run
 // that looks like it did what was asked. These are the cases that were quiet.
 
+use score_core::Value;
 use std::path::PathBuf;
 use std::process::Command;
-use score_core::Value;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_score")
@@ -839,17 +839,17 @@ fn every_example_runs() {
 }
 
 #[test]
-fn a_container_body_is_one_line_in_the_trace() {
-    // A def call shows its body indented; a container does not. `map` runs its
-    // body once per element inside a templated sub-run whose firings are thrown
-    // away, so the only line is the node's own — one line for five elements, and
-    // the same reason the body is outside the journal and a run cannot stop in
-    // the middle of it.
+fn a_containers_element_is_a_step_of_its_own() {
+    // A def call shows its body indented, and so does a container now: an element
+    // is a frame of its own, so its firings are steps of the run (ADR-0012 §4) and
+    // the trace shows them. The container still appears once, as the node that
+    // produced the list. `fold` is a chain and still runs its elements inside one
+    // firing, so it has no such lines yet.
     let (code, out, err) = run(&["run", &example("containers.score"), "--trace"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "xs (range) -> [0, 1, 2, 3, 4]\nys (map) -> [1, 2, 3, 4, 5]\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
+        "xs (range) -> [0, 1, 2, 3, 4]\n  ys/result (add) -> 1\n  ys/result (add) -> 2\n  ys/result (add) -> 3\n  ys/result (add) -> 4\n  ys/result (add) -> 5\nys (map) -> [1, 2, 3, 4, 5]\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
     );
 }
 
