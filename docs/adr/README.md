@@ -10,12 +10,12 @@
 | [0002](0002-deck-one-crate-two-hosts.md) | `score-deck`：一个 crate，两个宿主（浏览器 canvas / 原生 egui），一个 painter | 在用（crate 未开工） |
 | [0003](0003-the-executable-unit-is-a-graph.md) | 可执行单位是图，skill 退回为知识；三不变量：身份、检查、记录 | 在用（端到端等 gravity / k10r） |
 | [0004](0004-the-execution-point-is-replaceable.md) | 执行点可替换；并行与分布先留口，不先实现 | 在用（接口未做） |
-| [0005](0005-the-engine-eats-the-graph-format.md) | 引擎只接收二进制图（唯一入口 `Graph::decode`）；`文本 → 二进制` 是外围一个函数，依赖单向 | 在用（未拆分） |
+| [0005](0005-the-engine-eats-the-graph-format.md) | 引擎只接收二进制图（唯一入口 `Graph::decode`）；`文本 → 二进制` 是外围一个函数，依赖单向 | 在用（入口已落地：`encode`/`decode` + `compile`；crate 未拆分） |
 | [0006](0006-the-journal-store-is-an-interface.md) | journal 先定 `JournalStore` 的读写语义，后端可换；okm-series 是候选 | 在用（只有文件后端） |
-| [0007](0007-positioning-and-artifact.md) | 定位与产物：计算在节点里（能否长成通用语言是开放问题）；非对称收益；图是语义、文本是来源；本体是二进制图（编码未实现）；名字是 score | 在用 |
+| [0007](0007-positioning-and-artifact.md) | 定位与产物：计算在节点里（能否长成通用语言是开放问题）；非对称收益；图是语义、文本是来源；本体是二进制图（编码已落地：`SCRG` + 版本 + 图，指纹从图算）；名字是 score | 在用 |
 | [0008](0008-the-shape-of-the-language.md) | 语言的形状：表面、边、def（一帧一调用）、折叠忠实、容器、类型（记录不闭环）、常量、入口与批 | 在用 |
-| [0009](0009-where-a-condition-lives.md) | 条件只读它决定的那件事：路由用边守卫、跑不跑用 `when:`、挑值用 `select`、形状用 `match`；守卫读不到别的节点（那会把等待搬进边，并破坏续跑）；不做 `switch` 节点 | 在用（缺惯用法目录） |
-| [0010](0010-types-are-looked-up.md) | 类型是查出来的，不是解出来的：一次查询 + 单向匹配，不做合一、不做 `Ty::Fn`、不做 rank-2、不做 HKT；四条手写各有结构理由 | 在用 |
+| [0009](0009-where-a-condition-lives.md) | 条件只有一种：边上的守卫（`[*]` 是可选兜底），能读图里任意节点的值，读不到就让这次投递停在边上等；挑值用 `select`，按和形状分派用 `x \|= Circle`；`when:` 与 `match` 已删 | 在用（缺惯用法目录） |
+| [0010](0010-types-are-looked-up.md) | 类型是查出来的，不是解出来的：一次查询 + 单向匹配，不做合一、不做 `Ty::Fn`、不做 rank-2、不做 HKT；剩下三条手写（`lit`/`cat`/`get`）各有结构理由 | 在用 |
 | [0011](0011-a-containers-mode-is-on-the-use-site.md) | 容器的模式属于使用点：容器是算子，`f` 是模板不是值；模式不做成属性，子图不做成值 | 在用（`ContainerSpec` 未实施） |
 
 状态三档：**在用**（这么决定，可以改）、**被取代**（写清被哪一条取代）、**不做**（连裁决本身撤回）。每条 ADR 的「不做」一节列的是这一条明确排除的选项；「验收」一节是这条裁决如何被证明——已落地的给命令与测试名，未落地的写清条件。
