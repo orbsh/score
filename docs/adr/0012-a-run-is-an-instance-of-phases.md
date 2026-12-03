@@ -73,11 +73,13 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 | 守卫是运行期依赖 | 守卫只读**阶段开始时**的值；守卫点到本阶段成员的步，进下一阶段（图里就能查，见 [0009](0009-where-a-condition-lives.md)） |
 | `Entry.seq` 唯一 | `seq` 在 `commit` 时按同一顺序赋值——执行的物理顺序不影响它，resume 与指纹仍成立 |
 
+**这一节排在 §4 之后，不是可以与之并行的两件事：今天的扫描不是只读的。** `next_action` 为了回答「这个节点该发出什么」，把 `map`/`fold` 的元素循环整段跑在里面——一次扫描里就是一个 `run_container`，元素子 run 还会扫自己的帧。所以「先收齐一个阶段的步、再统一执行」与今天的「扫一次、执行一次、再扫」在容器上不等价：照前者改出来，`examples/containers.score` 的 trace 里 `print(value: ys)` 从 `fold` 之后挪到了 `fold` 之前（`total (fold) -> 15` 与 `print: [1, 2, 3, 4, 5]` 互换）。等 §4 落地——容器发火等于压元素帧、元素体成为图里的步——`next_action` 才回到只读，这张表的顺序规则才成立。实施顺序因此是 §4 → §3。
+
 `cursor` 与 `fired_in_pass` 退役：「本趟不再发火」变成「一个阶段内每节点一个步」，「要不要再来一趟」变成「`begin_phase` 还找不找得到步」。
 
 ### 4. 容器：元素体各成一帧，进同一个阶段
 
-`map` / `filter` / `any` / `all` / `sort_by` / `group_by` 的元素体互不依赖：每元素一帧塞进实例，同批取步。`fold` 的累计器是链式依赖，元素不独立，不进同一阶段（元素之间仍串行，语义不变）。`run_element` 与嵌套 `run_from` 删除：容器节点发火 = 压 N 帧 + `pending` 记还差几个，全部收敛后才轮到调用点。这一条是「一次 `map` 里有一段不可打断的一小时」的来源，也是它消失的地方。
+**这一节先做**：它也是 §3 的前提——容器在扫描里跑元素的时候，扫描不是只读的。`map` / `filter` / `any` / `all` / `sort_by` / `group_by` 的元素体互不依赖：每元素一帧塞进实例，同批取步。`fold` 的累计器是链式依赖，元素不独立，不进同一阶段（元素之间仍串行，语义不变）。`run_element` 与嵌套 `run_from` 删除：容器节点发火 = 压 N 帧 + `pending` 记还差几个，全部收敛后才轮到调用点。这一条是「一次 `map` 里有一段不可打断的一小时」的来源，也是它消失的地方。
 
 ### 5. 暂停、日志、service run
 
@@ -106,7 +108,7 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 ## 验收
 
 - 旧接口：`cargo test` 全绿；`run()` 产出的 journal 与今天逐条相同（`seq`、节点、端口、值）。
-- 阶段：串行跑一个阶段 == 今天的一趟；两个 worker 并行取步，结果与串行相同（`values` 与 `entries` 都相同）。
+- 阶段（§4 落地之后）：串行跑一个阶段 == 今天的一趟；两个 worker 并行取步，结果与串行相同（`values` 与 `entries` 都相同）。
 - 顺序：`collect`/`zip` 的到达序与 `print` 的输出序在并行下不变（按阶段号 + 表下标合并）。
 - `yield`：环里 `yield(v: acc)` 每轮交出一个值，scope 为 `Root`；`map` 体内 yield 的 scope 是 `在([("m", 0)])`。
 - 暂停：在阶段边界暂停再恢复，最终 `values` 与一次跑完相同。
