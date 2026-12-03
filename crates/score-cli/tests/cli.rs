@@ -314,6 +314,7 @@ fn a_command_that_does_not_run_takes_no_run_flags() {
         ("source", "--journal=x.jsonl"),
         ("validate", "--in=n=1"),
         ("graph", "--resume=x.jsonl"),
+        ("compile", "--trace"),
     ] {
         let (code, out, err) = run(&[cmd, &sum, flag]);
         assert_eq!(code, 2, "{cmd} {flag}: {err}");
