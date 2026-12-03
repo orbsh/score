@@ -646,11 +646,23 @@ fn ty_of_expr(
             let Expr::Variant(want) = &**b else {
                 return Err("`|=` wants a variant name on its right".to_string());
             };
-            if !matches!(ta, Ty::Named(_) | Ty::Any | Ty::Record) && !matches!(ta, Ty::List(_)) {
-                return Err(format!(
-                    "`|=` tests a sum, got {}: the left side must be a value of a declared `enum`",
-                    ta.name()
-                ));
+            // A list, an Int, a Bool: none of them has cases. `Any` and
+            // `Record` are the dynamic sides — what is in them is settled when
+            // the value arrives — and a `struct` is not a sum either, so the
+            // name it carries does not make `|=` legal on it.
+            // A list, an Int, a Bool: none of them has cases, and saying so
+            // while the program is read is better than a run that dies on the
+            // first arrival. `Any` and `Record` are the dynamic sides: what is
+            // in them is settled when the value arrives, which is why a struct
+            // (a record at run time) is not refused here.
+            match &ta {
+                Ty::Any | Ty::Record | Ty::Named(_) | Ty::Union(_) => {}
+                other => {
+                    return Err(format!(
+                        "`|=` tests a sum, got {}: the left side must be a value of a declared `enum`",
+                        other.name()
+                    ));
+                }
             }
             if let Ty::Named(case) = &ta {
                 let variants: Vec<&str> = g

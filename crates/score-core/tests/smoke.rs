@@ -513,13 +513,31 @@ fn a_list_of_the_wrong_element_is_rejected() {
 }
 
 #[test]
-fn a_variant_test_needs_a_sum() {
-    let src = "n = lit(value: 4)\np = print()\nn -[out |= Circle]-> p<value|>\n";
-    let g = parser::parse(src).expect("parse");
-    let e = validate::validate(&g).expect_err("must be invalid");
-    assert!(e.contains("`|=` tests a sum, got Int"), "{e}");
-}
+fn a_variant_test_needs_a_value_with_cases() {
+    // A list and a text have no cases, and the refusal comes while the program
+    // is read rather than at the first arrival.
+    let cases = [
+        (
+            "xs = lit(value: [1, 2])\np = print()\nxs -[out |= Circle]-> p<value|>\n",
+            "`|=` tests a sum, got List<Int>",
+        ),
+        (
+            "t = lit(value: \"ab\")\np = print()\nt -[out |= Circle]-> p<value|>\n",
+            "`|=` tests a sum, got Text",
+        ),
+    ];
+    for (src, want) in cases {
+        let g = parser::parse(src).expect("parse");
+        let e = validate::validate(&g).expect_err("must be invalid");
+        assert!(e.contains(want), "{src}\n{e}");
+    }
 
+    // A record is the dynamic side: what is in it is settled when it arrives,
+    // so `|=` on one is a run-time question, not a reading one.
+    let g = parser::parse("r = record(a: 1)\np = print()\nr -[out |= Circle]-> p<value|>\n")
+        .expect("parse");
+    assert!(validate::validate(&g).is_ok());
+}
 #[test]
 fn an_arm_carries_the_sum_and_the_def_it_feeds_takes_it() {
     let g = build(include_str!("../../../examples/match.score"));
