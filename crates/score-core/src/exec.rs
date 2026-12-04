@@ -706,7 +706,7 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
         if !subs.is_empty()
             && matches!(
                 node.op.as_str(),
-                "map" | "filter" | "any" | "all" | "sort_by" | "fold" | "group_by"
+                "filter" | "any" | "all" | "sort_by" | "fold" | "group_by"
             )
             && let Some(sub) = subs.get("f").cloned()
         {
