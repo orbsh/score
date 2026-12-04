@@ -16,12 +16,15 @@ pub struct DeckApp {
     pub deck: Deck,
     /// Track view or table view — the same log, two questions (ADR-0002 §8).
     pub table_view: bool,
+    /// Which layout is on screen; `l` cycles it.
+    pub layout: &'static str,
 }
 
 impl DeckApp {
     pub fn new(deck: Deck) -> Self {
         Self {
             deck,
+            layout: "railroad",
             table_view: false,
         }
     }
@@ -107,10 +110,10 @@ impl eframe::App for DeckApp {
         if self.table_view {
             draw::draw_table(&mut p, &self.deck.table());
         } else {
-            let l = self.deck.layout();
-            draw::draw(&mut p, &self.deck, &l);
+            let l = self.deck.layout(self.layout);
+            draw::draw(&mut p, &self.deck, &*l);
             if self.deck.query.is_some() {
-                let box_rect = search_box(&l);
+                let box_rect = search_box(&*l);
                 p.rect(box_rect, draw::BLOCK, Some((draw::SELECT, 1.0)));
                 let typed = self.deck.query.clone().unwrap_or_default();
                 let hint = self.deck.highlighted().unwrap_or_default();
@@ -158,6 +161,23 @@ impl Painter for EguiPainter {
                 egui::StrokeKind::Inside,
             );
         }
+    }
+
+    fn round_rect(
+        &mut self,
+        r: crate::painter::Rect,
+        radius: f32,
+        fill: crate::painter::Color,
+        stroke: Option<(crate::painter::Color, f32)>,
+    ) {
+        let rect = on(self.origin, r);
+        self.p.rect(
+            rect,
+            radius,
+            ink(fill),
+            stroke.map_or(egui::Stroke::NONE, |(c, w)| egui::Stroke::new(w, ink(c))),
+            egui::StrokeKind::Inside,
+        );
     }
 
     fn line(&mut self, a: Point, b: Point, color: Color, width: f32) {

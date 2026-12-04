@@ -1,200 +1,143 @@
-//! Layout: `(Graph, &[Entry]) -> rectangles`. A pure function, no I/O, no clock.
+//! The facts any layout needs, and nothing about where anything goes.
 //!
-//! Vertical is layering (who feeds whom), horizontal is firing order (the log),
-//! and an edge that closes a ring does not take part in the layering — it is drawn
-//! as an arc around the outside. That split is what makes a ring readable: the
-//! loop is visible as a loop, not as a long horizontal sprawl.
+//! A log says which steps ran, in what order, which arms of a choice did not run,
+//! and how many turns a step took. Those facts are the same whether the picture is a
+//! railroad diagram, a force-directed field, or something not invented yet — so they
+//! live here, and the geometry lives behind [`crate::layouts::DeckLayout`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use score_core::{Entry, Graph};
 
-use crate::painter::{Point, Rect};
-
-pub const MARGIN: f32 = 24.0;
-pub const BLOCK_W: f32 = 132.0;
-pub const BLOCK_H: f32 = 40.0;
-pub const LANE_H: f32 = 58.0;
-pub const COL_GAP: f32 = 26.0;
-/// The gap between two columns of blocks: a firing lands on a column, so the
-/// horizontal axis is the log's `seq`, one column apart.
-pub const COL_W: f32 = BLOCK_W + COL_GAP;
-
-/// Where one node sits. `column` is the entry index of its first firing; a node
-/// that never fired sits one column past the end, which is where "it never ran"
-/// belongs on a time axis.
+/// A road a step did not take.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Block {
+pub struct Arm {
     pub node: String,
-    /// The operator behind the name: two nodes can share an op (`print_1`,
-    /// `print_2`), and the picture should say what they do, not just what they are
-    /// called.
+}
+
+/// One step: a node and the firings it made before the next step started.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// The log position of the first firing.
+    pub seq: usize,
+    pub node: String,
     pub op: String,
-    pub lane: usize,
-    pub column: usize,
-    /// Every entry index this node produced, in order. A ring fires the same block
-    /// many times; the host draws the repeats as ticks.
-    pub fires: Vec<usize>,
+    /// The value the last firing produced, shortened for a label.
+    pub value: String,
+    /// How many times this step ran before the next one started; a ring is one step
+    /// with `turns` above one.
+    pub turns: usize,
+    /// The arms that did not run. The one that did is the next step.
+    pub arms: Vec<Arm>,
+    /// A literal: a layout may draw it as a circle rather than a pill.
+    pub constant: bool,
 }
 
-impl Block {
-    pub fn rect(&self) -> Rect {
-        Rect::new(column_x(self.column), lane_y(self.lane), BLOCK_W, BLOCK_H)
-    }
-
-    pub fn fired(&self) -> bool {
-        !self.fires.is_empty()
-    }
-}
-
-/// One edge. `back` is the same fact the ring's guard uses: this edge closes a cycle.
+/// Everything a layout is given.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Wire {
-    pub from: (String, String),
-    pub to: (String, String),
-    pub back: bool,
+pub struct Tracks {
+    pub steps: Vec<Step>,
+    /// Nodes that never ran and are nobody's arm.
+    pub unused: Vec<String>,
 }
 
-/// The whole picture.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Layout {
-    pub lanes: usize,
-    pub blocks: BTreeMap<String, Block>,
-    pub wires: Vec<Wire>,
-    /// One column per entry, plus one for nodes that never fired.
-    pub columns: usize,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl Layout {
-    pub fn x_at(&self, column: usize) -> f32 {
-        column_x(column)
+impl Tracks {
+    /// How many steps the playhead has reached, at a given log position.
+    pub fn reached(&self, seq: usize) -> usize {
+        self.steps
+            .iter()
+            .rposition(|s| s.seq <= seq)
+            .map(|i| i + 1)
+            .unwrap_or(0)
     }
 
-    pub fn y_at(&self, lane: usize) -> f32 {
-        lane_y(lane)
+    pub fn step(&self, node: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.node == node)
     }
 
-    /// The node under a point, if any: the host needs this for a click, and a test
-    /// needs it to say "this rectangle is that node".
-    pub fn hit(&self, p: Point) -> Option<&Block> {
-        self.blocks.values().find(|b| b.rect().contains(p))
-    }
-
-    pub fn back_edges(&self) -> impl Iterator<Item = &Wire> {
-        self.wires.iter().filter(|w| w.back)
+    /// The nodes that did not run, as a set a painter can ask about.
+    pub fn skipped(&self) -> BTreeSet<&str> {
+        self.steps
+            .iter()
+            .flat_map(|s| s.arms.iter().map(|a| a.node.as_str()))
+            .collect()
     }
 }
 
-pub const fn column_x(column: usize) -> f32 {
-    MARGIN + column as f32 * COL_W
+fn short(value: &str) -> String {
+    let one: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 22 {
+        let head: String = one.chars().take(21).collect();
+        format!("{head}…")
+    } else {
+        one
+    }
 }
 
-pub const fn lane_y(lane: usize) -> f32 {
-    MARGIN + lane as f32 * LANE_H
-}
+/// Read the log against the graph.
+pub fn tracks(g: &Graph, entries: &[Entry]) -> Tracks {
+    // Consecutive firings of one node are one step: that is what a ring looks like in
+    // a log, and drawing it as five would say five.
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        match groups.last_mut() {
+            Some((node, at)) if *node == e.node => at.push(i),
+            _ => groups.push((e.node.clone(), vec![i])),
+        }
+    }
 
-/// Lay a graph out against a log.
-///
-/// `entries` is the whole log; only the node names and their order are used here —
-/// values are the table view's business ([crate::table]).
-pub fn layout(g: &Graph, entries: &[Entry]) -> Layout {
-    let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
-
-    // Reachability is what tells a back edge from a forward one: an edge u -> v
-    // closes a cycle exactly when v can already reach u.
     let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in &g.edges {
-        out.entry(e.from.0.as_str())
-            .or_default()
-            .push(e.to.0.as_str());
+        let targets = out.entry(e.from.0.as_str()).or_default();
+        if !targets.contains(&e.to.0.as_str()) {
+            targets.push(e.to.0.as_str());
+        }
     }
-    let mut reaches: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for &start in &names {
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        let mut stack = vec![start];
-        while let Some(n) = stack.pop() {
-            for &next in out.get(n).map(Vec::as_slice).unwrap_or_default() {
-                if seen.insert(next) {
-                    stack.push(next);
-                }
+    let ran: BTreeSet<&str> = entries.iter().map(|e| e.node.as_str()).collect();
+
+    let mut steps = Vec::new();
+    for (node, at) in &groups {
+        let op = g.node(node).map(|n| n.op.clone()).unwrap_or_default();
+        let targets = out.get(node.as_str()).cloned().unwrap_or_default();
+
+        // Only the roads that did not run: the one that did is the next step, and
+        // listing it twice would say the program went both ways.
+        let mut arms = Vec::new();
+        if targets.iter().any(|t| !ran.contains(t)) {
+            for t in targets
+                .iter()
+                .filter(|t| **t != node.as_str() && !ran.contains(**t))
+            {
+                arms.push(Arm {
+                    node: t.to_string(),
+                });
             }
         }
-        reaches.insert(start, seen);
+
+        steps.push(Step {
+            constant: op == "lit" || op == "value" || op == "const",
+            seq: at[0],
+            node: node.clone(),
+            value: short(&format!("{}", entries[at[at.len() - 1]].value)),
+            turns: at.len(),
+            arms,
+            op,
+        });
     }
 
-    let wires: Vec<Wire> = g
-        .edges
+    let mut shown: BTreeSet<&str> = ran.clone();
+    for s in &steps {
+        for a in &s.arms {
+            shown.insert(a.node.as_str());
+        }
+    }
+    let unused: Vec<String> = g
+        .nodes
         .iter()
-        .map(|e| Wire {
-            from: e.from.clone(),
-            to: e.to.clone(),
-            back: reaches
-                .get(e.to.0.as_str())
-                .is_some_and(|s| s.contains(e.from.0.as_str())),
-        })
+        .map(|n| n.name.as_str())
+        .filter(|n| !shown.contains(n))
+        .map(str::to_string)
         .collect();
 
-    // Layering: longest path over the forward edges. The edge set without back
-    // edges is a DAG (every cycle has at least one such edge, and all of them are
-    // removed), so this converges; the cap is a guard, not a bound that is reached.
-    let mut lane: BTreeMap<&str, usize> = names.iter().map(|&n| (n, 0)).collect();
-    for _ in 0..names.len().max(1) {
-        let mut changed = false;
-        for w in wires.iter().filter(|w| !w.back) {
-            let want = lane.get(w.from.0.as_str()).copied().unwrap_or(0) + 1;
-            let slot = lane.entry(w.to.0.as_str()).or_insert(0);
-            if want > *slot {
-                *slot = want;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    // Columns: the entry index of the first firing, one past the end for a node
-    // that never fired.
-    let mut first: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, e) in entries.iter().enumerate() {
-        first.entry(e.node.as_str()).or_insert(i);
-    }
-
-    let columns = entries.len() + 1;
-    let mut blocks = BTreeMap::new();
-    for &n in &names {
-        let column = first.get(n).copied().unwrap_or(entries.len());
-        let fires = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.node == n)
-            .map(|(i, _)| i)
-            .collect();
-        let op = g.node(n).map(|node| node.op.clone()).unwrap_or_default();
-        blocks.insert(
-            n.to_string(),
-            Block {
-                node: n.to_string(),
-                op,
-                lane: lane.get(n).copied().unwrap_or(0),
-                column,
-                fires,
-            },
-        );
-    }
-
-    let lanes = blocks.values().map(|b| b.lane + 1).max().unwrap_or(0);
-    let width = column_x(columns.max(1)) + MARGIN;
-    let height = lane_y(lanes) + MARGIN;
-
-    Layout {
-        lanes,
-        blocks,
-        wires,
-        columns,
-        width,
-        height,
-    }
+    Tracks { steps, unused }
 }

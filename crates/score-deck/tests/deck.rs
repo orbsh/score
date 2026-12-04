@@ -3,7 +3,7 @@
 // translate keys (ADR-0002 §验收).
 
 use score_core::{Methods, exec, validate::validate_with};
-use score_deck::{Command, Deck, End, Record, layout, table};
+use score_deck::{Command, Deck, End, Record, layouts, table, tracks};
 
 fn parse(src: &str) -> score_core::Graph {
     score_lang::parse(src).expect("parse")
@@ -19,6 +19,7 @@ fn ready(src: &str) -> (score_core::Graph, score_core::Run) {
 const FORK: &str = include_str!("../../../examples/fork.score");
 const RING: &str = include_str!("../../../examples/ring.score");
 const MERGE: &str = include_str!("../../../examples/merge.score");
+const BRANCH: &str = include_str!("../../../examples/branch.score");
 
 /// The name a node got. A node the text only mentions on the right of an edge is
 /// named after its op with a suffix (`print_1`), so a test asks the graph instead
@@ -33,51 +34,67 @@ fn named(g: &score_core::Graph, op: &str) -> String {
 }
 
 #[test]
-fn layers_are_who_feeds_whom_and_columns_are_the_log() {
+fn the_spine_is_the_log_and_every_step_is_a_token_on_it() {
     let (g, r) = ready(FORK);
-    let l = layout(&g, &r.entries);
+    let t = tracks(&g, &r.entries);
+    let names: Vec<&str> = t.steps.iter().map(|s| s.node.as_str()).collect();
+    assert_eq!(names, ["v", "enrich", "aa", "p", "q"]);
 
-    let lane = |n: &str| l.blocks[n].lane;
-    assert_eq!(lane("v"), 0);
-    assert_eq!(lane("enrich"), 1);
-    assert_eq!(lane("aa"), 1);
-    assert_eq!(lane("p"), 2);
-    assert_eq!(lane("q"), 2);
-    assert_eq!(l.lanes, 3);
-
-    // The horizontal axis is firing order: every block sits on the column of its
-    // first firing, and the columns ascend with the log.
-    let mut columns: Vec<usize> = l.blocks.values().map(|b| b.column).collect();
-    columns.sort_unstable();
-    assert_eq!(columns, vec![0, 1, 2, 3, 4]);
-
-    assert_eq!(l.wires.len(), 4);
-    assert_eq!(l.back_edges().count(), 0, "a fork has no ring in it");
-    assert_eq!(l.columns, r.entries.len() + 1);
+    // The railroad layout puts every step on one rail, in log order, and nothing
+    // hangs below a fork: both arms ran.
+    let l = layouts::build("railroad", &t);
+    let places = l.places();
+    assert_eq!(places.len(), 5);
+    let y0 = places[0].rect.center().y;
+    for (i, place) in places.iter().enumerate() {
+        assert_eq!(place.node, names[i]);
+        assert!(
+            (place.rect.center().y - y0).abs() < 0.5,
+            "{} is on the rail",
+            place.node
+        );
+        if i > 0 {
+            assert!(place.rect.x >= places[i - 1].rect.x + places[i - 1].rect.w);
+        }
+        assert!(!place.skipped);
+    }
+    assert!(t.unused.is_empty());
 }
 
 #[test]
-fn a_ring_is_one_arc_and_does_not_take_part_in_layering() {
+fn a_ring_is_one_step_that_turned_five_times() {
     let (g, r) = ready(RING);
-    let l = layout(&g, &r.entries);
-
-    let backs: Vec<&score_deck::Wire> = l.back_edges().collect();
-    assert_eq!(backs.len(), 1, "{:?}", l.wires);
-    assert_eq!(backs[0].from.0, "acc");
-    assert_eq!(backs[0].to.0, "acc");
-
-    // The back edge does not push `acc` down a lane; it is the same lane it would
-    // have without the loop.
     let print = named(&g, "print");
-    assert_eq!(l.blocks["zero"].lane, 0);
-    assert_eq!(l.blocks["one"].lane, 0);
-    assert_eq!(l.blocks["acc"].lane, 1);
-    assert_eq!(l.blocks[&print].lane, 2);
+    let t = tracks(&g, &r.entries);
 
-    // Five firings of one block, then the exit.
-    assert_eq!(l.blocks["acc"].fires.len(), 5);
-    assert_eq!(l.blocks["acc"].column, l.blocks["acc"].fires[0]);
-    assert!(l.blocks[&print].column > l.blocks["acc"].column);
+    let names: Vec<&str> = t.steps.iter().map(|s| s.node.as_str()).collect();
+    assert_eq!(
+        names,
+        ["zero", "one", "acc", print.as_str()],
+        "five turns is one step, not five"
+    );
+    assert_eq!(t.step("acc").expect("acc").turns, 5);
+    assert!(t.skipped().is_empty(), "a ring has no alternatives");
+}
+
+#[test]
+fn a_branch_hangs_its_skipped_arm_below_the_step_that_chose() {
+    let (g, r) = ready(BRANCH);
+    let t = tracks(&g, &r.entries);
+    let n = t.step("n").expect("n is a step");
+    let arm: Vec<&str> = n.arms.iter().map(|a| a.node.as_str()).collect();
+    assert_eq!(arm, ["print_2"], "only the road not taken hangs below");
+
+    // The layouts agree on the facts, each in its own geometry.
+    let l = layouts::build("railroad", &t);
+    let step = l.places().iter().find(|p| p.node == "n").expect("n");
+    let skipped = l
+        .places()
+        .iter()
+        .find(|p| p.node == "print_2")
+        .expect("print_2");
+    assert!(skipped.skipped);
+    assert!(skipped.rect.y > step.rect.y, "an alternative is not a rank");
 }
 
 #[test]
@@ -182,26 +199,61 @@ fn the_table_has_a_row_per_node_and_a_column_per_firing() {
 }
 
 #[test]
-fn drawing_has_one_shape_per_thing_it_says_it_draws() {
+fn drawing_has_one_token_per_step_and_a_rail_that_returns() {
     let (g, r) = ready(RING);
     let print = named(&g, "print");
     let d = Deck::with_run(g, &r);
-    let l = d.layout();
+    let l = d.layout("railroad");
     let mut rec = Record::new();
-    score_deck::draw::draw(&mut rec, &d, &l);
+    score_deck::draw::draw(&mut rec, &d, &*l);
 
-    // One rect for the background and one per lane, plus one per block.
-    assert!(rec.rects().count() >= l.lanes + l.blocks.len());
-    // Every node's name is on screen.
+    assert!(rec.rects().count() >= l.places().len());
     for name in ["zero", "one", "acc", print.as_str()] {
         assert!(rec.texts().any(|t| t == name), "`{name}` is drawn");
     }
-    // The ring is an arc, and nothing else is.
-    assert_eq!(rec.arcs(), 1);
+    assert!(rec.arcs() >= 4, "corners: {}", rec.arcs());
+    assert!(rec.texts().any(|t| t == "x5"), "the repeat is stated");
 
     let mut t = Record::new();
     score_deck::draw::draw_table(&mut t, &d.table());
     assert!(t.texts().any(|s| s == "acc"));
+}
+
+/// Two layouts, one deck: the facts do not change, the picture does. This is what the
+/// trait is for — the commands, the checker and the table view never learn about it.
+#[test]
+fn a_layout_is_swappable_by_name() {
+    let (g, r) = ready(RING);
+    let d = Deck::with_run(g, &r);
+    let rail = d.layout("railroad");
+    let field = d.layout("force");
+
+    assert_eq!(rail.name(), "railroad");
+    assert_eq!(field.name(), "force");
+
+    let mut a: Vec<&str> = rail.places().iter().map(|p| p.node.as_str()).collect();
+    let mut b: Vec<&str> = field.places().iter().map(|p| p.node.as_str()).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b, "the same nodes are on the page");
+
+    // And they really are different pictures: same node, different place.
+    let pos = |l: &dyn score_deck::DeckLayout, n: &str| {
+        l.places()
+            .iter()
+            .find(|p| p.node == n)
+            .map(|p| (p.rect.x, p.rect.y))
+    };
+    assert_ne!(pos(&*rail, "acc"), pos(&*field, "acc"));
+
+    // A key cycles them, and the last one comes back to the first.
+    let mut seen = vec![rail.name()];
+    let mut name = layouts::next(rail.name());
+    while name != rail.name() {
+        seen.push(name);
+        name = layouts::next(name);
+    }
+    assert_eq!(seen, ["railroad", "force"]);
 }
 
 #[test]
@@ -246,42 +298,47 @@ fn the_svg_host_draws_the_same_picture_without_a_window() {
     assert!(t.contains("<text"), "the table is a grid of text");
 }
 
-/// A segment of the routing, against a rectangle. Both are axis-aligned, so an
-/// overlap test is enough.
-fn crosses(a: score_deck::Point, b: score_deck::Point, r: score_deck::Rect) -> bool {
-    let x0 = a.x.min(b.x);
-    let x1 = a.x.max(b.x);
-    let y0 = a.y.min(b.y);
-    let y1 = a.y.max(b.y);
-    x0 < r.x + r.w && x1 > r.x && y0 < r.y + r.h && y1 > r.y
+fn overlap(a: score_deck::Rect, b: score_deck::Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
+/// Two tokens never share a spot in the railroad layout. Worth a test because that
+/// layout is arithmetic: an arm wider than the token above it, or a value label one
+/// gap too high, would draw two names on top of each other and still "work".
 #[test]
-fn no_wire_crosses_a_block() {
-    for src in [FORK, RING, MERGE] {
+fn no_two_tokens_overlap() {
+    for src in [FORK, RING, MERGE, BRANCH] {
         let (g, r) = ready(src);
-        let l = layout(&g, &r.entries);
-        for w in &l.wires {
-            // A self-loop is an arc on its own block, drawn by the painter.
-            if w.from.0 == w.to.0 {
-                continue;
-            }
-            let from = l.blocks[&w.from.0].rect();
-            let to = l.blocks[&w.to.0].rect();
-            let (segs, _) = score_deck::draw::wire_path(from, to);
-            for (a, b) in segs {
-                for (name, block) in &l.blocks {
-                    if *name == w.from.0 || *name == w.to.0 {
-                        continue;
-                    }
-                    assert!(
-                        !crosses(a, b, block.rect().inset(1.0)),
-                        "`{}` -> `{}` runs through `{name}`",
-                        w.from.0,
-                        w.to.0
-                    );
-                }
+        let t = tracks(&g, &r.entries);
+        let l = layouts::build("railroad", &t);
+        let places = l.places();
+        for i in 0..places.len() {
+            for j in i + 1..places.len() {
+                assert!(
+                    !overlap(places[i].rect, places[j].rect),
+                    "`{}` and `{}` overlap in {:?}",
+                    places[i].node,
+                    places[j].node,
+                    &src[..16]
+                );
             }
         }
     }
+}
+
+/// The force layout is deterministic: no clock, no rng, so the same program draws the
+/// same field twice.
+#[test]
+fn the_field_is_the_same_every_time() {
+    let (g, r) = ready(RING);
+    let t = tracks(&g, &r.entries);
+    let a = layouts::build("force", &t);
+    let b = layouts::build("force", &t);
+    let pos = |l: &dyn score_deck::DeckLayout| {
+        l.places()
+            .iter()
+            .map(|p| (p.node.clone(), p.rect.x, p.rect.y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pos(&*a), pos(&*b));
 }

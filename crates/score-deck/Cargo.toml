@@ -7,6 +7,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+# The vendored railroad examples name their own crate; they are documentation
+# here, not tests.
+[lib]
+doctest = false
+
 [[bin]]
 name = "deck"
 path = "src/bin/deck.rs"
@@ -17,10 +22,15 @@ score-core = { path = "../score-core" }
 # A host is optional: the lib, the tests and `cargo test -p score-core -p score-cli`
 # never compile a GUI (ADR-0002 §后果).
 eframe = { version = "0.38", optional = true }
+# The railroad crate's text measurement (vendored in `src/rr`).
+unicode-width = "0.2"
 
 [features]
 default = []
 egui = ["dep:eframe"]
+# The vendored crate's own feature names, kept so its `cfg`s are not "unexpected".
+resvg = []
+visual-debug = []
 
 [dev-dependencies]
 score-lang = { path = "../score-lang" }

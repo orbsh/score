@@ -18,11 +18,14 @@ pub mod draw;
 #[cfg(feature = "egui")]
 pub mod host_egui;
 pub mod layout;
+pub mod layouts;
 pub mod painter;
+pub mod rr;
 pub mod svg;
 pub mod table;
 
 pub use deck::{Command, Deck, End, Selection};
-pub use layout::{Block, Layout, Wire, layout};
+pub use layout::{Arm, Step, Tracks, tracks};
+pub use layouts::{DeckLayout, Place};
 pub use painter::{Align, Color, Painter, Point, Record, Rect, Shape};
 pub use table::{Row, Table, table};

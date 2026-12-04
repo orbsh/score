@@ -1,0 +1,63 @@
+//! Layouts are a trait, so the picture can be changed without touching anything that
+//! decides what the picture means.
+//!
+//! A layout owns three things and nothing else: the extent, where each node sits (a
+//! rectangle, for a click or a test), and how to paint itself — including which token
+//! is lit, which was skipped, where the playhead stands. Swapping it changes the
+//! drawing and nothing else: the commands, the checker, the log and the table view
+//! stay put.
+//!
+//! Two are here: [`railroad`] (the spine you read left to right) and [`force`] (a
+//! field, for seeing shape rather than order).
+
+use crate::deck::Deck;
+use crate::layout::Tracks;
+use crate::painter::{Painter, Point, Rect};
+
+pub mod force;
+pub mod railroad;
+
+/// A node as it landed on the page: what a click finds under the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub node: String,
+    pub rect: Rect,
+    /// The road was not taken: a layout is free to draw it as it likes, but it has to
+    /// say so.
+    pub skipped: bool,
+}
+
+/// What a layout is.
+pub trait DeckLayout {
+    fn name(&self) -> &'static str;
+
+    /// The extent a host has to give it.
+    fn size(&self) -> (f32, f32);
+
+    fn places(&self) -> &[Place];
+
+    /// Draw. Highlighting is part of drawing: a layout decides what "reached",
+    /// "skipped" and "selected" look like in its own geometry.
+    fn paint(&self, p: &mut dyn Painter, deck: &Deck);
+}
+
+/// The names, in the order a key cycles them.
+pub const NAMES: [&str; 2] = ["railroad", "force"];
+
+pub fn build(name: &str, t: &Tracks) -> Box<dyn DeckLayout> {
+    match name {
+        "force" => Box::new(force::Force::new(t)),
+        _ => Box::new(railroad::Railroad::new(t)),
+    }
+}
+
+/// The next layout's name.
+pub fn next(name: &str) -> &'static str {
+    let at = NAMES.iter().position(|n| *n == name).unwrap_or(0);
+    NAMES[(at + 1) % NAMES.len()]
+}
+
+/// What is under a point, for a host that got a click.
+pub fn hit(places: &[Place], at: Point) -> Option<&Place> {
+    places.iter().find(|p| p.rect.contains(at))
+}
