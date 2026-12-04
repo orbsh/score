@@ -1,6 +1,6 @@
 # 0012 — 一次运行是一个实例，它按阶段交出步
 
-**状态**：部分被取代（2026-12-03）——[0014](0014-a-container-is-one-step.md) 取代了 §2 的 `PhaseKind` 与 §4（容器元素成帧）。其余各节在用。**日期**：2026-12-03
+**状态**：部分被取代（2026-12-03）——[0014](0014-a-container-is-one-step.md) 取代了 §2 的 `PhaseKind` 与 §4（容器元素成帧）；2026-12-04 起 §1 的 `yield` 已落地，但只到帧一级（根与 `def` 的体），容器体里的 `scope` 还没有：体的记录仍被丢掉，那里的 `yield` 是一条拒绝。其余各节在用。**日期**：2026-12-03
 
 ## 背景
 
@@ -30,6 +30,8 @@
 | 一次发火的产出 | `(Option<Yield>, Option<Return>)`；`Return` 非 None 即结束 |
 | 位置 | 任意帧。`Yield { scope, value }`，scope 是 `Root`，或 `在([(调用节点, 元素下标)])` 这样一条路径 |
 | 名字 | `yield` 是一个算子名，不是 `id` 加 flag（[0011](0011-a-containers-mode-is-on-the-use-site.md)：行为差异 = 名字差异） |
+
+落地时按帧记（2026-12-04）：`yield` 是 `ops` 表里的一个算子（`v: T` → `out: T`，`apply` 是恒等），`Yield` 记录由引擎写——纯函数没有 sink 可写。`scope` 由帧的父链算出来：根帧是 `Root`，`def` 的体是 `在([(调用节点, 0)])`（容器的一件步不成帧，所以元素下标暂时恒为 0）。容器体里的 `yield` 与挂起一样被拒（[0016](0016-a-firing-is-not-always-a-value.md) §9）：体的记录不落地，交出去的值会凭空消失。
 
 迭代器与异步是同一对通道的两种消费：迭代器只要 `Yield`，异步只要 `Return`。`print` 是这族算子的先例——有入参、没有出端口、发火时对外说话；`yield` 说的是**一条值**。循环语法那半个问题不在这里：[retired/66](../ideas/retired/66-iteration-protocol.md) 否决的是 `for`/`break`/迭代协议，本条接手的只是「调用的中间结果出不去」。这条通道记进 journal 的形状（`Yield` 记录、`scope` 与帧 id 的分工）见 [0016](0016-a-firing-is-not-always-a-value.md)。
 

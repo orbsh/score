@@ -387,7 +387,15 @@ fn main() -> ExitCode {
             // Each entry reaches the file before the next step happens: that is
             // the whole point of journaling a run, and it is what makes a crash
             // recoverable rather than merely documented.
-            let mut keep = |r: &journal::Record| feed.record(r);
+            // A yielded value is the run talking to whoever started it, and the
+            // command line is that party: it is printed here, and it is a record
+            // too, so a journal keeps it.
+            let mut keep = |r: &journal::Record| {
+                if let journal::Record::Yield(y) = r {
+                    println!("yield: {}", y.value);
+                }
+                feed.record(r);
+            };
             let run = match (&answer, &back) {
                 // An answer needs a journal to answer into: the wait it names is
                 // in the records, and the value joins them there.

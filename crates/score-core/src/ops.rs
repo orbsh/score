@@ -458,6 +458,17 @@ fn table() -> &'static BTreeMap<&'static str, Sig> {
                     outs: vec![("out", Ty::Var("T".into()))],
                 },
             ),
+            // A tee with a second door: the value goes on out, and the engine
+            // hands a copy to whoever is watching the run (ADR-0012 §1). The
+            // second door is the engine's, not the operator's — `apply` is the
+            // identity here, because a pure function has no sink to write to.
+            (
+                "yield",
+                Sig {
+                    ins: vec![("v", Ty::Var("T".into()))],
+                    outs: vec![("out", Ty::Var("T".into()))],
+                },
+            ),
             // Out the other door: the boundary reads JSON (the entry, the
             // journal), and this is what lets a program answer in it.
             (
@@ -987,6 +998,9 @@ pub fn apply(op: &str, args: &BTreeMap<&str, Value>) -> Result<Value, String> {
             Ok(Value::List(out))
         }
         "id" => get("v"),
+        // The value is the answer; the Yield record is written by the engine,
+        // which is the only party that has the journal.
+        "yield" => get("v"),
         "to_text" => Ok(Value::Text(get("v")?.to_string())),
         // The same encoding the journal writes, so what a program answers can be
         // read back by `--in` and by a resume.

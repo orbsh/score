@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
-use crate::journal::{Answer as Journaled, Park, Record};
+use crate::journal::{Answer as Journaled, Park, Record, Scope, Yield};
 use crate::methods::{Answer, Methods};
 use crate::ops;
 use crate::value::{Ty, Value, type_of};
@@ -46,8 +46,7 @@ pub struct Run {
     /// Steps that fired and are still waiting for an answer. Empty for a run
     /// that finished; a run with any of these stopped rather than settled.
     pub suspended: Vec<Waiting>,
-    /// Values the run handed to the outside. Empty today: `yield` is decided
-    /// (ADR-0012 §1) and not implemented; a replay fills it from the records.
+    /// Values the run handed to the outside: one per `yield` firing, in order.
     pub yields: Vec<crate::journal::Yield>,
 }
 
@@ -300,6 +299,9 @@ struct Frame {
     /// nor re-fireable while this frame owes it: the marks it fired with are the
     /// key a returning value is matched against.
     awaiting: BTreeMap<usize, Owed>,
+    /// Who made this frame, and with which call node: the path a yielded value
+    /// names, and the only thing that says where a frame sits in the run.
+    parent: Option<(usize, String)>,
     /// How many calls deep this frame is: the root is 0. A frame's place in the
     /// call chain, not how many frames happen to be alive — those part company
     /// as soon as a caller runs ahead of its callee.
@@ -348,6 +350,7 @@ impl Frame {
         }
         let mut f = Frame {
             id,
+            parent: None,
             g,
             values,
             stamps,
@@ -1332,9 +1335,8 @@ pub struct Instance {
     seq: usize,
     fires: usize,
     entries: Vec<Entry>,
-    /// Values this run handed to the outside (ADR-0016). Nothing produces one
-    /// yet — `yield` is decided and not implemented — so a live run leaves this
-    /// empty; a replay fills it from the records.
+    /// Values this run handed to the outside (ADR-0016): what this run's
+    /// `yield` steps fired, plus what a replay put back from the records.
     yields: Vec<crate::journal::Yield>,
 }
 
@@ -1486,6 +1488,24 @@ impl Instance {
             sink(&Record::Fired(e.clone()));
             self.entries.push(e);
         }
+        // The tee's second door: a `yield` hands one copy to whoever is outside
+        // the run, and the engine is the only party that can write it down.
+        if op == "yield" {
+            if !self.wait {
+                return Err(format!(
+                    "`{name}` cannot yield inside a container body: a body is not a frame"
+                ));
+            }
+            self.seq += 1;
+            let y = Yield {
+                seq: self.seq,
+                frame: idx,
+                scope: self.scope_of(idx),
+                value: out.clone(),
+            };
+            sink(&Record::Yield(y.clone()));
+            self.yields.push(y);
+        }
         deliver(self.frame_mut(idx), name, port, marks, ports, drain, &out)?;
         self.fires += 1;
         if self.fires > 1_000_000 {
@@ -1591,6 +1611,27 @@ impl Instance {
             trace,
             sink,
         )
+    }
+
+    /// Where a frame sits in the run, as a yielded value names it: the root, or
+    /// the chain of call nodes that made it (ADR-0012 §1). A body's runs are not
+    /// frames, so no element index is ever anything but 0 here.
+    fn scope_of(&self, frame: usize) -> Scope {
+        let mut path: Vec<(String, usize)> = Vec::new();
+        let mut at = frame;
+        while let Some(f) = self.frames.get(&at) {
+            let Some((up, call)) = &f.parent else {
+                break;
+            };
+            path.push((call.clone(), 0));
+            at = *up;
+        }
+        if path.is_empty() {
+            Scope::Root
+        } else {
+            path.reverse();
+            Scope::In(path)
+        }
     }
 
     /// The steps that are waiting, in token order: what a host has to answer
@@ -1927,13 +1968,14 @@ impl Instance {
                     let id = self.next_id;
                     self.next_id += 1;
                     let depth = self.frame(idx).depth + 1;
-                    let child = Frame::new(
+                    let mut child = Frame::new(
                         id,
                         depth,
                         Arc::clone(&body.graph),
                         &seed_child,
                         Arc::clone(&self.frame(idx).methods),
                     );
+                    child.parent = Some((idx, name.clone()));
                     let f = self.frame_mut(idx);
                     f.awaiting
                         .insert(id, (name, marks.clone(), body.outs.clone()));

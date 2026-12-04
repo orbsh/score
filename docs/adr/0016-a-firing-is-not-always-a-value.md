@@ -1,6 +1,6 @@
 # 0016 — 一次发火不总是一条值：四种记录，两种终态
 
-**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。未落地：`yield` 的生产者（算子本身）——记录先有了，读端与重放都收，写端还没有人产。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。`yield` 落地到帧一级：算子、`Yield` 记录、`scope`（根 / 调用的父链）；容器体里的 `scope` 仍缺（体的记录不落地，那里的 `yield` 被拒，同 §9）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
 
 ## 背景
 
@@ -94,8 +94,11 @@
 3. `a_journal_keeps_the_wait_and_its_answer_and_replaying_it_asks_nothing`：四种记录写进去读回来逐条相等；重放的 run 一次方法都没调（调用次数可数），值来自文件。
 4. `answering_a_token_nothing_waits_for_is_refused`：没人等的 token 被拒，文案点名那个数。
 5. `a_step_inside_a_container_body_cannot_wait`：体里的等待被拒，理由说在话里。
+6. `two_waits_in_one_phase_are_answered_in_the_order_the_answers_come`：一相里两个节点同时挂起，答案倒着到，两个都对、互不影响。
 
-还没法测的，等 `yield` 与多等待落地：同一帧两个节点同时挂起、答案倒序到达；`Yield` 的中间值出得去而下游收不到。
+`yield` 那半边（`a_yield_leaves_the_run_and_the_value_still_flows`、`a_yield_inside_a_def_names_the_call_it_came_from`、`a_yielded_value_is_a_record_and_a_replay_puts_it_back`、`a_step_inside_a_container_body_cannot_yield`）：值既交出去又照常往下走；`scope` 是父链；记录写读回、重放不重发；体里被拒。
+
+还没法测的：容器体里的 `scope`（`在([(调用节点, 元素下标)])` 的下标那一半），它要等体的记录进 journal。
 
 ## 相关
 

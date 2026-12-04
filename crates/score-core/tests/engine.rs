@@ -506,3 +506,64 @@ fn answering_a_token_nothing_waits_for_is_refused() {
         .expect_err("nothing waits for 999");
     assert!(e.contains("no step is waiting for token 999"), "{e}");
 }
+
+/// Two steps wait at once, and their answers arrive in the other order: a wait
+/// is per step, not per run, so nothing about the first has to settle before the
+/// second is answered.
+#[test]
+fn two_waits_in_one_phase_are_answered_in_the_order_the_answers_come() {
+    let g = Graph {
+        nodes: ["p", "q"]
+            .into_iter()
+            .map(|n| Node {
+                name: n.to_string(),
+                op: "fetch".to_string(),
+                args: BTreeMap::new(),
+                out_port: "out".to_string(),
+                line: 0,
+            })
+            .collect(),
+        edges: Vec::new(),
+        ..Graph::default()
+    };
+    let table = score_core::Methods::std().layer(Asks::default());
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(table),
+        0,
+    )
+    .expect("an instance");
+    let mut wrote: Vec<journal::Record> = Vec::new();
+    while let Some(phase) = inst
+        .claim(&mut |r| wrote.push(r.clone()))
+        .expect("claim")
+    {
+        assert_eq!(phase.len(), 2, "both steps are ready at once");
+        inst.submit(phase, false, &mut |r| wrote.push(r.clone()))
+            .expect("submit");
+    }
+    let waiting = inst.suspended();
+    assert_eq!(waiting.len(), 2, "two waits, two tokens");
+    let (first, second) = (waiting[0].token, waiting[1].token);
+
+    // The second answer first, then the first: the run does not care.
+    inst.answer(second, Value::Int(20), false, &mut |r| wrote.push(r.clone()))
+        .expect("the second answer");
+    inst.answer(first, Value::Int(10), false, &mut |r| wrote.push(r.clone()))
+        .expect("the first answer");
+    let run = inst.run(false, None).expect("run");
+
+    for (node, want) in [("p", &Value::Int(10)), ("q", &Value::Int(20))] {
+        assert_eq!(
+            run.values.get(&(node.to_string(), "out".to_string())),
+            Some(want)
+        );
+    }
+    assert!(run.suspended.is_empty());
+    let parks = wrote
+        .iter()
+        .filter(|r| matches!(r, journal::Record::Park(_)))
+        .count();
+    assert_eq!(parks, 2, "each wait is its own record");
+}

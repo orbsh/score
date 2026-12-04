@@ -6152,3 +6152,108 @@ fn a_step_inside_a_container_body_cannot_wait() {
         "the refusal says why: {e}"
     );
 }
+
+/// `yield` is a tee with a second door: the value goes on down the graph, and a
+/// copy leaves the run (ADR-0012 §1).
+#[test]
+fn a_yield_leaves_the_run_and_the_value_still_flows() {
+    let g = build(concat!(
+        "a = lit(value: 3)\n",
+        "y = yield(v: a)\n",
+        "n = add(a: y, b: 1)\n",
+        "print(value: n)\n",
+    ));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("n".to_string(), "out".to_string())),
+        Some(&Value::Int(4)),
+        "the value flowed on as if `yield` were `id`"
+    );
+    assert_eq!(run.yields.len(), 1, "one value left the run");
+    assert_eq!(run.yields[0].value, Value::Int(3));
+    assert_eq!(
+        run.yields[0].scope,
+        journal::Scope::Root,
+        "nothing called it: the root is where it came from"
+    );
+}
+
+/// A frame made by a call names that call: the path is the chain of call nodes,
+/// and a plain call is index 0 of its own step.
+#[test]
+fn a_yield_inside_a_def_names_the_call_it_came_from() {
+    let g = build(concat!(
+        "def scan(x: Int) -> (out: Int) {\n",
+        "  y = yield(v: x)\n",
+        "  out = add(a: y, b: 1)\n",
+        "}\n",
+        "r = scan(x: 5)\n",
+        "print(value: r)\n",
+    ));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.yields.len(), 1, "one element, one yield");
+    assert_eq!(
+        run.yields[0].scope,
+        journal::Scope::In(vec![("r".to_string(), 0)]),
+        "the call node is where it came from"
+    );
+    assert_eq!(run.yields[0].value, Value::Int(5));
+}
+
+/// A yielded value is a record like any other: it writes, it reads back, and a
+/// replay puts it back on the run without firing the step again.
+#[test]
+fn a_yielded_value_is_a_record_and_a_replay_puts_it_back() {
+    let mut g = build(concat!(
+        "a = lit(value: 3)\n",
+        "y = yield(v: a)\n",
+        "print(value: y)\n",
+    ));
+    let methods = score_core::Methods::std();
+    let mut wrote: Vec<journal::Record> = Vec::new();
+    exec::run_from_methods_live(
+        &mut g,
+        false,
+        &BTreeMap::new(),
+        0,
+        &methods,
+        &mut |r| wrote.push(r.clone()),
+    )
+    .expect("run");
+    assert!(
+        wrote.iter().any(|r| matches!(r, journal::Record::Yield(_))),
+        "the yield is in the journal: {wrote:?}"
+    );
+
+    let bytes = journal::write_with(g.fingerprint(), &BTreeMap::new(), &wrote);
+    let back = journal::read(&bytes).expect("read");
+    assert_eq!(back.records, wrote, "a yield writes and reads back whole");
+    let seq_base = wrote.last().map_or(0, journal::Record::seq);
+    let again = exec::resume_with(&g, false, &back.records, &BTreeMap::new(), seq_base, &methods)
+        .expect("resume");
+    assert_eq!(
+        again.yields.len(),
+        1,
+        "the replay put the value back, once: {:?}",
+        again.yields
+    );
+    assert_eq!(again.yields[0].value, Value::Int(3));
+}
+
+/// A body is not a frame, and its records are thrown away: a yield there would
+/// vanish, so it is refused where it fires.
+#[test]
+fn a_step_inside_a_container_body_cannot_yield() {
+    let g = build(concat!(
+        "def one(x: Int) -> (out: Int) {\n",
+        "  out = yield(v: x)\n",
+        "}\n",
+        "xs = range(n: 2)\n",
+        "ys = map(xs: xs, f: one)\n",
+    ));
+    let e = exec::run(&g, false).expect_err("a body cannot yield");
+    assert!(
+        e.contains("cannot yield inside a container body"),
+        "the refusal says why: {e}"
+    );
+}

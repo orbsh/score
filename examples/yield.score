@@ -1,0 +1,7 @@
+# 中间结果出得去：yield 把一条值交给外面，值本身照常往下走，def 的出口仍是一个
+def scan(x: Int) -> (out: Int) {
+  y = yield(v: x)
+  out = add(a: y, b: 1)
+}
+r = scan(x: 20)
+print(value: r)
