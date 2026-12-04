@@ -7,7 +7,7 @@
 | # | 裁决 | 状态 |
 | --- | --- | --- |
 | [0001](0001-a-name-is-a-method.md) | 方法表：每个名字交给一叠表，语言不区分算子和工具 | 在用（挂起点未落地） |
-| [0002](0002-deck-one-crate-two-hosts.md) | `score-deck`：一个 crate，两个宿主（浏览器 canvas / 原生 egui），一个 painter | 在用（crate 未开工） |
+| [0002](0002-deck-one-crate-two-hosts.md) | `score-deck`：一个 crate，两个宿主（浏览器 canvas / 原生 egui），一个 painter | 在用（lib + 两个画手 + egui 宿主；canvas 未接） |
 | [0003](0003-the-executable-unit-is-a-graph.md) | 可执行单位是图，skill 退回为知识；三不变量：身份、检查、记录 | 在用（端到端等 gravity / k10r） |
 | [0004](0004-the-execution-point-is-replaceable.md) | 执行点可替换；并行与分布先留口，不先实现 | 被 [0012](0012-a-run-is-an-instance-of-phases.md) 取代（两口未实现，也不再实现） |
 | [0005](0005-the-engine-eats-the-graph-format.md) | 引擎只接收二进制图（唯一入口 `Graph::decode`）；`文本 → 二进制` 是外围 crate `score-lang`，依赖单向 | 在用（入口与拆分都已落地：`encode`/`decode`、`compile`、`score-lang`） |

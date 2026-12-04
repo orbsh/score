@@ -1,6 +1,6 @@
 # 0002 — deck：一个 crate，两个宿主，一个 painter
 
-**状态**：在用（2026-12-02）。crate 未开工；名字（`score-deck`）与形态已定。**日期**：2026-12-02
+**状态**：在用（2026-12-03）。已落地：`score-deck` 的 lib（分层布局、两个游标、命令序列、表视图）与两个画手（`Record` 给测试、SVG 给无显示环境），egui 窗口宿主（`--features egui`，二进制 `deck`）已接。浏览器 canvas 宿主未接。**日期**：2026-12-02
 
 形态、判据与代价的讨论在 [../ideas/104-deck-tracks-and-the-keyboard.md](../ideas/104-deck-tracks-and-the-keyboard.md)。
 
@@ -63,11 +63,12 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 
 ## 验收
 
-crate 未开工，验收条款先立：
+- 布局：`crates/score-deck/tests/deck.rs` 的 `layers_are_who_feeds_whom_and_columns_are_the_log`（五块分三层、横轴与日志同序、无回边）与 `a_ring_is_one_arc_and_does_not_take_part_in_layering`（回边不进分层、`acc` 发五次、出口在它之后）。
+- 命令：`search_cycles_then_commit_selects`、`search_matches_edges_by_their_two_ends`（`/` → 输入 → `Tab` → 回车）、`a_rename_is_checked_and_undo_brings_the_old_value_back`、`an_edit_the_checker_refuses_leaves_the_graph_alone`、`an_edge_can_be_re_pointed_and_the_old_value_is_kept_for_undo`（改名与改边的落法同一条路：先 `validate`，拒绝则不动，撤销靠留住上一个值）。
+- 画：`drawing_has_one_shape_per_thing_it_says_it_draws`（每条泳道、每块、每条线各一个形状，环正好一条弧）与 `the_svg_host_draws_the_same_picture_without_a_window`（同一份 `draw` 走进 SVG；无显示环境也能看）。
+- 边界：GUI 依赖是 optional——`cargo tree -p score-core -e normal | rg eframe` 与 `-p score-cli` 都是空；`cargo test -p score-core -p score-cli` 不编译 eframe；`--workspace` 那层才带 `--features egui`。
 
-- 布局：同一张图同一段日志，分层、泳道、块与回边的弧都能在 native 上断言（不开浏览器）。
-- 命令：`/` 过滤 → `Tab` 切换 → 回车落定 → 改名/改边，整条走命令序列测试，不经过任何 DOM 事件。
-- 边界：`cargo test -p score-core -p score-cli` 仍然不联网、不编译 GUI 依赖。
+未做的三件，都在这一条里写着而不假装有：浏览器 canvas 宿主；用 `n`/`e` 从搜索框新建节点与新建边（今天只做了改名与改边两端，端口优先级的那一半没做）；实时跟随（等 `exec` 把 `trace: bool` 换成每次发火交出一条 entry 的回调）。
 
 ## 相关记录
 

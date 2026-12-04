@@ -86,6 +86,8 @@ cargo run -p score-cli -- needs examples/bound.score  # what the program asks th
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the graph as bytes
 cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph
+cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg            # a window: lanes, time axis, two cursors
+cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # no window, the same picture as a file
 ```
 
 The engine's input face is the graph, not the text. `compile` writes it — `SCRG`, a version, then the graph — and every command decides how to read a file by its first four bytes: those four are a graph to decode, anything else is text to read. The bytes carry the program and the lines it was written on, so a complaint can still name a line; they do not carry the types the checker worked out, because reading works them out again. A program and its bytes fingerprint to the same number, so a journal still matches whichever face it is run from.

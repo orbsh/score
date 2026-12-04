@@ -7,8 +7,20 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "deck"
+path = "src/bin/deck.rs"
+required-features = ["egui"]
+
 [dependencies]
 score-core = { path = "../score-core" }
+# A host is optional: the lib, the tests and `cargo test -p score-core -p score-cli`
+# never compile a GUI (ADR-0002 §后果).
+eframe = { version = "0.38", optional = true }
+
+[features]
+default = []
+egui = ["dep:eframe"]
 
 [dev-dependencies]
 score-lang = { path = "../score-lang" }
