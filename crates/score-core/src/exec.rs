@@ -532,6 +532,10 @@ enum Action {
         slot: (String, String),
         inputs: BTreeMap<String, Value>,
         subs: BTreeMap<String, SubGraph>,
+        /// For `collect`: the values this firing takes, already gathered. The
+        /// batch is read off the frame's queue and nothing else, so it is part
+        /// of the step, not something only the frame can answer.
+        batch: Option<Vec<Value>>,
         marks: Vec<u64>,
         ports: Vec<String>,
         /// For `collect`: the input slot and how many queued values the batch
@@ -721,6 +725,7 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
         // is a question about the queue, but the batch itself is assembled at
         // commit, like every other value.
         let mut drain: Option<((String, String), usize)> = None;
+        let mut batch: Option<Vec<Value>> = None;
         if node.op == "collect" {
             let n = match inputs.get("n") {
                 Some(Value::Int(n)) if *n > 0 => *n as usize,
@@ -745,6 +750,15 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
             if queued < n {
                 continue;
             }
+            let mut taken: Vec<Value> = Vec::new();
+            if unused && let Some(v) = f.values.get(&islot) {
+                taken.push(v.clone());
+            }
+            if let Some(q) = f.backlog.get(&islot) {
+                taken.extend(q.iter().cloned());
+            }
+            taken.truncate(n);
+            batch = Some(taken);
             drain = Some((islot, n - usize::from(unused)));
         }
         return Ok(Some((
@@ -755,6 +769,7 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
                 slot: (node.name.clone(), node.out_port.clone()),
                 inputs,
                 subs,
+                batch,
                 marks,
                 ports,
                 drain,
@@ -1173,6 +1188,8 @@ fn waiting(g: &Graph, f: &Frame) -> Vec<(String, String)> {
 pub struct Step {
     frame: usize,
     action: Action,
+    g: Arc<Graph>,
+    methods: Arc<Methods>,
 }
 
 /// The steps one frame had ready at the same moment. They do not read each
@@ -1192,6 +1209,11 @@ impl Phase {
         self.steps.is_empty()
     }
 
+    /// The steps themselves, for a host that means to answer them elsewhere.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
     /// The nodes this phase will fire, in commit order. A host uses this to
     /// decide where each step goes; it cannot answer any of them from here.
     pub fn nodes(&self) -> impl Iterator<Item = &str> {
@@ -1200,6 +1222,40 @@ impl Phase {
 }
 
 impl Step {
+    /// What this step produces, answered from the step alone — the graph, the
+    /// methods and the values it was handed. A host may call this on any thread;
+    /// merging the answer is `submit`'s job.
+    pub fn value(&self) -> Result<Value, String> {
+        match &self.action {
+            Action::Fire {
+                name,
+                inputs,
+                subs,
+                batch,
+                ..
+            } => {
+                if let Some(batch) = batch {
+                    return Ok(Value::List(batch.clone()));
+                }
+                let node = self
+                    .g
+                    .node(name)
+                    .ok_or_else(|| format!("`{name}` is not in this graph"))?;
+                let line = node.line;
+                eval_node(&self.g, &self.methods, node, inputs, subs).map_err(|e| {
+                    if line == 0 {
+                        format!("`{name}`: {e}")
+                    } else {
+                        format!("`{name}` (line {line}): {e}")
+                    }
+                })
+            }
+            // A call and a container are not values: they change what the frame
+            // is doing, and only `submit` may do that.
+            Action::Call { .. } | Action::Spread { .. } => Ok(Value::Unit),
+        }
+    }
+
     pub fn frame(&self) -> usize {
         self.frame
     }
@@ -1335,7 +1391,12 @@ impl Instance {
                 // downstream of it can go: the phase ends here, so whatever else
                 // this frame had ready goes into the next phase, in order.
                 let waits = matches!(action, Action::Call { .. } | Action::Spread { .. });
-                steps.push(Step { frame: idx, action });
+                steps.push(Step {
+                    frame: idx,
+                    action,
+                    g: Arc::clone(&self.stack[idx].g),
+                    methods: Arc::clone(&self.stack[idx].methods),
+                });
                 if waits {
                     break;
                 }
@@ -1546,54 +1607,23 @@ impl Instance {
         for e in self.pending.drain(..) {
             sink(&e);
         }
-        for Step { frame: idx, action } in phase.steps {
+        for step in phase.steps {
+            let idx = step.frame;
+            let value = step.value()?;
+            let action = step.action;
             match action {
                 Action::Fire {
                     name,
                     op,
                     slot,
-                    inputs,
-                    subs,
+                    inputs: _,
+                    subs: _,
+                    batch: _,
                     marks,
                     ports,
                     drain,
                 } => {
-                    // The value is computed here, not in the scan: a step has
-                    // to be pure until it is committed, or a phase could print
-                    // something it never runs.
-                    let out = {
-                        let f = &self.stack[idx];
-                        if op == "collect" {
-                            let islot = (name.clone(), "x".to_string());
-                            let n = match inputs.get("n") {
-                                Some(Value::Int(n)) if *n > 0 => *n as usize,
-                                _ => 0,
-                            };
-                            let unused = f.consumed.get(&islot).copied().unwrap_or(0)
-                                != f.stamps.get(&islot).copied().unwrap_or(0);
-                            let mut batch: Vec<Value> = Vec::new();
-                            if unused && let Some(v) = f.values.get(&islot) {
-                                batch.push(v.clone());
-                            }
-                            if let Some(q) = f.backlog.get(&islot) {
-                                batch.extend(q.iter().cloned());
-                            }
-                            batch.truncate(n);
-                            Value::List(batch)
-                        } else {
-                            let node =
-                                f.g.node(&name)
-                                    .ok_or_else(|| format!("`{name}` is not in this graph"))?;
-                            let line = node.line;
-                            eval_node(&f.g, &f.methods, node, &inputs, &subs).map_err(|e| {
-                                if line == 0 {
-                                    format!("`{name}`: {e}")
-                                } else {
-                                    format!("`{name}` (line {line}): {e}")
-                                }
-                            })?
-                        }
-                    };
+                    let out = value;
                     let f = &mut self.stack[idx];
                     if trace {
                         println!("{}{} ({}) -> {}", "  ".repeat(idx), name, op, out);

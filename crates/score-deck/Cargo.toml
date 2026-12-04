@@ -1,0 +1,14 @@
+[package]
+name = "score-deck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+score-core = { path = "../score-core" }
+
+[dev-dependencies]
+score-lang = { path = "../score-lang" }
