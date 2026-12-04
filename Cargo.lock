@@ -2784,6 +2784,7 @@ dependencies = [
  "eframe",
  "score-core",
  "score-lang",
+ "unicode-width",
 ]
 
 [[package]]

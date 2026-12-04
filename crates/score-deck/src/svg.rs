@@ -42,7 +42,7 @@ impl Svg {
     pub fn finish(self) -> String {
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" \
-             viewBox=\"0 0 {w} {h}\">\n<rect width=\"{w}\" height=\"{h}\" fill=\"#14161a\"/>\n{body}</svg>\n",
+             viewBox=\"0 0 {w} {h}\">\n<rect width=\"{w}\" height=\"{h}\" fill=\"#f4f1ec\"/>\n{body}</svg>\n",
             w = self.w,
             h = self.h,
             body = self.body
@@ -66,6 +66,23 @@ impl Painter for Svg {
         let _ = writeln!(
             self.body,
             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\" fill-opacity=\"{:.2}\"{stroke_attr}/>",
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            Self::hex(fill),
+            Self::opacity(fill)
+        );
+    }
+
+    fn round_rect(&mut self, r: Rect, radius: f32, fill: Color, stroke: Option<(Color, f32)>) {
+        let stroke_attr = match stroke {
+            Some((c, w)) => format!(" stroke=\"{}\" stroke-width=\"{w}\"", Self::hex(c)),
+            None => String::new(),
+        };
+        let _ = writeln!(
+            self.body,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" fill=\"{}\" fill-opacity=\"{:.2}\"{stroke_attr}/>",
             r.x,
             r.y,
             r.w,
@@ -120,7 +137,7 @@ impl Painter for Svg {
         };
         let _ = writeln!(
             self.body,
-            "<text x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"{size}\" fill=\"{}\" fill-opacity=\"{:.2}\" text-anchor=\"{anchor}\" dominant-baseline=\"middle\">{}</text>",
+            "<text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"{size}\" fill=\"{}\" fill-opacity=\"{:.2}\" text-anchor=\"{anchor}\" dominant-baseline=\"middle\">{}</text>",
             at.x,
             at.y,
             Self::hex(color),
@@ -132,9 +149,15 @@ impl Painter for Svg {
 
 /// The track view as a document.
 pub fn to_svg(deck: &Deck) -> String {
-    let l = deck.layout();
-    let mut s = Svg::new(l.width, l.height);
-    draw::draw(&mut s, deck, &l);
+    to_svg_with(deck, "railroad")
+}
+
+/// The same picture through a named layout.
+pub fn to_svg_with(deck: &Deck, name: &str) -> String {
+    let l = deck.layout(name);
+    let (w, h) = l.size();
+    let mut s = Svg::new(w, h);
+    draw::draw(&mut s, deck, &*l);
     s.finish()
 }
 

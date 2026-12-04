@@ -12,7 +12,6 @@
 
 use score_core::{Graph, Methods, validate::validate_with};
 
-use crate::layout::{Layout, layout};
 use crate::table::{Table, table};
 use score_core::Entry;
 
@@ -97,8 +96,14 @@ impl Deck {
         Self::new(graph, run.entries.clone())
     }
 
-    pub fn layout(&self) -> Layout {
-        layout(&self.graph, &self.entries)
+    /// The facts every layout reads: which steps ran, which arms did not, turns.
+    pub fn tracks(&self) -> crate::layout::Tracks {
+        crate::layout::tracks(&self.graph, &self.entries)
+    }
+
+    /// A layout by name, built against this deck's log.
+    pub fn layout(&self, name: &str) -> Box<dyn crate::layouts::DeckLayout> {
+        crate::layouts::build(name, &self.tracks())
     }
 
     pub fn table(&self) -> Table {

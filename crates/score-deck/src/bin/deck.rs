@@ -4,6 +4,7 @@
 //     deck examples/ring.scg
 //     deck examples/ring.scg --journal run.jrn
 //     deck examples/ring.scg --svg ring.svg     (headless: writes the same picture)
+//     deck examples/ring.scg --svg ring.svg --layout force    (the same log, a field)
 
 use score_core::{Graph, exec, journal};
 use score_deck::{Deck, host_egui::DeckApp};
@@ -17,10 +18,12 @@ fn main() -> eframe::Result<()> {
 
     let mut jpath = None;
     let mut svg = None;
+    let mut layout = "railroad".to_string();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--journal" => jpath = args.next(),
             "--svg" => svg = args.next(),
+            "--layout" => layout = args.next().unwrap_or(layout),
             other => {
                 eprintln!("unexpected argument `{other}`");
                 std::process::exit(2);
@@ -48,7 +51,7 @@ fn main() -> eframe::Result<()> {
 
     // A picture without a display: the same draw code, to a file.
     if let Some(path) = svg {
-        std::fs::write(path, score_deck::svg::to_svg(&deck)).expect("write the svg");
+        std::fs::write(path, score_deck::svg::to_svg_with(&deck, &layout)).expect("write the svg");
         return Ok(());
     }
     let options = eframe::NativeOptions {

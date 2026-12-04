@@ -85,6 +85,13 @@ pub enum Align {
 /// baseline centre of the line, not its top.
 pub trait Painter {
     fn rect(&mut self, r: Rect, fill: Color, stroke: Option<(Color, f32)>);
+    /// A rectangle with rounded corners. Hosts that cannot round (or do not care)
+    /// get the plain one through the default: a rounded token is a look, not a
+    /// promise.
+    fn round_rect(&mut self, r: Rect, _radius: f32, fill: Color, stroke: Option<(Color, f32)>) {
+        self.rect(r, fill, stroke);
+    }
+
     fn line(&mut self, a: Point, b: Point, color: Color, width: f32);
     /// Angles in turns: 0 is +x, 0.25 is +y (screen space, y down).
     fn arc(&mut self, center: Point, radius: f32, from: f32, to: f32, color: Color, width: f32);

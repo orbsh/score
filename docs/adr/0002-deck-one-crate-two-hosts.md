@@ -1,6 +1,6 @@
 # 0002 — deck：一个 crate，两个宿主，一个 painter
 
-**状态**：在用（2026-12-03）。已落地：`score-deck` 的 lib（分层布局、两个游标、命令序列、表视图）与两个画手（`Record` 给测试、SVG 给无显示环境），egui 窗口宿主（`--features egui`，二进制 `deck`）已接。浏览器 canvas 宿主未接。**日期**：2026-12-02
+**状态**：在用（2026-12-03）。已落地：`score-deck` 的 lib（铁路图布局、两个游标、命令序列、表视图）与两个画手（`Record` 给测试、SVG 给无显示环境），egui 窗口宿主（`--features egui`，二进制 `deck`）已接。浏览器 canvas 宿主未接。**日期**：2026-12-02
 
 形态、判据与代价的讨论在 [../ideas/104-deck-tracks-and-the-keyboard.md](../ideas/104-deck-tracks-and-the-keyboard.md)。
 
@@ -24,7 +24,24 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 
 ### 3. 布局是纯函数
 
-`(Graph, &[Entry]) -> 泳道与块的矩形`。纵向分层、横轴发火序号；回边不参与分层，画成绕行的弧（`validate` 已经能指出哪条边闭合了环）。不碰 I/O，所以 native 的 `cargo test` 直接断言位置，不开浏览器；浏览器那一层只做「把矩形画出来、把按键翻成命令」。
+`(Graph, &[Entry]) -> 一串 token 的矩形`。形状是铁路图：一条从左到右的干线，横轴就是日志的顺序；一个 token 一次发火，同一节点连着发火并成一个 token 并标 `xN`；选择处把**没走**的路挂在 token 下方（标 `skipped`），走了的那条就是干线上的下一个 token；环画成从 token 下方折回自身的回轨。不碰 I/O，所以 native 的 `cargo test` 直接断言位置，不开浏览器；浏览器那一层只做「把矩形画出来、把按键翻成命令」。
+
+这一节改过两次。第一版按「谁喂谁」分层、横轴是发火序号，画出来是一张图而不是一支程序：读的人得自己把图展开成执行顺序。第二版自己画铁路图，形状对，尺寸与圆角出入大——手算的间距不是它的间距（用户裁定 2026-12-04：直接用它的代码，在它的代码上改）。
+
+所以几何是它的：`railroad` 0.3.12 的源码整份拷进 `crates/score-deck/src/rr/`（MIT，`LICENSE` 随附），`mod.rs` + `nodes/*` + 它的 SVG 生成器 + 八个样式表。唯一改动是给 `Element` 加四个读取器（`tag`/`attrs`/`content`/`kids`），因为它只往外吐 SVG 字符串、字段私有。它自己的 doctest 关掉（`[lib] doctest = false`：例子按它自己的 crate 名写），`resvg` 光栅器不编（我们不要 PNG）。
+
+`src/layouts/` 是接缝：把日志搭成它的树（`Sequence` 串 token、某条路没走用它的 `Choice`、环用它的 `Repeat` 的 one-or-more 回轨），拿到 `Element` 树，再走进我们自己的四原语，顺手按状态上色。几何一个数都不经我们的手：同一个例子，它的 `Diagram` 与我们的管线出同一个 `viewBox`（`0 0 360 65`）。配色照它的 `Stylesheet::Light`：纸底 `#f4f1ec`、15px 网格、墨色 `#1a1814`、pill 淡黄绿 `#f0f3c8`、干线 3px 黑。
+
+### 3.1 布局是一个 trait，所以可以换
+
+几何、形状、高亮全在一个 trait 里：`DeckLayout { name, size, places, paint }`。`places` 是「哪个节点落在哪个矩形」，给点击与测试；`paint(&mut dyn Painter, deck)` 自己决定「走过 / 没走 / 选中 / playhead」在这套几何里长什么样。事实（`Tracks`：哪些步、哪些臂没走、转了几圈）在 trait 之外，因为它们与画法无关。
+
+两个实现，`l` 键轮换：
+
+- `railroad`：干线从左到右，选择处的旁路挂在下面，环是一条折回的回轨（几何借 vendored 的 `railroad`）。
+- `force`：同一份日志铺成一个场——步与步互相排斥、相邻的相吸、没走的臂系在选择它的步上。回答的不是「什么顺序」而是「哪里密、哪里远、什么挂在外面」。确定性：固定轮数与黄金角起点，没有时钟也没有随机数，所以同一个程序两次画出来一模一样。
+
+新增一个布局不需要动别的：命令、检查器、日志、表视图都不知道布局存在。
 
 ### 4. 两个游标，不是一个焦点
 
@@ -51,6 +68,7 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 ## 后果
 
 - **工作区第一次有依赖树**：`egui`/`eframe` 与 `wasm-bindgen`/`web-sys` 都进 `score-deck`，两套 optional、按目标与 feature 选。`score-core` / `score-cli` 的 `cargo test` 仍然不联网；变的是 `--workspace` 那一层。零依赖是语言与执行器的性质，不是查看器的性质。
+- **多一份要跟的上游代码**：`rr` 是 vendored 的（MIT），上游改了不会自动来。代价认下：我们要改它的画法（加一个 `round_rect` 穿过 painter、按状态上色），而它的节点代码与配色都在手上时，这比绕一层字符串改 SVG 便宜。
 - **像素快照不可靠**：canvas 用系统字体、egui 自带字体，两边画出来不一样。断言只落在布局矩形与命令序列上，截图只当人看的参考。
 - **实时跟随要等一条 API**：日志现在是跑完一次写的；`exec` 要把 `trace: bool` 换成「每发一次火就交出 entry」的回调（PLAN 已记未做）。在那之前 deck 只回放。
 
@@ -63,9 +81,10 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 
 ## 验收
 
-- 布局：`crates/score-deck/tests/deck.rs` 的 `layers_are_who_feeds_whom_and_columns_are_the_log`（五块分三层、横轴与日志同序、无回边）与 `a_ring_is_one_arc_and_does_not_take_part_in_layering`（回边不进分层、`acc` 发五次、出口在它之后）。
+- 布局：`crates/score-deck/tests/deck.rs` 的 `the_spine_is_the_log_and_every_step_is_a_token_on_it`（`fork`：五步在一条干线上、次序即日志）、`a_ring_is_one_step_that_turned_five_times`（`acc` 一个 token、`turns == 5`）、`a_branch_hangs_its_skipped_arm_below_the_step_that_chose`（`branch`：`print_2` 挂在 `n` 下面、`print_1` 在干线上）与 `no_two_tokens_overlap`（四份示例：任意两个 token 不重叠）。
 - 命令：`search_cycles_then_commit_selects`、`search_matches_edges_by_their_two_ends`（`/` → 输入 → `Tab` → 回车）、`a_rename_is_checked_and_undo_brings_the_old_value_back`、`an_edit_the_checker_refuses_leaves_the_graph_alone`、`an_edge_can_be_re_pointed_and_the_old_value_is_kept_for_undo`（改名与改边的落法同一条路：先 `validate`，拒绝则不动，撤销靠留住上一个值）。
-- 画：`drawing_has_one_shape_per_thing_it_says_it_draws`（每条泳道、每块、每条线各一个形状，环正好一条弧）与 `the_svg_host_draws_the_same_picture_without_a_window`（同一份 `draw` 走进 SVG；无显示环境也能看）。
+- 换布局：`a_layout_is_swappable_by_name`（两个布局画的是同一批节点、位置不同，`next()` 轮换回到起点）与 `the_field_is_the_same_every_time`（力布局无时钟无量随机数，两次一样）。
+- 画：`drawing_has_one_token_per_step_and_a_rail_that_returns`（圆角是弧、环有回轨、`x5` 在图上）与 `the_svg_host_draws_the_same_picture_without_a_window`（同一份 `draw` 走进 SVG；无显示环境也能看）。
 - 边界：GUI 依赖是 optional——`cargo tree -p score-core -e normal | rg eframe` 与 `-p score-cli` 都是空；`cargo test -p score-core -p score-cli` 不编译 eframe；`--workspace` 那层才带 `--features egui`。
 
 未做的三件，都在这一条里写着而不假装有：浏览器 canvas 宿主；用 `n`/`e` 从搜索框新建节点与新建边（今天只做了改名与改边两端，端口优先级的那一半没做）；实时跟随（等 `exec` 把 `trace: bool` 换成每次发火交出一条 entry 的回调）。
