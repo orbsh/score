@@ -1069,6 +1069,9 @@ pub struct Instance {
     pending: Vec<Entry>,
     root: Arc<Graph>,
     frames: BTreeMap<usize, Frame>,
+    /// Frames whose phase table is out in a host's hands. One frame never has
+    /// two: the second claim would hand out the same steps again.
+    claimed: BTreeSet<usize>,
     seq: usize,
     fires: usize,
     entries: Vec<Entry>,
@@ -1100,6 +1103,7 @@ impl Instance {
             pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
+            claimed: BTreeSet::new(),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1113,6 +1117,7 @@ impl Instance {
             pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
+            claimed: BTreeSet::new(),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1174,7 +1179,7 @@ impl Instance {
             let idx = self
                 .frames
                 .iter()
-                .find(|(_, f)| f.awaiting.is_empty())
+                .find(|(id, f)| f.awaiting.is_empty() && !self.claimed.contains(id))
                 .map(|(id, _)| *id)
                 .or_else(|| self.frames.keys().next().copied())
                 .expect("the root frame");
@@ -1206,10 +1211,16 @@ impl Instance {
             }
             if !steps.is_empty() {
                 self.frame_mut(idx).cursor = from;
+                self.claimed.insert(idx);
                 return Ok(Some(Phase { steps }));
             }
             // Nothing this frame can do: the same transitions a single pass made.
             // A frame that still owes a call is not finished — it is waiting.
+            if self.claimed.contains(&idx) {
+                // Its table is out: the host has it, and until it comes back
+                // this frame is neither done nor runnable.
+                continue;
+            }
             if !self.frame_mut(idx).fired_in_pass {
                 if !self.frame(idx).awaiting.is_empty() {
                     // Not finished — waiting. Leave it out of this sweep and let
@@ -1350,6 +1361,9 @@ impl Instance {
         trace: bool,
         sink: &mut dyn FnMut(&Entry),
     ) -> Result<(), String> {
+        if let Some(step) = phase.steps.first() {
+            self.claimed.remove(&step.frame);
+        }
         // Whatever the transitions before this phase wrote down goes out first:
         // a container that fired while the phase was being collected is earlier
         // than anything the phase itself fires.
