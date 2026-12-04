@@ -238,6 +238,9 @@ const BACKLOG_LIMIT: usize = 1024;
 
 /// same body can be running several times at once (recursion).
 struct Frame {
+    /// Stable for the life of the frame, unlike its position in the stack: the
+    /// journal names firings by it, so it must not shift when frames come and go.
+    id: usize,
     g: Arc<Graph>,
     values: BTreeMap<(String, String), Value>,
     stamps: BTreeMap<(String, String), u64>,
@@ -297,7 +300,12 @@ impl Frame {
         }
     }
 
-    fn new(g: Arc<Graph>, seed: &BTreeMap<(String, String), Value>, methods: Arc<Methods>) -> Self {
+    fn new(
+        id: usize,
+        g: Arc<Graph>,
+        seed: &BTreeMap<(String, String), Value>,
+        methods: Arc<Methods>,
+    ) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
@@ -306,6 +314,7 @@ impl Frame {
             seeded.insert(node.clone());
         }
         let mut f = Frame {
+            id,
             g,
             values,
             stamps,
@@ -735,6 +744,7 @@ pub fn resume_with_live(
 ) -> Result<Run, String> {
     let shared = Arc::new(g.clone());
     let mut f = Frame::new(
+        0,
         Arc::clone(&shared),
         &BTreeMap::new(),
         Arc::new(methods.clone()),
@@ -1052,6 +1062,8 @@ impl Action {
 /// nothing has to live on the Rust stack — that is what makes a run something a
 /// host can hold, step, or put down and pick up.
 pub struct Instance {
+    /// The id the next frame gets. Frame 0 is the root; ids only grow.
+    next_id: usize,
     /// Entries the transitions wrote while a phase was being collected.
     pending: Vec<Entry>,
     root: Arc<Graph>,
@@ -1069,11 +1081,12 @@ impl Instance {
         methods: Arc<Methods>,
         seq_base: usize,
     ) -> Result<Self, String> {
-        let mut frame = Frame::new(Arc::clone(&root), seed, methods);
+        let mut frame = Frame::new(0, Arc::clone(&root), seed, methods);
         for (slot, v) in seed {
             frame.deliver_on(slot, v)?;
         }
         Ok(Instance {
+            next_id: 1,
             pending: Vec::new(),
             root,
             stack: vec![frame],
@@ -1086,6 +1099,7 @@ impl Instance {
     /// A run whose frame the caller has already put back together (a resume).
     fn with_frame(root: Arc<Graph>, frame: Frame, seq_base: usize) -> Self {
         Instance {
+            next_id: 1,
             pending: Vec::new(),
             root,
             stack: vec![frame],
@@ -1334,7 +1348,7 @@ impl Instance {
                         self.seq += 1;
                         let e = Entry {
                             seq: self.seq,
-                            frame: idx,
+                            frame: f.id,
                             node: name.clone(),
                             op: op.clone(),
                             port: slot.1.clone(),
@@ -1393,7 +1407,10 @@ impl Instance {
                             "`{op}` went more than 1000 frames deep; the recursion is not terminating"
                         ));
                     }
+                    let id = self.next_id;
+                    self.next_id += 1;
                     let child = Frame::new(
+                        id,
                         Arc::clone(&body.graph),
                         &seed_child,
                         Arc::clone(&self.stack[idx].methods),
