@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::methods::Answer;
 use crate::interface::{Interface, Param};
 use crate::methods::MethodTable;
 use crate::value::{Ty, Value, type_of};
@@ -100,7 +101,16 @@ impl MethodTable for Rand {
         ]
     }
 
-    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+        self.value(name, ports).map(Answer::Value)
+    }
+}
+
+impl Rand {
+    /// The layer's own answer, before it is a value a step can take. Kept apart so
+    /// the table's side is one line: nothing here waits, so every answer is a
+    /// value.
+    fn value(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
         match name {
             "rand.int" => {
                 let lo = int_at(name, "lo", ports)?;

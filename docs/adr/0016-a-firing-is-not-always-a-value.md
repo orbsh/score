@@ -1,6 +1,6 @@
 # 0016 — 一次发火不总是一条值：四种记录，两种终态
 
-**状态**：拟定（2026-12-04），未落地。**日期**：2026-12-04。**前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。未落地：`yield` 的生产者（算子本身）——记录先有了，读端与重放都收，写端还没有人产。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
 
 ## 背景
 
@@ -87,15 +87,15 @@
 
 ## 验收
 
-挂起点与 `yield` 各自落地时，这一条给出的东西必须都能被测到：
+已落地的四条，测试名在 `crates/score-core/tests/engine.rs` 与 `crates/score-lang/tests/smoke.rs`：
 
-1. 同进程挂起→续：一步交 `Park`，`resume_value` 给答案，run 走完。
-2. 进程退出后重放→续：`Park` 上不重发（方法被调用次数可数）。
-3. 重复答案 / 未知 token / 结束之后答案：三种都拒，且文案里有点名的 token。
-4. 两个节点同时挂起，答案倒序到达：两个都对，互不影响。
-5. 容器体帧里的挂起（第 1 层元素）：`scope` 与帧 id 各自能定位。
-6. `Done` 与 `Suspended` 分得开：`Run` 上看得见（不是只在错误里）。
-7. `yield` 的中间值出得去，而下游收不到它：同一条记录不能既投递又交出。
+1. `a_run_that_has_to_wait_stops_instead_of_finishing`：`Run.suspended` 上看得见 token、节点与宿主的 key，值没有落地——不是「0 steps」。
+2. `an_answer_is_the_firing_the_park_stood_in_for`：答案就是那次发火，值落在节点自己的槽上，run 走完，`Park` 与 `Answer` 都在记录里。
+3. `a_journal_keeps_the_wait_and_its_answer_and_replaying_it_asks_nothing`：四种记录写进去读回来逐条相等；重放的 run 一次方法都没调（调用次数可数），值来自文件。
+4. `answering_a_token_nothing_waits_for_is_refused`：没人等的 token 被拒，文案点名那个数。
+5. `a_step_inside_a_container_body_cannot_wait`：体里的等待被拒，理由说在话里。
+
+还没法测的，等 `yield` 与多等待落地：同一帧两个节点同时挂起、答案倒序到达；`Yield` 的中间值出得去而下游收不到。
 
 ## 相关
 

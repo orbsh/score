@@ -26,14 +26,41 @@ use crate::value::{Ty, Value};
 /// `Send + Sync` is part of what a layer is, not a convenience: a phase's steps
 /// may be run on several threads ([../docs/adr/0012](../../../docs/adr/0012-a-run-is-an-instance-of-phases.md)),
 /// and every one of them asks this same table.
+/// What a method answers: a value, or a promise to have one later (ADR-0016).
+///
+/// The third thing a method can do — fail — is the `Err` around this, unchanged.
+/// A wait is not a failure: the run stops, the journal says which step is
+/// waiting and under which token, and the answer arrives by `resume_value`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Value(Value),
+    /// The step fired and is waiting. `key` is the host's own name for the wait
+    /// — a request id, a job id, whatever it correlates on. The engine stores it
+    /// and never reads it.
+    Pending { key: String },
+}
+
+impl Answer {
+    /// The value, or the reason a call site that cannot wait has to refuse it.
+    pub fn value(self, name: &str) -> Result<Value, String> {
+        match self {
+            Answer::Value(v) => Ok(v),
+            Answer::Pending { key } => Err(format!(
+                "`{name}` is waiting for `{key}`, and this call site cannot wait"
+            )),
+        }
+    }
+}
+
 pub trait MethodTable: Send + Sync {
     /// The interfaces this layer offers. `name` may be a glob (`http.*`) and
     /// parameters may be empty (shape unknown, ports come from the node).
     fn signatures(&self) -> Vec<Interface>;
 
     /// Run one method. `name` is what the program wrote, `ports` what was wired
-    /// to it. The error is the run's failure, prefixed by the node and its line.
-    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String>;
+    /// to it. The error is the run's failure, prefixed by the node and its line;
+    /// an `Answer::Pending` is the method saying it will have the value later.
+    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Answer, String>;
 }
 
 /// The language's own operators as a layer — the `std` of `Methods::std()`.
@@ -66,8 +93,8 @@ impl MethodTable for Std {
             .collect()
     }
 
-    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-        ops::apply(name, ports)
+    fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+        ops::apply(name, ports).map(Answer::Value)
     }
 }
 
@@ -155,7 +182,7 @@ impl Methods {
 
     /// Run one step. No layer matching is not a question about the program: the
     /// table simply has nothing under that name, and says so.
-    pub fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+    pub fn invoke(&self, name: &str, ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
         match self.resolve(name) {
             Some((i, _)) => self.layers[i].invoke(name, ports),
             None if self.is_denied(name) => Err(format!("`{name}` is denied by this table")),

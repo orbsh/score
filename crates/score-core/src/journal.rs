@@ -8,7 +8,74 @@ use crate::exec::Entry;
 use crate::value::{Value, json_string};
 
 pub const MAGIC: &[u8; 4] = b"SCRJ";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
+
+/// One thing a run leaves behind (ADR-0016). `Fired` is the ordinary case; the
+/// other three are why the item is not just an entry: a step can wait for an
+/// answer, and a value can leave the run without being delivered to a port.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Record {
+    Fired(Entry),
+    Park(Park),
+    Answer(Answer),
+    Yield(Yield),
+}
+
+impl Record {
+    /// The order it was written in. All four kinds share one count, so a journal
+    /// can be read as one stream even though each kind is looked at on its own.
+    pub fn seq(&self) -> usize {
+        match self {
+            Record::Fired(e) => e.seq,
+            Record::Park(p) => p.seq,
+            Record::Answer(a) => a.seq,
+            Record::Yield(y) => y.seq,
+        }
+    }
+}
+
+/// A step that fired and is waiting for its answer: no value, no port. The token
+/// is this record's own `seq` — unique, monotone, and recomputable from the file
+/// — while `key` is whatever the host wants to call the wait. The engine never
+/// reads the key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Park {
+    pub seq: usize,
+    pub frame: usize,
+    pub node: String,
+    pub token: u64,
+    pub key: String,
+    /// The stamps the firing read, frozen here. The answer arrives after other
+    /// firings have moved them; recomputing then would record the wrong turn.
+    pub marks: Vec<u64>,
+}
+
+/// The answer to a park, or the refusal that ends it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub seq: usize,
+    pub token: u64,
+    pub value: Value,
+}
+
+/// A value a step handed to the outside when it fired: it leaves the run, and it
+/// is not delivered to any port (ADR-0012 §1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Yield {
+    pub seq: usize,
+    pub frame: usize,
+    pub scope: Scope,
+    pub value: Value,
+}
+
+/// Where a yielded value came from: the root program, or a path into a container
+/// body — the call node and which element was running.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Scope {
+    #[default]
+    Root,
+    In(Vec<(String, usize)>),
+}
 
 /// The header: which program this is a run of, and what it was given at its
 /// entry. Written before the run starts when the journal is kept up to date as
@@ -20,18 +87,20 @@ pub fn header(graph: u64, inputs: &BTreeMap<String, Value>) -> Vec<u8> {
     out.buf
 }
 
+/// A journal of firings: the shape a run that never waited leaves behind.
 pub fn write(graph: u64, entries: &[Entry]) -> Vec<u8> {
-    write_with(graph, &BTreeMap::new(), entries)
+    let records: Vec<Record> = entries.iter().cloned().map(Record::Fired).collect();
+    write_with(graph, &BTreeMap::new(), &records)
 }
 
 /// A journal is the record of a run, and a run's entry is part of what happened:
 /// without it a resume could not be the same run, it would be a different one
 /// wearing the journal. So the entry goes in the header.
-pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> Vec<u8> {
+pub fn write_with(graph: u64, inputs: &BTreeMap<String, Value>, records: &[Record]) -> Vec<u8> {
     let mut out = Out::new();
     out.start(graph, inputs);
-    for e in entries {
-        out.record(e);
+    for r in records {
+        out.record(r);
     }
     out.buf
 }
@@ -95,14 +164,56 @@ impl Out {
         }
     }
 
-    fn record(&mut self, e: &Entry) {
+    /// One record: a tag, then the fields that kind has. The length prefix is
+    /// outside the tag, so a cut inside a record is still a cut record.
+    fn record(&mut self, r: &Record) {
         let mut body: Vec<u8> = Vec::new();
-        put_varint(&mut body, e.seq as u64);
-        put_varint(&mut body, e.frame as u64);
-        put_name(&mut body, &mut self.names, &e.node);
-        put_name(&mut body, &mut self.names, &e.port);
-        put_name(&mut body, &mut self.names, &e.op);
-        put_value(&mut body, &mut self.names, &e.value);
+        match r {
+            Record::Fired(e) => {
+                body.push(0);
+                put_varint(&mut body, e.seq as u64);
+                put_varint(&mut body, e.frame as u64);
+                put_name(&mut body, &mut self.names, &e.node);
+                put_name(&mut body, &mut self.names, &e.port);
+                put_name(&mut body, &mut self.names, &e.op);
+                put_value(&mut body, &mut self.names, &e.value);
+            }
+            Record::Park(q) => {
+                body.push(1);
+                put_varint(&mut body, q.seq as u64);
+                put_varint(&mut body, q.frame as u64);
+                put_name(&mut body, &mut self.names, &q.node);
+                put_varint(&mut body, q.token);
+                put_raw(&mut body, &q.key);
+                put_varint(&mut body, q.marks.len() as u64);
+                for m in &q.marks {
+                    put_varint(&mut body, *m);
+                }
+            }
+            Record::Answer(a) => {
+                body.push(2);
+                put_varint(&mut body, a.seq as u64);
+                put_varint(&mut body, a.token);
+                put_value(&mut body, &mut self.names, &a.value);
+            }
+            Record::Yield(y) => {
+                body.push(3);
+                put_varint(&mut body, y.seq as u64);
+                put_varint(&mut body, y.frame as u64);
+                match &y.scope {
+                    Scope::Root => put_varint(&mut body, 0),
+                    Scope::In(path) => {
+                        put_varint(&mut body, 1);
+                        put_varint(&mut body, path.len() as u64);
+                        for (node, at) in path {
+                            put_name(&mut body, &mut self.names, node);
+                            put_varint(&mut body, *at as u64);
+                        }
+                    }
+                }
+                put_value(&mut body, &mut self.names, &y.value);
+            }
+        }
         put_varint(&mut self.buf, body.len() as u64);
         self.buf.extend_from_slice(&body);
     }
@@ -226,6 +337,18 @@ pub fn value_text(src: &str) -> Result<Value, String> {
 }
 
 impl Journal {
+    /// The firings alone: what a run that never waited leaves, and what the
+    /// callers that only care about values ask for.
+    pub fn fired(&self) -> Vec<Entry> {
+        self.records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Fired(e) => Some(e.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The header must name the program this run is of: a journal from another
     /// graph is a different run, not a prefix of this one.
     pub fn check(&self, graph: u64) -> Result<(), String> {
@@ -239,13 +362,13 @@ impl Journal {
 }
 
 pub struct Journal {
-    /// The fingerprint of the graph the entries were produced by, when the
+    /// The fingerprint of the graph the records were produced by, when the
     /// file carries a header.
     pub graph: Option<u64>,
-    /// What the run was given at its entry. Empty for a program with no entry
-    /// and for a journal written before the header carried it.
+    /// What the run was given at its entry. Empty for a program with no entry.
     pub inputs: BTreeMap<String, Value>,
-    pub entries: Vec<Entry>,
+    /// Every record, in the order the run wrote them.
+    pub records: Vec<Record>,
 }
 
 /// The reader. A journal is `MAGIC, version, fingerprint, inputs`, then one
@@ -254,7 +377,7 @@ pub struct Journal {
 /// that starts with `{` is the JSON Lines form instead: same header, same
 /// entries, one object a line.
 ///
-/// This tool writes version 2 and reads version 2. Anything else is refused
+/// This tool writes version 3 and reads version 3. Anything else is refused
 /// rather than replayed field by field as if the format had not moved.
 pub fn read(bytes: &[u8]) -> Result<Journal, String> {
     if bytes.first() == Some(&b'{') {
@@ -264,49 +387,34 @@ pub fn read(bytes: &[u8]) -> Result<Journal, String> {
     r.header()?;
     let graph = r.graph;
     let inputs = r.inputs.clone();
-    let mut entries = Vec::new();
+    let mut records = Vec::new();
     let mut names = std::mem::take(&mut r.names);
-    let mut firing = 0usize;
+    let mut at_record = 0usize;
     while r.at < r.buf.len() {
-        firing += 1;
+        at_record += 1;
         let cut = || {
             format!(
-                "firing {firing}: this journal stops in the middle of a firing — a record is one firing, and the rest of that one was never written"
+                "record {at_record}: this journal stops in the middle of a record — one record is one thing the run did, and the rest of that one was never written"
             )
         };
         let len = r.varint().map_err(|_| cut())? as usize;
         let end = r.at + len;
         if end > r.buf.len() {
             return Err(format!(
-                "firing {firing}: this journal stops in the middle of a firing — the record says {len} bytes and {} are left",
+                "record {at_record}: this journal stops in the middle of a record — the record says {len} bytes and {} are left",
                 r.buf.len() - r.at
             ));
         }
         let mut b = In::with_names(&r.buf[r.at..end], std::mem::take(&mut names));
-        let parsed = (|| -> Result<Entry, String> {
-            let seq = b.varint()? as usize;
-            let frame = b.varint()? as usize;
-            let node = b.name()?;
-            let port = b.name()?;
-            let op = b.name()?;
-            let value = b.value(0)?;
-            Ok(Entry {
-                seq,
-                frame,
-                node,
-                op,
-                port,
-                value,
-            })
-        })();
+        let parsed = b.record();
         names = b.names;
         r.at = end;
-        entries.push(parsed.map_err(|e| format!("firing {firing}: {e}"))?);
+        records.push(parsed.map_err(|e| format!("record {at_record}: {e}"))?);
     }
     Ok(Journal {
         graph,
         inputs,
-        entries,
+        records,
     })
 }
 
@@ -433,6 +541,79 @@ impl<'a> In<'a> {
                 Ok(Value::Variant { tag, fields })
             }
             other => Err(format!("value tag {other} is not one this tool writes")),
+        }
+    }
+
+    /// One record: the tag says which kind, and each kind reads its own fields.
+    fn record(&mut self) -> Result<Record, String> {
+        match self.byte()? {
+            0 => {
+                let seq = self.varint()? as usize;
+                let frame = self.varint()? as usize;
+                let node = self.name()?;
+                let port = self.name()?;
+                let op = self.name()?;
+                let value = self.value(0)?;
+                Ok(Record::Fired(Entry {
+                    seq,
+                    frame,
+                    node,
+                    op,
+                    port,
+                    value,
+                }))
+            }
+            1 => {
+                let seq = self.varint()? as usize;
+                let frame = self.varint()? as usize;
+                let node = self.name()?;
+                let token = self.varint()?;
+                let key = self.raw_text()?;
+                let n = self.varint()? as usize;
+                let mut marks = Vec::with_capacity(n);
+                for _ in 0..n {
+                    marks.push(self.varint()?);
+                }
+                Ok(Record::Park(Park {
+                    seq,
+                    frame,
+                    node,
+                    token,
+                    key,
+                    marks,
+                }))
+            }
+            2 => {
+                let seq = self.varint()? as usize;
+                let token = self.varint()?;
+                let value = self.value(0)?;
+                Ok(Record::Answer(Answer { seq, token, value }))
+            }
+            3 => {
+                let seq = self.varint()? as usize;
+                let frame = self.varint()? as usize;
+                let scope = match self.varint()? {
+                    0 => Scope::Root,
+                    _ => {
+                        let n = self.varint()? as usize;
+                        let mut path = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            let node = self.name()?;
+                            let at = self.varint()? as usize;
+                            path.push((node, at));
+                        }
+                        Scope::In(path)
+                    }
+                };
+                let value = self.value(0)?;
+                Ok(Record::Yield(Yield {
+                    seq,
+                    frame,
+                    scope,
+                    value,
+                }))
+            }
+            tag => Err(format!("a record starts with a kind, and this one starts with {tag}")),
         }
     }
 
@@ -790,7 +971,7 @@ impl Parser<'_> {
 /// It is the form to read by eye or hand to `jq`; every field carries its own
 /// name and no value is interned, so it costs about 3.5x the bytes. Written by
 /// `score journal`, and read back by `read` when a file starts with `{`.
-pub fn jsonl(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> String {
+pub fn jsonl(graph: u64, inputs: &BTreeMap<String, Value>, records: &[Record]) -> String {
     let mut given = String::from("{");
     for (i, (k, v)) in inputs.iter().enumerate() {
         if i > 0 {
@@ -802,16 +983,57 @@ pub fn jsonl(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) ->
     }
     given.push('}');
     let mut out = format!("{{\"version\":{VERSION},\"graph\":\"{graph:016x}\",\"in\":{given}}}\n");
-    for e in entries {
-        out.push_str(&format!(
-            "{{\"seq\":{},\"frame\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
-            e.seq,
-            e.frame,
-            json_string(&e.node),
-            json_string(&e.op),
-            json_string(&e.port),
-            e.value.to_json()
-        ));
+    for r in records {
+        match r {
+            Record::Fired(e) => out.push_str(&format!(
+                "{{\"kind\":\"fired\",\"seq\":{},\"frame\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
+                e.seq,
+                e.frame,
+                json_string(&e.node),
+                json_string(&e.op),
+                json_string(&e.port),
+                e.value.to_json()
+            )),
+            Record::Park(q) => {
+                let marks: Vec<String> = q.marks.iter().map(|m| m.to_string()).collect();
+                out.push_str(&format!(
+                    "{{\"kind\":\"park\",\"seq\":{},\"frame\":{},\"node\":{},\"token\":{},\"key\":{},\"marks\":[{}]}}\n",
+                    q.seq,
+                    q.frame,
+                    json_string(&q.node),
+                    q.token,
+                    json_string(&q.key),
+                    marks.join(",")
+                ));
+            }
+            Record::Answer(a) => out.push_str(&format!(
+                "{{\"kind\":\"answer\",\"seq\":{},\"token\":{},\"value\":{}}}\n",
+                a.seq,
+                a.token,
+                a.value.to_json()
+            )),
+            Record::Yield(y) => {
+                let scope = match &y.scope {
+                    Scope::Root => "\"root\"".to_string(),
+                    Scope::In(path) => {
+                        let steps: Vec<String> = path
+                            .iter()
+                            .map(|(n, at)| {
+                                format!("{{\"node\":{},\"at\":{}}}", json_string(n), at)
+                            })
+                            .collect();
+                        format!("[{}]", steps.join(","))
+                    }
+                };
+                out.push_str(&format!(
+                    "{{\"kind\":\"yield\",\"seq\":{},\"frame\":{},\"scope\":{},\"value\":{}}}\n",
+                    y.seq,
+                    y.frame,
+                    scope,
+                    y.value.to_json()
+                ));
+            }
+        }
     }
     out
 }
@@ -845,29 +1067,102 @@ fn read_jsonl(bytes: &[u8]) -> Result<Journal, String> {
         Some(_) => return Err("the header's `in` is not a record".to_string()),
         None => BTreeMap::new(),
     };
-    let mut entries = Vec::new();
+    let mut records = Vec::new();
     for (i, line) in lines.enumerate() {
-        let firing = i + 1;
+        let at_record = i + 1;
         if line.trim().is_empty() {
             continue;
         }
-        let r = line_value(line).map_err(|e| format!("firing {firing}: {e}"))?;
-        entries.push(Entry {
-            seq: whole(&r, "seq").map_err(|e| format!("firing {firing}: {e}"))?,
-            frame: whole(&r, "frame").map_err(|e| format!("firing {firing}: {e}"))?,
-            node: named(&r, "node").map_err(|e| format!("firing {firing}: {e}"))?,
-            op: named(&r, "op").map_err(|e| format!("firing {firing}: {e}"))?,
-            port: named(&r, "port").map_err(|e| format!("firing {firing}: {e}"))?,
-            value: match r.get("value") {
-                Some(v) => v.clone(),
-                None => return Err(format!("firing {firing}: no `value`")),
-            },
-        });
+        let r = line_value(line).map_err(|e| format!("record {at_record}: {e}"))?;
+        let kind = named(&r, "kind").map_err(|e| format!("record {at_record}: {e}"))?;
+        let record = match kind.as_str() {
+            "fired" => Record::Fired(Entry {
+                seq: whole(&r, "seq").map_err(|e| format!("record {at_record}: {e}"))?,
+                frame: whole(&r, "frame").map_err(|e| format!("record {at_record}: {e}"))?,
+                node: named(&r, "node").map_err(|e| format!("record {at_record}: {e}"))?,
+                op: named(&r, "op").map_err(|e| format!("record {at_record}: {e}"))?,
+                port: named(&r, "port").map_err(|e| format!("record {at_record}: {e}"))?,
+                value: match r.get("value") {
+                    Some(v) => v.clone(),
+                    None => return Err(format!("record {at_record}: no `value`")),
+                },
+            }),
+            "park" => {
+                let marks = match r.get("marks") {
+                    Some(Value::List(ms)) => ms
+                        .iter()
+                        .map(|m| match m {
+                            Value::Int(i) if *i >= 0 => Ok(*i as u64),
+                            _ => Err(format!("record {at_record}: a mark is a whole number")),
+                        })
+                        .collect::<Result<Vec<u64>, String>>()?,
+                    Some(_) => return Err(format!("record {at_record}: `marks` is not a list")),
+                    None => return Err(format!("record {at_record}: no `marks`")),
+                };
+                Record::Park(Park {
+                    seq: whole(&r, "seq").map_err(|e| format!("record {at_record}: {e}"))?,
+                    frame: whole(&r, "frame").map_err(|e| format!("record {at_record}: {e}"))?,
+                    node: named(&r, "node").map_err(|e| format!("record {at_record}: {e}"))?,
+                    token: whole(&r, "token").map_err(|e| format!("record {at_record}: {e}"))? as u64,
+                    key: named(&r, "key").map_err(|e| format!("record {at_record}: {e}"))?,
+                    marks,
+                })
+            }
+            "answer" => Record::Answer(Answer {
+                seq: whole(&r, "seq").map_err(|e| format!("record {at_record}: {e}"))?,
+                token: whole(&r, "token").map_err(|e| format!("record {at_record}: {e}"))? as u64,
+                value: match r.get("value") {
+                    Some(v) => v.clone(),
+                    None => return Err(format!("record {at_record}: no `value`")),
+                },
+            }),
+            "yield" => {
+                let scope = match r.get("scope") {
+                    Some(Value::Text(t)) if t == "root" => Scope::Root,
+                    Some(Value::List(path)) => {
+                        let mut steps = Vec::with_capacity(path.len());
+                        for step in path {
+                            let Value::Record(m) = step else {
+                                return Err(format!(
+                                    "record {at_record}: a scope step is an object"
+                                ));
+                            };
+                            steps.push((
+                                named(m, "node").map_err(|e| format!("record {at_record}: {e}"))?,
+                                whole(m, "at").map_err(|e| format!("record {at_record}: {e}"))?,
+                            ));
+                        }
+                        Scope::In(steps)
+                    }
+                    Some(_) => {
+                        return Err(format!(
+                            "record {at_record}: `scope` is `\"root\"` or a list of steps"
+                        ));
+                    }
+                    None => return Err(format!("record {at_record}: no `scope`")),
+                };
+                Record::Yield(Yield {
+                    seq: whole(&r, "seq").map_err(|e| format!("record {at_record}: {e}"))?,
+                    frame: whole(&r, "frame").map_err(|e| format!("record {at_record}: {e}"))?,
+                    scope,
+                    value: match r.get("value") {
+                        Some(v) => v.clone(),
+                        None => return Err(format!("record {at_record}: no `value`")),
+                    },
+                })
+            }
+            other => {
+                return Err(format!(
+                    "record {at_record}: `{other}` is not a kind; a record is `fired`, `park`, `answer` or `yield`"
+                ));
+            }
+        };
+        records.push(record);
     }
     Ok(Journal {
         graph: Some(graph),
         inputs,
-        entries,
+        records,
     })
 }
 
@@ -911,7 +1206,7 @@ pub trait Recorder {
     /// The entries of one phase, in firing order. Called as the run goes, so a
     /// run killed halfway leaves what it did; one call per phase is also the
     /// unit a backend flushes on.
-    fn save(&mut self, entries: &[Entry]) -> Result<(), String>;
+    fn save(&mut self, records: &[Record]) -> Result<(), String>;
 
     /// Everything saved so far, or `None` when this recorder keeps nothing.
     fn load(&mut self) -> Result<Option<Journal>, String>;
@@ -996,9 +1291,9 @@ impl Recorder for File {
         self.drain()
     }
 
-    fn save(&mut self, entries: &[Entry]) -> Result<(), String> {
-        for e in entries {
-            self.state.record(e);
+    fn save(&mut self, records: &[Record]) -> Result<(), String> {
+        for r in records {
+            self.state.record(r);
         }
         self.drain()
     }
@@ -1026,7 +1321,7 @@ impl Recorder for Silent {
         Ok(())
     }
 
-    fn save(&mut self, _entries: &[Entry]) -> Result<(), String> {
+    fn save(&mut self, _records: &[Record]) -> Result<(), String> {
         Ok(())
     }
 
@@ -1051,10 +1346,10 @@ impl<'a> Feed<'a> {
         }
     }
 
-    /// One firing, on its way to the recorder.
-    pub fn entry(&mut self, e: &Entry) {
+    /// One record, on its way to the recorder.
+    pub fn record(&mut self, r: &Record) {
         if self.error.is_none()
-            && let Err(e) = self.recorder.save(std::slice::from_ref(e))
+            && let Err(e) = self.recorder.save(std::slice::from_ref(r))
         {
             self.error = Some(e);
         }

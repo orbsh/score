@@ -191,12 +191,12 @@
 
 ## 未实施
 
-- **挂起点**（ADR-0001 §5、ADR-0013:78、PLAN 上面 §异步）：`Answer::{Value, Pending}` 与 `resume_value(run, token, value)`；今天宿主等待要占一个线程，`ctx.invoke` 就是这么做的。语言不变 async——run 本来就是一个带 journal 的状态机，`Pending` 只是多一个看得见的状态。记录与终态已拟定（ADR-0016），代码未动。
+- **挂起点的命令行面**：引擎与 journal 已经能等（ADR-0016；`Answer::Pending`、`Park`/`Answer`、`Run.suspended`、`Instance::answer`、`score run --resume <j> --answer <token>=<value>`），但命令行的栈里没有会等的方法，所以只有 Rust 宿主能产出一个挂起的日志。宿主侧（gravity / prism 的方法层）接上之后这条才算完。
 - **service run**（ADR-0012 §5）：回边条件永不失败的环现在是「三条护栏把它报成故障」（100 万次发火 / 1000 帧 / 1024 个排队值）。要做的是生命周期：取消、不收敛是正常终态、日志轮转与压实、背压。
 - **deck 的两件**（ADR-0002 §验收）：浏览器 canvas 宿主；`n`/`e` 建节点与建边（端口优先级那一半没做）。实时跟随已落（`--follow`：运行在自己的线程上，发火经通道进窗口）。
 - **okm 的源汇、查询层、压实**：文档写得清楚，先不做。
 - **ADR-0013 的判据实验**：有人提「把别的语言编译成图」时，先跑那个比例再谈实现。
-- **`yield`**（ADR-0012 §1）：算子、两条通道、`Yield { scope, value }` 的语义都定了，代码没有；落地形状与挂起点共用一份记录格式（ADR-0016）。
+- **`yield`**（ADR-0012 §1）：算子、两条通道、`Yield { scope, value }` 的语义都定了，代码没有。记录与重放已经收（ADR-0016 的 `Record::Yield`、`Run.yields`），缺的是生产者：算子本身，以及容器体里 `scope` 的路径。
 - **`collect` 用名字给入口时永远攒不满**（见「已知缺口」）：`validate` 拒，或让 `waiting:` 说出真原因。两种都还没做。
 
 ## 验收总览

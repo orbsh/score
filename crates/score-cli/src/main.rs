@@ -8,13 +8,13 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
+usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
@@ -28,9 +28,10 @@ usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name
                      \"text\", 5, [1, 2], {\"a\": 1}
   --journal <path>   write every firing to a file
   --resume <path>    replay a journal and carry on from where it stopped
+  --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)
   --trace            print each firing as it happens
 
-those four belong to `run`: a command that does not run the program refuses them.
+those five belong to `run`: a command that does not run the program refuses them.
 
 a file that begins with `SCRG` is already a graph; anything else is text to be read.
 
@@ -44,6 +45,7 @@ fn main() -> ExitCode {
     let mut trace = false;
     let mut journal_out: Option<String> = None;
     let mut resume: Option<String> = None;
+    let mut answer: Option<String> = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
     // The flags that only mean something to a run. Collected as they are read so
@@ -107,6 +109,17 @@ fn main() -> ExitCode {
                 }
                 None => return ExitCode::from(2),
             },
+            // The answer to a wait: `--answer 7=42`, where 7 is the token the
+            // stopped run printed. Only a resume has anything to answer.
+            "--answer" => {
+                match take_path(&args, &mut i, "--answer", inline) {
+                    Some(kv) => {
+                        answer = Some(kv);
+                        run_flags.push("--answer");
+                    }
+                    None => return ExitCode::from(2),
+                }
+            }
             // The program's entry, one value: `--in total=42`.
             "--in" => match take_path(&args, &mut i, "--in", inline) {
                 Some(kv) => {
@@ -187,7 +200,7 @@ fn main() -> ExitCode {
         };
         print!(
             "{}",
-            journal::jsonl(loaded.graph.unwrap_or(0), &loaded.inputs, &loaded.entries)
+            journal::jsonl(loaded.graph.unwrap_or(0), &loaded.inputs, &loaded.records)
         );
         return ExitCode::SUCCESS;
     }
@@ -277,8 +290,8 @@ fn main() -> ExitCode {
             // The entries the journal already holds: a resume replays their
             // deliveries, so they are kept in order rather than flattened into
             // values on slots.
-            let mut back: Option<Vec<exec::Entry>> = None;
-            let mut done: Vec<exec::Entry> = Vec::new();
+            let mut back: Option<Vec<journal::Record>> = None;
+            let mut done: Vec<journal::Record> = Vec::new();
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
                 // Read through the recorder, not around it: a journal is whatever
@@ -300,8 +313,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 let back_inputs = loaded.inputs;
-                let entries = loaded.entries;
-                for e in &entries {
+                let records = loaded.records;
+                for e in records.iter().filter_map(|r| match r {
+                    journal::Record::Fired(e) => Some(e),
+                    _ => None,
+                }) {
                     match graph.node(&e.node) {
                         Some(n) if n.op == e.op => {}
                         Some(n) => {
@@ -328,9 +344,9 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
-                println!("resume: {} entries already done", entries.len());
-                done = entries.clone();
-                back = Some(entries);
+                println!("resume: {} records already done", records.len());
+                done = records.clone();
+                back = Some(records);
             }
 
             // The journal is kept up to date as the run goes, not written once
@@ -371,12 +387,32 @@ fn main() -> ExitCode {
             // Each entry reaches the file before the next step happens: that is
             // the whole point of journaling a run, and it is what makes a crash
             // recoverable rather than merely documented.
-            let mut keep = |e: &exec::Entry| feed.entry(e);
-            let run = match &back {
-                Some(entries) => exec::resume_with_live(
-                    &graph, trace, entries, &seed, seq_base, &methods, &mut keep,
+            let mut keep = |r: &journal::Record| feed.record(r);
+            let run = match (&answer, &back) {
+                // An answer needs a journal to answer into: the wait it names is
+                // in the records, and the value joins them there.
+                (Some(spec), Some(records)) => match answer_to(spec) {
+                    Ok((token, value)) => match exec::resume_instance(
+                        &graph, records, &seed, seq_base, &methods,
+                    ) {
+                        Ok(mut run) => {
+                            match run.answer(token, value, trace, &mut keep) {
+                                Ok(()) => run.run(trace, Some(&mut keep)),
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(e) => Err(e),
+                },
+                (Some(_), None) => {
+                    eprintln!("--answer needs --resume: there is no other place the wait could be");
+                    return ExitCode::FAILURE;
+                }
+                (None, Some(records)) => exec::resume_with_live(
+                    &graph, trace, records, &seed, seq_base, &methods, &mut keep,
                 ),
-                None => {
+                (None, None) => {
                     exec::run_from_methods_live(&mut graph, trace, &seed, seq_base, &methods, &mut keep)
                 }
             };
@@ -394,7 +430,7 @@ fn main() -> ExitCode {
             };
 
             let mut all = done;
-            all.extend(run.entries.iter().cloned());
+            all.extend(run.entries.iter().cloned().map(journal::Record::Fired));
 
             println!(
                 "ok ({} steps, {} skipped)",
@@ -413,8 +449,22 @@ fn main() -> ExitCode {
                         .join(", ")
                 );
             }
+            // A run that stopped to wait is not a run that finished: saying so
+            // is the difference between "nothing left to fire" and "nothing
+            // left to fire yet".
+            if !run.suspended.is_empty() {
+                println!(
+                    "suspended: {} — {}",
+                    run.suspended.len(),
+                    run.suspended
+                        .iter()
+                        .map(|w| format!("`{}` (token {}, key `{}`)", w.node, w.token, w.key))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             if let Some(path) = &journal_out {
-                println!("journal: {} entries -> {path}", all.len());
+                println!("journal: {} records -> {path}", all.len());
             }
             ExitCode::SUCCESS
         }
@@ -437,4 +487,16 @@ fn take_path(args: &[String], i: &mut usize, flag: &str, inline: Option<String>)
             None
         }
     }
+}
+
+/// `--answer 7={"ok": 1}`: the token a stopped run printed, and the value.
+fn answer_to(spec: &str) -> Result<(u64, Value), String> {
+    let Some((token, text)) = spec.split_once('=') else {
+        return Err(format!("--answer wants `token=value`, got `{spec}`"));
+    };
+    let token: u64 = token
+        .trim()
+        .parse()
+        .map_err(|_| format!("`{token}` is not a token; a stopped run prints its own"))?;
+    Ok((token, journal::value_text(text)?))
 }

@@ -44,7 +44,7 @@ fn main() -> eframe::Result<()> {
             let j = journal::read(&raw).expect("decode the journal");
             j.check(graph.fingerprint())
                 .expect("the journal belongs to this graph");
-            j.entries
+            j.fired()
         }
         // Nothing on disk: run it. Either the whole run first, or — with
         // `--follow` — in a thread of its own, so the window opens on an empty

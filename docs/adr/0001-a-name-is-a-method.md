@@ -1,6 +1,6 @@
 # 0001 — 方法表：语言不区分算子和工具
 
-**状态**：在用（2026-12-02）。已落地：方法表、层、glob、deny、fallback。未落地：挂起点（`Answer::Pending`）。**日期**：2026-12-02
+**状态**：在用（2026-12-02；2026-12-04 挂起点落地：`Answer::{Value, Pending}` 与 `resume_value` 的机制由 [0016](0016-a-firing-is-not-always-a-value.md) 定，`Instance::answer` 与 journal 的 `Park`/`Answer` 在做这件事）。已落地：方法表、层、glob、deny、fallback、挂起点。**日期**：2026-12-02
 
 设计与动机在 [../ideas/101-a-step-out-of-the-graph.md](../ideas/101-a-step-out-of-the-graph.md)。跨仓的三段：effector `docs/adr/0007-a-carrier-gets-a-table.md`、aura `docs/adr/0055-the-table-is-the-hosts.md`、gravity `docs/adr/0019-gravity-submits-a-job.md`。
 

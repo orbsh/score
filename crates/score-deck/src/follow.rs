@@ -41,10 +41,12 @@ pub fn follow(graph: Graph) -> Receiver<Event> {
             &BTreeMap::new(),
             0,
             &methods,
-            &mut |e: &exec::Entry| {
-                // The window is gone: nothing to tell, and the run is not the
-                // window's to stop.
-                let _ = sink.send(Event::Fired(e.clone()));
+            &mut |r: &score_core::journal::Record| {
+                // Only firings are something to draw; a park would mean a step
+                // waiting, and this host answers nothing.
+                if let score_core::journal::Record::Fired(e) = r {
+                    let _ = sink.send(Event::Fired(e.clone()));
+                }
             },
         );
         let _ = tx.send(Event::Done(end.map(|_| ())));

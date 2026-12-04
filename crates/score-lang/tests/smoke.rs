@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use score_core::{Graph, Ty, Value, exec, journal, validate};
+use score_core::{Graph, Ty, Value, exec, journal, methods::Answer, validate};
 use score_lang::parser;
 
 /// The examples are claims that the surface can say something, and one of the
@@ -21,11 +21,11 @@ impl score_core::MethodTable for AnyLayer {
         ]
     }
 
-    fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-        Ok(Value::List(vec![
+    fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+        Ok(Answer::Value(Value::List(vec![
             Value::Text("a".to_string()),
             Value::Text("b".to_string()),
-        ]))
+        ])))
     }
 }
 
@@ -46,6 +46,15 @@ fn build(src: &str) -> Graph {
 /// about.
 fn build_bound(src: &str) -> Graph {
     build(src)
+}
+
+/// The value a method answered with; a wait is not a value, and no test here
+/// asks a method that waits.
+fn value_of(a: Answer) -> Value {
+    match a {
+        Answer::Value(v) => v,
+        Answer::Pending { key } => panic!("`{key}` waits, and this test wants a value"),
+    }
 }
 
 #[test]
@@ -558,8 +567,10 @@ fn a_run_hands_each_firing_over_as_it_happens() {
         &seed,
         0,
         &score_core::Methods::std(),
-        &mut |e: &exec::Entry| {
-            seen.push((e.seq, e.node.clone(), e.port.clone()));
+        &mut |r: &journal::Record| {
+            if let journal::Record::Fired(e) = r {
+                seen.push((e.seq, e.node.clone(), e.port.clone()));
+            }
         },
     )
     .expect("run");
@@ -581,7 +592,7 @@ fn a_run_hands_each_firing_over_as_it_happens() {
         &BTreeMap::new(),
         0,
         &score_core::Methods::std(),
-        &mut |_: &exec::Entry| none += 1,
+        &mut |_: &journal::Record| none += 1,
     )
     .expect("run");
     assert_eq!(none, 1, "`a` fires once");
@@ -767,8 +778,8 @@ fn a_layer_declares_what_its_steps_carry_and_the_nodes_get_it() {
                 Ty::Int,
             )]
         }
-        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            Ok(Value::Int(0))
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+            Ok(Answer::Value(Value::Int(0)))
         }
     }
     let table = score_core::Methods::std().layer(Family);
@@ -1143,10 +1154,10 @@ fn a_journal_cut_mid_record_says_where_it_stopped() {
         Ok(_) => panic!("a cut journal must be refused"),
         Err(e) => e,
     };
-    assert!(e.contains("stops in the middle of a firing"), "{e}");
+    assert!(e.contains("stops in the middle of a record"), "{e}");
     assert!(
-        e.starts_with("firing "),
-        "the refusal names the firing: {e}"
+        e.starts_with("record "),
+        "the refusal names the record: {e}"
     );
 
     // Cutting on a record boundary is a journal with fewer firings, and that is
@@ -1154,10 +1165,10 @@ fn a_journal_cut_mid_record_says_where_it_stopped() {
     let whole = score_core::journal::cut(&bytes, run.entries.len() - 1);
     let back = score_core::journal::read(&whole).expect("a journal cut on a boundary reads");
     assert_eq!(
-        back.entries.len() + 1,
+        back.fired().len() + 1,
         score_core::journal::read(&bytes)
             .expect("read")
-            .entries
+            .fired()
             .len(),
         "one firing went with the cut record"
     );
@@ -1176,10 +1187,9 @@ fn a_fallback_edge_is_still_in_flight_when_the_run_resumes() {
 
     // Cut right after the literal: it fired, and nothing has taken the value.
     let cut: Vec<exec::Entry> = back
-        .entries
-        .iter()
+        .fired()
+        .into_iter()
         .filter(|e| e.seq <= 1)
-        .cloned()
         .collect();
     assert_eq!(cut.len(), 1, "the literal is all that is on record");
 
@@ -1608,10 +1618,9 @@ fn a_journal_cut_between_two_batches_still_owes_the_second() {
     // resume does is the whole run, in order, once each.
     for cut_after in [2, 4, 6] {
         let cut: Vec<exec::Entry> = back
-            .entries
-            .iter()
+            .fired()
+            .into_iter()
             .filter(|e| e.seq <= cut_after)
-            .cloned()
             .collect();
         let again = exec::resume(&g, false, &cut, &BTreeMap::new(), cut.len()).expect("resume");
         let mut seen = batches(&cut);
@@ -1924,11 +1933,15 @@ fn every_prefix_of_a_journal_resumes_to_the_same_end() {
         let given: BTreeMap<String, Value> = BTreeMap::new();
         let full = exec::run_with(&g, false, &given).expect("run");
         assert!(full.entries.len() > 3, "{name}: too few firings to cut");
-        let bytes = journal::write_with(g.fingerprint(), &given, &full.entries);
+        let bytes = journal::write_with(
+            g.fingerprint(),
+            &given,
+            &full.entries.iter().cloned().map(journal::Record::Fired).collect::<Vec<_>>(),
+        );
         assert_eq!(
             score_core::journal::read(&bytes)
                 .expect("the whole journal reads")
-                .entries
+                .fired()
                 .len(),
             full.entries.len(),
             "{name}: a record per firing"
@@ -1937,10 +1950,10 @@ fn every_prefix_of_a_journal_resumes_to_the_same_end() {
         for k in 0..=full.entries.len() {
             let cut = journal::cut(&bytes, k);
             let j = journal::read(&cut).expect("a prefix of a journal is a journal");
-            assert_eq!(j.entries.len(), k, "{name}: {k} entries read back");
-            let seq_base = j.entries.last().map_or(0, |e| e.seq);
+            assert_eq!(j.fired().len(), k, "{name}: {k} entries read back");
+            let seq_base = j.fired().last().map_or(0, |e| e.seq);
             let seed: BTreeMap<(String, String), Value> = BTreeMap::new();
-            let r = exec::resume(&g, false, &j.entries, &seed, seq_base)
+            let r = exec::resume(&g, false, &j.fired(), &seed, seq_base)
                 .unwrap_or_else(|e| panic!("{name}: resuming after {k} firings failed: {e}"));
             // the run that ends the same way
             assert_eq!(r.values, full.values, "{name}: values after {k} firings");
@@ -2153,13 +2166,13 @@ hits -> len -> print
                 Ty::List(Box::new(Ty::Int)),
             )]
         }
-        fn invoke(&self, op: &str, ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
+        fn invoke(&self, op: &str, ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
             self.0.lock().unwrap().push(format!("{op}:{ports:?}"));
-            Ok(Value::List(vec![
+            Ok(Answer::Value(Value::List(vec![
                 Value::Int(1),
                 Value::Int(2),
                 Value::Int(3),
-            ]))
+            ])))
         }
     }
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2193,8 +2206,8 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
                 .map(|n| score_core::Interface::new(n, Vec::new(), Ty::Dyn))
                 .collect()
         }
-        fn invoke(&self, op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            Ok(Value::Text(format!("{}:{op}", self.0)))
+        fn invoke(&self, op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+            Ok(Answer::Value(Value::Text(format!("{}:{op}", self.0))))
         }
     }
     let table = score_core::Methods::new()
@@ -2218,12 +2231,12 @@ fn layers_shadow_each_other_and_the_fallback_takes_the_rest() {
         .expect_err("len needs an argument");
     assert!(!e.contains("no method"), "{e}");
     assert_eq!(
-        table.invoke("http.get", &BTreeMap::new()).unwrap(),
+        value_of(table.invoke("http.get", &BTreeMap::new()).unwrap()),
         Value::Text("net:http.get".to_string())
     );
     // What no layer names falls to the fallback, which answers everything.
     assert_eq!(
-        table.invoke("recall", &BTreeMap::new()).unwrap(),
+        value_of(table.invoke("recall", &BTreeMap::new()).unwrap()),
         Value::Text("rest:recall".to_string())
     );
 
@@ -2343,8 +2356,8 @@ fn a_declared_interface_types_the_node_that_calls_it() {
                 Ty::List(Box::new(Ty::Text)),
             )]
         }
-        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            Ok(Value::List(Vec::new()))
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+            Ok(Answer::Value(Value::List(Vec::new())))
         }
     }
     let table = score_core::Methods::std().layer(Typed);
@@ -2520,7 +2533,7 @@ fn a_journal_from_another_version_is_not_replayed() {
     // Nothing at all is not a run either, but nothing was asked of it: it reads
     // as an empty journal rather than as a broken file.
     let empty = score_core::journal::read(&[]).expect("an empty file is not a broken one");
-    assert!(empty.entries.is_empty());
+    assert!(empty.fired().is_empty());
     assert_eq!(empty.graph, None);
 }
 
@@ -3020,11 +3033,11 @@ fn a_call_is_journaled_under_its_defs_name() {
     let text = score_core::journal::write(g.fingerprint(), &run.entries);
     let back = score_core::journal::read(&text).expect("read");
     let seed: BTreeMap<(String, String), Value> = back
-        .entries
+        .fired()
         .iter()
         .map(|e| ((e.node.clone(), e.port.clone()), e.value.clone()))
         .collect();
-    let again = exec::run_from(&g, false, &seed, back.entries.len()).expect("resume");
+    let again = exec::run_from(&g, false, &seed, back.fired().len()).expect("resume");
     assert!(again.entries.is_empty(), "a finished run has nothing left");
     assert_eq!(
         again.values.get(&("m".to_string(), "result".to_string())),
@@ -3898,7 +3911,7 @@ fn a_variant_leaves_on_the_nodes_own_port() {
         .iter()
         .map(|(k, v)| ((k.clone(), "out".to_string()), v.clone()))
         .collect();
-    let again = exec::resume(&g, false, &back.entries, &slots, back.entries.len()).expect("resume");
+    let again = exec::resume(&g, false, &back.fired(), &slots, back.fired().len()).expect("resume");
     assert!(again.entries.is_empty(), "{:?}", again.entries);
 }
 
@@ -4054,7 +4067,11 @@ fn the_journal_carries_the_entry_so_a_resume_is_the_same_run() {
     inputs.insert("budget".to_string(), Value::Int(2));
     let run = exec::run_with(&g, false, &inputs).expect("run");
 
-    let bytes = score_core::journal::write_with(g.fingerprint(), &inputs, &run.entries);
+    let bytes = score_core::journal::write_with(
+        g.fingerprint(),
+        &inputs,
+        &run.entries.iter().cloned().map(journal::Record::Fired).collect::<Vec<_>>(),
+    );
     assert_eq!(&bytes[..4], b"SCRJ", "the header says what the file is");
     assert_eq!(
         u64::from_le_bytes(bytes[5..13].try_into().expect("eight bytes")),
@@ -4483,14 +4500,14 @@ fn a_roll_that_already_happened_is_not_rolled_again() {
     let text = score_core::journal::write(g.fingerprint(), &full.entries);
     let back = score_core::journal::read(&text).expect("read");
     let cut = back
-        .entries
+        .fired()
         .iter()
         .find(|e| e.node == "r")
         .expect("the roll is in the journal")
         .seq;
 
     let upto: Vec<exec::Entry> = back
-        .entries
+        .fired()
         .iter()
         .filter(|e| e.seq <= cut)
         .cloned()
@@ -4525,7 +4542,7 @@ fn a_journal_cut_mid_ring_is_finished_by_the_resume() {
     // Stop the journal in the middle of the ring, as a crash would.
     let cut = 4;
     let upto: Vec<exec::Entry> = back
-        .entries
+        .fired()
         .iter()
         .filter(|e| e.seq <= cut)
         .cloned()
@@ -4553,9 +4570,9 @@ fn a_complete_journal_does_not_turn_the_ring_again() {
     let again = exec::resume(
         &g,
         false,
-        &back.entries,
+        &back.fired(),
         &BTreeMap::new(),
-        back.entries.len(),
+        back.fired().len(),
     )
     .expect("resume");
     assert!(again.entries.is_empty(), "{:?}", again.entries);
@@ -4886,7 +4903,7 @@ fn a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet() {
         .expect("the first batch was printed")
         .seq;
     let upto: Vec<exec::Entry> = back
-        .entries
+        .fired()
         .iter()
         .filter(|e| e.seq <= after_first)
         .cloned()
@@ -4953,7 +4970,7 @@ fn a_variant_survives_the_journal() {
     let text = score_core::journal::write(g.fingerprint(), &run.entries);
     let back = score_core::journal::read(&text).expect("read");
     let c = back
-        .entries
+        .fired()
         .iter()
         .find(|e| e.node == "c")
         .map(|e| e.value.clone());
@@ -4987,7 +5004,7 @@ fn a_record_survives_the_journal() {
     let text = score_core::journal::write(g.fingerprint(), &run.entries);
     let back = score_core::journal::read(&text).expect("read");
     let r = back
-        .entries
+        .fired()
         .iter()
         .find(|e| e.node == "r")
         .map(|e| e.value.clone());
@@ -5312,7 +5329,7 @@ fn a_list_survives_the_journal() {
     let text = score_core::journal::write(g.fingerprint(), &run.entries);
     let back = score_core::journal::read(&text).expect("read");
     let xs = back
-        .entries
+        .fired()
         .iter()
         .find(|e| e.node == "xs")
         .map(|e| e.value.clone());
@@ -5329,9 +5346,9 @@ fn journal_round_trips() {
     let text = score_core::journal::write(g.fingerprint(), &run.entries);
     let back = score_core::journal::read(&text).expect("read");
     assert_eq!(back.graph, Some(g.fingerprint()));
-    assert_eq!(back.entries.len(), run.entries.len());
-    assert_eq!(back.entries[2].value, Value::Int(5));
-    assert_eq!(back.entries[2].node, "total");
+    assert_eq!(back.fired().len(), run.entries.len());
+    assert_eq!(back.fired()[2].value, Value::Int(5));
+    assert_eq!(back.fired()[2].node, "total");
 }
 
 #[test]
@@ -5766,8 +5783,8 @@ fn an_interface_with_no_parameters_takes_the_ports_the_node_names() {
         fn signatures(&self) -> Vec<score_core::Interface> {
             vec![score_core::Interface::new("*", Vec::new(), Ty::Dyn)]
         }
-        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Value, String> {
-            Ok(Value::Unit)
+        fn invoke(&self, _op: &str, _ports: &BTreeMap<&str, Value>) -> Result<Answer, String> {
+            Ok(Answer::Value(Value::Unit))
         }
     }
     let table = score_core::Methods::std().layer(Loose);
@@ -5849,16 +5866,24 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
     )
     .expect("instance");
     let mut mine = Vec::new();
-    while let Some(phase) = host.claim(&mut |e: &exec::Entry| mine.push(e.clone())).expect("claim")
+    while let Some(phase) = host
+        .claim(&mut |r: &journal::Record| {
+            if let journal::Record::Fired(e) = r {
+                mine.push(e.clone());
+            }
+        })
+        .expect("claim")
     {
-        let values: Vec<Option<Value>> = phase
+        let values: Vec<Option<Answer>> = phase
             .steps()
             .iter()
             .map(|s| s.value().map(Some))
             .collect::<Result<_, _>>()
             .expect("an answer");
-        host.submit_values(phase, values, false, &mut |e: &exec::Entry| {
-            mine.push(e.clone())
+        host.submit_values(phase, values, false, &mut |r: &journal::Record| {
+            if let journal::Record::Fired(e) = r {
+                mine.push(e.clone());
+            }
         })
         .expect("submit");
     }
@@ -5882,7 +5907,11 @@ fn a_journal_is_the_whole_run_when_a_call_comes_back_last() {
     ));
     let methods = score_core::methods::Methods::std();
     let mut wrote: Vec<exec::Entry> = Vec::new();
-    let mut keep = |e: &exec::Entry| wrote.push(e.clone());
+    let mut keep = |r: &journal::Record| {
+        if let journal::Record::Fired(e) = r {
+            wrote.push(e.clone());
+        }
+    };
     let run = exec::run_from_methods_live(
         &mut g,
         false,
@@ -5900,7 +5929,7 @@ fn a_journal_is_the_whole_run_when_a_call_comes_back_last() {
     );
     let text = score_core::journal::write(g.fingerprint(), &wrote);
     let back = score_core::journal::read(&text).expect("read");
-    let again = exec::resume(&g, false, &back.entries, &BTreeMap::new(), 0).expect("resume");
+    let again = exec::resume(&g, false, &back.fired(), &BTreeMap::new(), 0).expect("resume");
     assert!(
         again.entries.is_empty(),
         "a finished journal resumes to nothing, and this one fired {:?}",
@@ -5926,7 +5955,11 @@ fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
         // tables as the instance will hand out, which is one per runnable frame.
         let mut out: Vec<exec::Phase> = Vec::new();
         while let Some(phase) = inst
-            .claim(&mut |e: &exec::Entry| wrote.push(e.clone()))
+            .claim(&mut |r: &journal::Record| {
+                if let journal::Record::Fired(e) = r {
+                    wrote.push(e.clone());
+                }
+            })
             .expect("claim")
         {
             out.push(phase);
@@ -5937,7 +5970,7 @@ fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
         if out.is_empty() {
             break;
         }
-        let answered: Vec<(exec::Phase, Vec<Option<Value>>)> = std::thread::scope(|scope| {
+        let answered: Vec<(exec::Phase, Vec<Option<Answer>>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = out
                 .into_iter()
                 .map(|phase| {
@@ -5956,8 +5989,10 @@ fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
         // Committed in the reverse of the order they were answered: which worker
         // finished first is not something the journal promises.
         for (phase, values) in answered.into_iter().rev() {
-            inst.submit_values(phase, values, false, &mut |e: &exec::Entry| {
-                wrote.push(e.clone());
+            inst.submit_values(phase, values, false, &mut |r: &journal::Record| {
+                if let journal::Record::Fired(e) = r {
+                    wrote.push(e.clone());
+                }
             })
             .expect("submit");
         }
@@ -5995,7 +6030,7 @@ fn two_hosts_write_the_same_journal_and_both_resume() {
         let text = journal::write(g.fingerprint(), written);
         let back = journal::read(&text).expect("read");
         let again =
-            exec::resume(&g, false, &back.entries, &BTreeMap::new(), 0).expect("resume");
+            exec::resume(&g, false, &back.fired(), &BTreeMap::new(), 0).expect("resume");
         assert!(
             again.entries.is_empty(),
             "a finished journal resumes to nothing, and this one fired {:?}",
@@ -6013,13 +6048,17 @@ fn a_journal_as_json_lines_reads_back_as_the_same_run() {
     let g = build(include_str!("../../../examples/default_arm.score"));
     let run = exec::run(&g, false).expect("a run");
     let binary = journal::write(g.fingerprint(), &run.entries);
-    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+    let text = journal::jsonl(
+        g.fingerprint(),
+        &BTreeMap::new(),
+        &run.entries.iter().cloned().map(journal::Record::Fired).collect::<Vec<_>>(),
+    );
 
     let from_text = journal::read(text.as_bytes()).expect("the readable form reads");
     let from_bytes = journal::read(&binary).expect("the written form reads");
     assert_eq!(from_text.graph, Some(g.fingerprint()), "the header carries the program");
     assert_eq!(
-        from_text.entries, from_bytes.entries,
+        from_text.fired(), from_bytes.fired(),
         "two forms of one run, the same firings value for value"
     );
     assert_eq!(
@@ -6029,7 +6068,7 @@ fn a_journal_as_json_lines_reads_back_as_the_same_run() {
     );
     assert!(text.len() > binary.len(), "and it is the bigger of the two");
 
-    let again = exec::resume(&g, false, &from_text.entries, &BTreeMap::new(), 0).expect("resume");
+    let again = exec::resume(&g, false, &from_text.fired(), &BTreeMap::new(), 0).expect("resume");
     assert!(again.entries.is_empty(), "a finished journal resumes to nothing");
 }
 
@@ -6037,7 +6076,11 @@ fn a_journal_as_json_lines_reads_back_as_the_same_run() {
 fn a_json_line_cut_in_the_middle_is_refused_by_name() {
     let g = build(include_str!("../../../examples/default_arm.score"));
     let run = exec::run(&g, false).expect("a run");
-    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+    let text = journal::jsonl(
+        g.fingerprint(),
+        &BTreeMap::new(),
+        &run.entries.iter().cloned().map(journal::Record::Fired).collect::<Vec<_>>(),
+    );
     let cut = &text.as_bytes()[..text.len() - 5];
     match journal::read(cut) {
         Err(e) => assert!(
@@ -6052,13 +6095,60 @@ fn a_json_line_cut_in_the_middle_is_refused_by_name() {
 fn a_json_line_without_a_field_names_the_firing_and_the_field() {
     let g = build(include_str!("../../../examples/default_arm.score"));
     let run = exec::run(&g, false).expect("a run");
-    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+    let text = journal::jsonl(
+        g.fingerprint(),
+        &BTreeMap::new(),
+        &run.entries.iter().cloned().map(journal::Record::Fired).collect::<Vec<_>>(),
+    );
     let bent = text.replacen("\"frame\":0,", "", 1);
     match journal::read(bent.as_bytes()) {
         Err(e) => assert!(
-            e == "firing 1: no `frame`",
-            "the complaint says which firing and which field: {e}"
+            e == "record 1: no `frame`",
+            "the complaint says which record and which field: {e}"
         ),
         Ok(_) => panic!("a record missing a field is not a record"),
     }
+}
+
+/// A layer that never answers on the spot.
+struct NeverReady;
+
+impl score_core::methods::MethodTable for NeverReady {
+    fn signatures(&self) -> Vec<score_core::Interface> {
+        vec![score_core::Interface::new(
+            "fetch",
+            vec![score_core::Param::new("q", Ty::Int)],
+            Ty::Int,
+        )]
+    }
+    fn invoke(
+        &self,
+        _op: &str,
+        _ports: &BTreeMap<&str, Value>,
+    ) -> Result<Answer, String> {
+        Ok(Answer::Pending {
+            key: "req-1".to_string(),
+        })
+    }
+}
+
+/// A container is one step (ADR-0014) and its body is another run whose records
+/// are thrown away, so a wait inside one has nowhere to be kept: it is refused
+/// where the fire happens, not parked and lost.
+#[test]
+fn a_step_inside_a_container_body_cannot_wait() {
+    let g = build(concat!(
+        "def one(x: Int) -> (out: Int) {\n",
+        "  out = fetch(q: x)\n",
+        "}\n",
+        "xs = range(n: 2)\n",
+        "ys = map(xs: xs, f: one)\n",
+    ));
+    let table = score_core::Methods::std().layer(NeverReady);
+    let e = exec::run_from_methods(&g, false, &BTreeMap::new(), 0, &table)
+        .expect_err("a body is not a frame");
+    assert!(
+        e.contains("cannot wait inside a container body"),
+        "the refusal says why: {e}"
+    );
 }

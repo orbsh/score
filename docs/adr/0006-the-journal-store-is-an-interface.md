@@ -4,7 +4,7 @@
 
 ## 背景
 
-journal 今天的形态是一份二进制记录（`SCRJ` + 版本号 + 指纹 + 入口值，之后一次发火一条记录），续跑读它、重放它。一条记录是什么，由 [0016](0016-a-firing-is-not-always-a-value.md) 定：现在只有「发过一次火」这一种，挂起点与 `yield` 落地时会有四种。候选后端是 okm-series 这类时序存储——问题在于：一条 journal 的读法是**从头重放到 seq**，是全序前缀，不是按时间窗口查询；它要存的是结构化 `Value`，不是数值列。
+journal 今天的形态是一份二进制记录（`SCRJ` + 版本号 + 指纹 + 入口值，之后一次发火一条记录），续跑读它、重放它。一条记录是什么，由 [0016](0016-a-firing-is-not-always-a-value.md) 定：现在写的是版本 3，四种记录（`Fired`/`Park`/`Answer`/`Yield`），前三种已经有人产。候选后端是 okm-series 这类时序存储——问题在于：一条 journal 的读法是**从头重放到 seq**，是全序前缀，不是按时间窗口查询；它要存的是结构化 `Value`，不是数值列。
 
 ## 裁决
 
@@ -17,7 +17,7 @@ pub trait Recorder {
     /// 头部：版本、图的指纹、这次 run 在入口拿到的值。一次 run 一次，在第一条 entry 之前。
     fn begin(&mut self, graph: u64, inputs: &BTreeMap<String, Value>) -> Result<(), String>;
     /// 一个阶段的 entry，按发火顺序。跑起来就交，所以被杀掉时留下做过的步。
-    fn save(&mut self, entries: &[Entry]) -> Result<(), String>;
+    fn save(&mut self, records: &[Record]) -> Result<(), String>;
     /// 存到此刻的全部；`None` 表示这个记录器什么都没留。
     fn load(&mut self) -> Result<Option<Journal>, String>;
 }

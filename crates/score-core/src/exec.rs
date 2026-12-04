@@ -4,9 +4,31 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::ast::{Arg, BinOp, Body, Expr, Graph, Guard, Node, SubGraph};
-use crate::methods::Methods;
+use crate::journal::{Answer as Journaled, Park, Record};
+use crate::methods::{Answer, Methods};
 use crate::ops;
 use crate::value::{Ty, Value, type_of};
+
+/// A step that fired and is waiting for its answer: everything needed to deliver
+/// the value when it arrives, frozen at the park (ADR-0016).
+#[derive(Debug, Clone)]
+struct Held {
+    frame: usize,
+    node: String,
+    key: String,
+    marks: Vec<u64>,
+    drain: Option<((String, String), usize)>,
+}
+
+/// What a run is waiting for, as the host sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiting {
+    pub token: u64,
+    pub frame: usize,
+    pub node: String,
+    /// The host's own name for the wait, as the method gave it.
+    pub key: String,
+}
 
 #[derive(Debug)]
 pub struct Run {
@@ -21,6 +43,12 @@ pub struct Run {
     pub waiting: Vec<(String, String)>,
     /// One entry per firing, in the order the nodes fired.
     pub entries: Vec<Entry>,
+    /// Steps that fired and are still waiting for an answer. Empty for a run
+    /// that finished; a run with any of these stopped rather than settled.
+    pub suspended: Vec<Waiting>,
+    /// Values the run handed to the outside. Empty today: `yield` is decided
+    /// (ADR-0012 §1) and not implemented; a replay fills it from the records.
+    pub yields: Vec<crate::journal::Yield>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -643,7 +671,7 @@ fn eval_node(
     node: &Node,
     inputs: &BTreeMap<String, Value>,
     subs: &BTreeMap<String, SubGraph>,
-) -> Result<Value, String> {
+) -> Result<Answer, String> {
     if !subs.is_empty() {
         let borrowed: BTreeMap<&str, &SubGraph> =
             subs.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -651,18 +679,18 @@ fn eval_node(
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        return run_container(&node.op, &borrowed, &borrowed_inputs);
+        return run_container(&node.op, &borrowed, &borrowed_inputs, methods).map(Answer::Value);
     }
     if g.ctors.contains_key(&node.op) {
-        return Ok(Value::Variant {
+        return Ok(Answer::Value(Value::Variant {
             tag: node.op.clone(),
             fields: inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        });
+        }));
     }
     if g.structs.contains_key(&node.op) {
-        return Ok(Value::Record(
+        return Ok(Answer::Value(Value::Record(
             inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        ));
+        )));
     }
     let borrowed: BTreeMap<&str, Value> = inputs
         .iter()
@@ -724,6 +752,7 @@ pub fn run_from_methods(
         seq_base,
         methods,
         &mut |_| {},
+        true,
     )
 }
 
@@ -736,7 +765,7 @@ pub fn run_from_methods_live(
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
     methods: &Methods,
-    on_entry: &mut dyn FnMut(&Entry),
+    on_entry: &mut dyn FnMut(&Record),
 ) -> Result<Run, String> {
     crate::interface::bind(g, &methods.interfaces());
     run_live(
@@ -746,6 +775,7 @@ pub fn run_from_methods_live(
         seq_base,
         methods,
         on_entry,
+        true,
     )
 }
 
@@ -755,7 +785,9 @@ fn run_live(
     seed: &BTreeMap<(String, String), Value>,
     seq_base: usize,
     methods: &Methods,
-    on_entry: &mut dyn FnMut(&Entry),
+    on_entry: &mut dyn FnMut(&Record),
+    // Whether a step may wait here. A container's body may not (ADR-0016 §9).
+    wait: bool,
 ) -> Result<Run, String> {
     for (node, port) in seed.keys() {
         let n = g.node(node).ok_or_else(|| {
@@ -768,7 +800,9 @@ fn run_live(
             ));
         }
     }
-    Instance::new(g, seed, Arc::new(methods.clone()), seq_base)?.run(trace, Some(on_entry))
+    let mut instance = Instance::new(g, seed, Arc::new(methods.clone()), seq_base)?;
+    instance.wait = wait;
+    instance.run(trace, Some(on_entry))
 }
 
 /// Resume from a journal: its entries are replayed in order — each value goes
@@ -788,7 +822,8 @@ pub fn resume(
     inputs: &BTreeMap<(String, String), Value>,
     seq_base: usize,
 ) -> Result<Run, String> {
-    resume_with(g, trace, entries, inputs, seq_base, &Methods::std())
+    let records: Vec<Record> = entries.iter().cloned().map(Record::Fired).collect();
+    resume_with(g, trace, &records, inputs, seq_base, &Methods::std())
 }
 
 /// The same, with the table stack the run was started with: a replay puts values
@@ -797,12 +832,12 @@ pub fn resume(
 pub fn resume_with(
     g: &Graph,
     trace: bool,
-    entries: &[Entry],
+    records: &[Record],
     inputs: &BTreeMap<(String, String), Value>,
     seq_base: usize,
     methods: &Methods,
 ) -> Result<Run, String> {
-    resume_with_live(g, trace, entries, inputs, seq_base, methods, &mut |_| {})
+    resume_with_live(g, trace, records, inputs, seq_base, methods, &mut |_| {})
 }
 
 /// The same, reporting each firing as it happens; replay is not a firing, so
@@ -810,12 +845,54 @@ pub fn resume_with(
 pub fn resume_with_live(
     g: &Graph,
     trace: bool,
-    entries: &[Entry],
+    records: &[Record],
     inputs: &BTreeMap<(String, String), Value>,
     seq_base: usize,
     methods: &Methods,
-    on_entry: &mut dyn FnMut(&Entry),
+    on_entry: &mut dyn FnMut(&Record),
 ) -> Result<Run, String> {
+    let back = rebuild(g, records, inputs, methods)?;
+    Instance::with_frame(back.graph, back.frame, seq_base, back.held, back.yields)
+        .run(trace, Some(on_entry))
+}
+
+/// Replay a journal into a run that has not been driven: what a host needs when
+/// it means to answer a wait, or to step the run itself instead of handing it a
+/// loop. Nothing is evaluated — every value comes from the records.
+pub fn resume_instance(
+    g: &Graph,
+    records: &[Record],
+    inputs: &BTreeMap<(String, String), Value>,
+    seq_base: usize,
+    methods: &Methods,
+) -> Result<Instance, String> {
+    let back = rebuild(g, records, inputs, methods)?;
+    Ok(Instance::with_frame(
+        back.graph,
+        back.frame,
+        seq_base,
+        back.held,
+        back.yields,
+    ))
+}
+
+/// The frame a journal puts back, with the steps it says are waiting and the
+/// values it says left the run.
+/// What a journal puts back: the frame, the steps it says are waiting, and the
+/// values it says left the run.
+struct Rebuilt {
+    graph: Arc<Graph>,
+    frame: Frame,
+    held: BTreeMap<u64, Held>,
+    yields: Vec<crate::journal::Yield>,
+}
+
+fn rebuild(
+    g: &Graph,
+    records: &[Record],
+    inputs: &BTreeMap<(String, String), Value>,
+    methods: &Methods,
+) -> Result<Rebuilt, String> {
     let shared = Arc::new(g.clone());
     let mut f = Frame::new(
         0,
@@ -834,21 +911,96 @@ pub fn resume_with_live(
         f.deliver_on(slot, v)?;
     }
     settle_seeded(&shared, &mut f);
-    for e in entries {
-        replay(&shared, &mut f, e)?;
+    let mut held: BTreeMap<u64, Held> = BTreeMap::new();
+    let mut yields: Vec<crate::journal::Yield> = Vec::new();
+    for r in records {
+        replay(&shared, &mut f, r, &mut held, &mut yields)?;
     }
     // No cursor to set: `replay` already put back what each node fired with and
     // what it read, so a node the journal covers cannot fire again. Where the
     // host stopped in its pass is not information the next host needs — and
     // after a parallel run there is no such place to point at.
-    Instance::with_frame(shared, f, seq_base).run(trace, Some(on_entry))
+    Ok(Rebuilt {
+        graph: shared,
+        frame: f,
+        held,
+        yields,
+    })
 }
 
 /// One recorded firing, put back where it was: the value lands on the node's
 /// slot, its inputs are marked used, a `collect`'s batch comes off the queue,
 /// and the value is handed to whatever its edges let through — in the same
 /// order, with the same guards, as when it fired.
-fn replay(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
+fn replay(
+    g: &Graph,
+    f: &mut Frame,
+    r: &Record,
+    held: &mut BTreeMap<u64, Held>,
+    yields: &mut Vec<crate::journal::Yield>,
+) -> Result<(), String> {
+    match r {
+        Record::Fired(e) => replay_fired(g, f, e),
+        // A step that fired and waited: put the wait back, and leave the node
+        // unfired — the answer will be the firing that delivers a value.
+        Record::Park(q) => {
+            let node = g
+                .node(&q.node)
+                .ok_or_else(|| format!("the journal has `{}`, which is not a node", q.node))?;
+            let drain = drain_of(f, node);
+            held.insert(
+                q.token,
+                Held {
+                    frame: q.frame,
+                    node: q.node.clone(),
+                    key: q.key.clone(),
+                    marks: q.marks.clone(),
+                    drain,
+                },
+            );
+            f.order.push(q.node.clone());
+            f.fired_in_pass = true;
+            Ok(())
+        }
+        // The answer: exactly the firing the park stood in for.
+        Record::Answer(a) => {
+            let h = held.remove(&a.token).ok_or_else(|| {
+                format!(
+                    "the journal answers token {}, and no step is waiting for it",
+                    a.token
+                )
+            })?;
+            let node = g
+                .node(&h.node)
+                .ok_or_else(|| format!("the journal has `{}`, which is not a node", h.node))?;
+            let ports = ports_of(g, node, &f.methods);
+            deliver(f, &h.node, &node.out_port, h.marks, &ports, &h.drain, &a.value)
+        }
+        // A value that left the run: it goes back to the outside, not to a port.
+        Record::Yield(y) => {
+            yields.push(y.clone());
+            Ok(())
+        }
+    }
+}
+
+/// The `collect` drain a firing takes: the `n` it declares, less the one arrival
+/// that was already on the slot.
+fn drain_of(f: &Frame, node: &Node) -> Option<((String, String), usize)> {
+    if node.op != "collect" {
+        return None;
+    }
+    let n = match node.args.get("n") {
+        Some(Arg::Lit(Value::Int(n))) if *n > 0 => *n as usize,
+        _ => return None,
+    };
+    let islot = (node.name.clone(), "x".to_string());
+    let unused = f.consumed.get(&islot).copied().unwrap_or(0)
+        != f.stamps.get(&islot).copied().unwrap_or(0);
+    Some((islot, n - usize::from(unused)))
+}
+
+fn replay_fired(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
     let node = g.node(&e.node).ok_or_else(|| {
         format!(
             "the journal has `{}`, which is not a node of this graph",
@@ -954,6 +1106,38 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
         let marks = marks_of(g, f, node, &ports_of(g, node, &f.methods));
         f.fired.insert(node.name.clone(), marks);
     }
+}
+
+/// One firing's effect on its frame: the value lands on the node's slot, its
+/// inputs are marked read, a `collect`'s batch comes off the queue, and the value
+/// goes along the edges the guards let it through. Live firings, answers to a
+/// park, and a replay's answer all come here — one rule, three callers.
+fn deliver(
+    f: &mut Frame,
+    name: &str,
+    port: &str,
+    marks: Vec<u64>,
+    ports: &[String],
+    drain: &Option<((String, String), usize)>,
+    out: &Value,
+) -> Result<(), String> {
+    let slot = (name.to_string(), port.to_string());
+    f.values.insert(slot.clone(), out.clone());
+    *f.stamps.entry(slot.clone()).or_insert(0) += 1;
+    f.fired.insert(name.to_string(), marks);
+    mark_consumed(name, ports, &f.stamps, &mut f.consumed);
+    if let Some((islot, k)) = drain
+        && let Some(q) = f.backlog.get_mut(islot)
+    {
+        for _ in 0..*k {
+            q.pop_front();
+        }
+    }
+    f.order.push(name.to_string());
+    f.fired_in_pass = true;
+    f.deliver_on(&slot, out)?;
+    promote(name, &mut f.values, &mut f.stamps, &mut f.backlog);
+    Ok(())
 }
 
 /// What each node is still holding, and for what: counted in arrivals, since an
@@ -1073,7 +1257,7 @@ impl Step {
     /// What this step produces, answered from the step alone — the graph, the
     /// methods and the values it was handed. A host may call this on any thread;
     /// merging the answer is `submit`'s job.
-    pub fn value(&self) -> Result<Value, String> {
+    pub fn value(&self) -> Result<Answer, String> {
         match &self.action {
             Action::Fire {
                 name,
@@ -1083,7 +1267,7 @@ impl Step {
                 ..
             } => {
                 if let Some(batch) = batch {
-                    return Ok(Value::List(batch.clone()));
+                    return Ok(Answer::Value(Value::List(batch.clone())));
                 }
                 let node = self
                     .g
@@ -1100,7 +1284,7 @@ impl Step {
             }
             // A call and a container are not values: they change what the frame
             // is doing, and only `submit` may do that.
-            Action::Call { .. } => Ok(Value::Unit),
+            Action::Call { .. } => Ok(Answer::Value(Value::Unit)),
         }
     }
 
@@ -1138,9 +1322,20 @@ pub struct Instance {
     /// Frames whose phase table is out in a host's hands. One frame never has
     /// two: the second claim would hand out the same steps again.
     claimed: BTreeSet<usize>,
+    /// Steps waiting for an answer, by token, and the same ones by where they
+    /// sit: a node in here does not fire again until its answer arrives.
+    held: BTreeMap<u64, Held>,
+    at_held: BTreeMap<(usize, String), u64>,
+    /// Whether a step here may wait. A container's body may not: it is not a
+    /// frame, and its records have nowhere to be kept (ADR-0016 §9).
+    wait: bool,
     seq: usize,
     fires: usize,
     entries: Vec<Entry>,
+    /// Values this run handed to the outside (ADR-0016). Nothing produces one
+    /// yet — `yield` is decided and not implemented — so a live run leaves this
+    /// empty; a replay fills it from the records.
+    yields: Vec<crate::journal::Yield>,
 }
 
 impl Instance {
@@ -1171,14 +1366,30 @@ impl Instance {
             sweep: 0,
             moved: false,
             claimed: BTreeSet::new(),
+            held: BTreeMap::new(),
+            at_held: BTreeMap::new(),
+            wait: true,
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
+            yields: Vec::new(),
         })
     }
 
-    /// A run whose frame the caller has already put back together (a resume).
-    fn with_frame(root: Arc<Graph>, frame: Frame, seq_base: usize) -> Self {
+    /// A run whose frame the caller has already put back together (a resume),
+    /// with the steps the journal says are waiting and the values it says were
+    /// yielded.
+    fn with_frame(
+        root: Arc<Graph>,
+        frame: Frame,
+        seq_base: usize,
+        held: BTreeMap<u64, Held>,
+        yields: Vec<crate::journal::Yield>,
+    ) -> Self {
+        let at_held = held
+            .iter()
+            .map(|(token, h)| ((h.frame, h.node.clone()), *token))
+            .collect();
         Instance {
             next_id: 1,
             root,
@@ -1186,9 +1397,13 @@ impl Instance {
             sweep: 0,
             moved: false,
             claimed: BTreeSet::new(),
+            held,
+            at_held,
+            wait: true,
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
+            yields,
         }
     }
 
@@ -1197,12 +1412,12 @@ impl Instance {
     pub fn run(
         mut self,
         trace: bool,
-        mut sink: Option<&mut dyn FnMut(&Entry)>,
+        mut sink: Option<&mut dyn FnMut(&Record)>,
     ) -> Result<Run, String> {
         // A host that keeps nothing still gets a sink: the loop is the same either
         // way, and a branch per firing is a cost the run does not need.
-        let mut quiet = |_: &Entry| {};
-        let out: &mut dyn FnMut(&Entry) = match sink.as_mut() {
+        let mut quiet = |_: &Record| {};
+        let out: &mut dyn FnMut(&Record) = match sink.as_mut() {
             Some(s) => &mut **s,
             None => &mut quiet,
         };
@@ -1217,21 +1432,179 @@ impl Instance {
             .map(|n| n.name.clone())
             .collect();
         let waiting = waiting(&root.g, &root);
+        let suspended = self.suspended();
         Ok(Run {
             values: root.values,
             order: root.order,
             skipped,
             waiting,
             entries: self.entries,
+            suspended,
+            yields: self.yields,
         })
     }
 
     /// Run to the end, one phase at a time.
-    fn drive(&mut self, trace: bool, sink: &mut dyn FnMut(&Entry)) -> Result<(), String> {
+    fn drive(&mut self, trace: bool, sink: &mut dyn FnMut(&Record)) -> Result<(), String> {
         while let Some(phase) = self.claim(sink)? {
             self.submit(phase, trace, sink)?;
         }
         Ok(())
+    }
+
+    /// One firing, committed: the value lands on the node's slot, its inputs are
+    /// marked used, a `collect`'s batch comes off the queue, and the value is
+    /// handed to whatever its edges let through.
+    #[allow(clippy::too_many_arguments)]
+    fn fire(
+        &mut self,
+        idx: usize,
+        name: &str,
+        op: &str,
+        port: &str,
+        marks: Vec<u64>,
+        ports: &[String],
+        drain: &Option<((String, String), usize)>,
+        out: Value,
+        trace: bool,
+        sink: &mut dyn FnMut(&Record),
+    ) -> Result<(), String> {
+        if trace {
+            let depth = self.frame(idx).depth;
+            println!("{}{} ({}) -> {}", "  ".repeat(depth), name, op, out);
+        }
+        if idx == 0 {
+            self.seq += 1;
+            let e = Entry {
+                seq: self.seq,
+                frame: idx,
+                node: name.to_string(),
+                op: op.to_string(),
+                port: port.to_string(),
+                value: out.clone(),
+            };
+            sink(&Record::Fired(e.clone()));
+            self.entries.push(e);
+        }
+        deliver(self.frame_mut(idx), name, port, marks, ports, drain, &out)?;
+        self.fires += 1;
+        if self.fires > 1_000_000 {
+            return Err("the run passed 1,000,000 firings and nothing settled".to_string());
+        }
+        Ok(())
+    }
+
+    /// A step that fired and will have its value later (ADR-0016). Nothing is
+    /// delivered and nothing is marked read: the park is the record, the answer
+    /// will be a firing under the same node, and until it arrives this node does
+    /// not fire again.
+    #[allow(clippy::too_many_arguments)]
+    fn park(
+        &mut self,
+        idx: usize,
+        name: &str,
+        key: String,
+        marks: Vec<u64>,
+        drain: Option<((String, String), usize)>,
+        trace: bool,
+        sink: &mut dyn FnMut(&Record),
+    ) -> Result<(), String> {
+        if !self.wait {
+            return Err(format!(
+                "`{name}` cannot wait inside a container body: a body is not a frame"
+            ));
+        }
+        self.seq += 1;
+        let token = self.seq as u64;
+        if trace {
+            let depth = self.frame(idx).depth;
+            println!("{}{} (waiting) -> {}", "  ".repeat(depth), name, key);
+        }
+        sink(&Record::Park(Park {
+            seq: self.seq,
+            frame: idx,
+            node: name.to_string(),
+            token,
+            key: key.clone(),
+            marks: marks.clone(),
+        }));
+        self.held.insert(
+            token,
+            Held {
+                frame: idx,
+                node: name.to_string(),
+                key,
+                marks,
+                drain,
+            },
+        );
+        self.at_held.insert((idx, name.to_string()), token);
+        let f = self.frame_mut(idx);
+        f.order.push(name.to_string());
+        f.fired_in_pass = true;
+        self.fires += 1;
+        Ok(())
+    }
+
+    /// Answer a step that is waiting: the value is what its firing would have
+    /// produced, delivered now. A token nobody is waiting for is refused by name
+    /// — a second answer to the same wait cannot silently replace the first.
+    pub fn answer(
+        &mut self,
+        token: u64,
+        value: Value,
+        trace: bool,
+        sink: &mut dyn FnMut(&Record),
+    ) -> Result<(), String> {
+        let held = self
+            .held
+            .remove(&token)
+            .ok_or_else(|| format!("no step is waiting for token {token}"))?;
+        self.at_held.remove(&(held.frame, held.node.clone()));
+        self.seq += 1;
+        sink(&Record::Answer(Journaled {
+            seq: self.seq,
+            token,
+            value: value.clone(),
+        }));
+        let (op, port, ports) = {
+            let f = self.frame(held.frame);
+            let node = f
+                .g
+                .node(&held.node)
+                .ok_or_else(|| format!("`{}` is not in this graph", held.node))?;
+            (
+                node.op.clone(),
+                node.out_port.clone(),
+                ports_of(&f.g, node, &f.methods),
+            )
+        };
+        self.fire(
+            held.frame,
+            &held.node,
+            &op,
+            &port,
+            held.marks,
+            &ports,
+            &held.drain,
+            value,
+            trace,
+            sink,
+        )
+    }
+
+    /// The steps that are waiting, in token order: what a host has to answer
+    /// before this run can go on.
+    pub fn suspended(&self) -> Vec<Waiting> {
+        self.held
+            .iter()
+            .map(|(token, h)| Waiting {
+                token: *token,
+                frame: h.frame,
+                node: h.node.clone(),
+                key: h.key.clone(),
+            })
+            .collect()
     }
 
     /// The steps a frame has ready right now, in the order it would have taken
@@ -1245,7 +1618,7 @@ impl Instance {
     /// second account of what the run did: one a host driving its own loop could
     /// not drain, and one that cost the run its last entry whenever a call was
     /// the last thing to come back.
-    pub fn claim(&mut self, sink: &mut dyn FnMut(&Entry)) -> Result<Option<Phase>, String> {
+    pub fn claim(&mut self, sink: &mut dyn FnMut(&Record)) -> Result<Option<Phase>, String> {
         let mut spins = 0usize;
         loop {
             spins += 1;
@@ -1301,6 +1674,14 @@ impl Instance {
                     break;
                 };
                 from = at + 1;
+                // A node waiting for its answer is not ready to fire, whatever
+                // its ports say: the value it would have produced has not
+                // arrived, and firing again would be a second call for one wait.
+                if let Action::Fire { name, .. } = &action
+                    && self.at_held.contains_key(&(idx, name.clone()))
+                {
+                    continue;
+                }
                 // A call or a container needs work of its own before anything
                 // downstream of it can go: the phase ends here, so whatever else
                 // this frame had ready goes into the next phase, in order.
@@ -1426,7 +1807,7 @@ impl Instance {
                             port: slot.1.clone(),
                             value: v.clone(),
                         };
-                        sink(&e);
+                        sink(&Record::Fired(e.clone()));
                         self.entries.push(e);
                     }
                     parent.values.insert(slot.clone(), v.clone());
@@ -1455,7 +1836,7 @@ impl Instance {
         &mut self,
         phase: Phase,
         trace: bool,
-        sink: &mut dyn FnMut(&Entry),
+        sink: &mut dyn FnMut(&Record),
     ) -> Result<(), String> {
         let n = phase.steps.len();
         self.submit_values(phase, vec![None; n], trace, sink)
@@ -1468,9 +1849,9 @@ impl Instance {
     pub fn submit_values(
         &mut self,
         phase: Phase,
-        values: Vec<Option<Value>>,
+        values: Vec<Option<Answer>>,
         trace: bool,
-        sink: &mut dyn FnMut(&Entry),
+        sink: &mut dyn FnMut(&Record),
     ) -> Result<(), String> {
         if let Some(step) = phase.steps.first() {
             self.claimed.remove(&step.frame);
@@ -1494,46 +1875,27 @@ impl Instance {
                     ports,
                     drain,
                 } => {
-                    let out = value;
-                    if trace {
-                        let depth = self.frame(idx).depth;
-                        println!("{}{} ({}) -> {}", "  ".repeat(depth), name, op, out);
-                    }
-                    if idx == 0 {
-                        self.seq += 1;
-                        let e = Entry {
-                            seq: self.seq,
-                            frame: idx,
-                            node: name.clone(),
-                            op: op.clone(),
-                            port: slot.1.clone(),
-                            value: out.clone(),
-                        };
-                        sink(&e);
-                        self.entries.push(e);
-                    }
-                    let f = self.frame_mut(idx);
-                    f.values.insert(slot.clone(), out.clone());
-                    *f.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    f.fired.insert(name.clone(), marks);
-                    mark_consumed(&name, &ports, &f.stamps, &mut f.consumed);
-                    if let Some((islot, k)) = &drain
-                        && let Some(q) = f.backlog.get_mut(islot)
-                    {
-                        for _ in 0..*k {
-                            q.pop_front();
+                    let out = match value {
+                        Answer::Value(v) => v,
+                        // The step fired and will have its value later: it
+                        // leaves a park behind and nothing is delivered yet.
+                        Answer::Pending { key } => {
+                            self.park(idx, &name, key, marks, drain, trace, sink)?;
+                            continue;
                         }
-                    }
-                    f.order.push(name.clone());
-                    f.fired_in_pass = true;
-                    f.deliver_on(&slot, &out)?;
-                    promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
-                    self.fires += 1;
-                    if self.fires > 1_000_000 {
-                        return Err(
-                            "the run passed 1,000,000 firings and nothing settled".to_string()
-                        );
-                    }
+                    };
+                    self.fire(
+                        idx,
+                        &name,
+                        &op,
+                        &slot.1,
+                        marks,
+                        &ports,
+                        &drain,
+                        out,
+                        trace,
+                        sink,
+                    )?;
                 }
                 Action::Call {
                     name,
@@ -1591,14 +1953,17 @@ fn run_element(
     seed: &BTreeMap<(String, String), Value>,
     op: &str,
     at: usize,
+    methods: &Methods,
 ) -> Result<Run, String> {
     run_live(
         Arc::clone(&sub.graph),
         false,
         seed,
         0,
-        &Arc::new(Methods::std()),
+        methods,
         &mut |_| {},
+        // A body is not a frame: a step there has no journal to be parked in.
+        false,
     )
     .map_err(|e| format!("`{op}` on `xs[{at}]`: {e}"))
 }
@@ -1607,6 +1972,7 @@ fn run_container(
     op: &str,
     subs: &BTreeMap<&str, &SubGraph>,
     inputs: &BTreeMap<&str, Value>,
+    methods: &Methods,
 ) -> Result<Value, String> {
     let sub = subs
         .get("f")
@@ -1635,7 +2001,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at)?;
+                let run = run_element(sub, &seed, op, at, methods)?;
                 out.push(
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
@@ -1656,7 +2022,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at)?;
+                let run = run_element(sub, &seed, op, at, methods)?;
                 acc =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`fold`: the body produced no `{}`", sub.output.0)
@@ -1674,7 +2040,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at)?;
+                let run = run_element(sub, &seed, op, at, methods)?;
                 let k =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`sort_by`: the body produced no `{}`", sub.output.0)
@@ -1719,7 +2085,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at)?;
+                let run = run_element(sub, &seed, op, at, methods)?;
                 let k = run.values.get(&sub.output).cloned().ok_or_else(|| {
                     format!("`group_by`: the body produced no `{}`", sub.output.0)
                 })?;
@@ -1758,7 +2124,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at)?;
+                let run = run_element(sub, &seed, op, at, methods)?;
                 let v =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)

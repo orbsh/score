@@ -148,16 +148,17 @@ fn a_journal_round_trips_and_a_finished_run_resumes_to_itself() {
     let g = sum();
     let r = exec::run(&g, true).expect("run");
 
-    let bytes = journal::write_with(g.fingerprint(), &BTreeMap::new(), &r.entries);
+    let records: Vec<journal::Record> = r.entries.iter().cloned().map(journal::Record::Fired).collect();
+    let bytes = journal::write_with(g.fingerprint(), &BTreeMap::new(), &records);
     let j = journal::read(&bytes).expect("the journal reads back");
     assert_eq!(j.graph, Some(g.fingerprint()));
-    assert_eq!(j.entries.len(), r.entries.len());
-    for (a, b) in r.entries.iter().zip(&j.entries) {
+    assert_eq!(j.fired().len(), r.entries.len());
+    for (a, b) in r.entries.iter().zip(&j.fired()) {
         assert_eq!(a, b, "an entry changed shape");
     }
 
     let again =
-        exec::resume(&g, false, &j.entries, &BTreeMap::new(), j.entries.len()).expect("resume");
+        exec::resume(&g, false, &j.fired(), &BTreeMap::new(), j.fired().len()).expect("resume");
     assert!(
         again.entries.is_empty(),
         "a finished run fired more: {:?}",
@@ -227,7 +228,7 @@ fn a_silent_recorder_keeps_nothing() {
             &BTreeMap::new(),
             0,
             &score_core::Methods::std(),
-            &mut |e| feed.entry(e),
+            &mut |r| feed.record(r),
         )
         .expect("a run the engine answers for itself");
         assert!(feed.error.is_none());
@@ -258,7 +259,7 @@ fn a_file_recorder_keeps_the_run_and_gives_it_back() {
             &BTreeMap::new(),
             0,
             &score_core::Methods::std(),
-            &mut |e| feed.entry(e),
+            &mut |r| feed.record(r),
         )
         .expect("a run the engine answers for itself");
         assert!(feed.error.is_none(), "{:?}", feed.error);
@@ -270,7 +271,7 @@ fn a_file_recorder_keeps_the_run_and_gives_it_back() {
         Some(g.fingerprint()),
         "the header names the program"
     );
-    assert_eq!(loaded.entries, run.entries, "one record per firing, in order");
+    assert_eq!(loaded.fired(), run.entries, "one record per firing, in order");
     assert!(loaded.check(g.fingerprint()).is_ok());
     let other = g.fingerprint() ^ 1;
     assert!(
@@ -308,7 +309,7 @@ fn a_file_opened_for_reading_gives_the_journal_back_and_nothing_else() {
     let mut reader = journal::File::read(&text);
     let loaded = reader.load().expect("no read error").expect("a journal");
     assert_eq!(loaded.graph, Some(g.fingerprint()), "the header survives");
-    assert!(loaded.entries.is_empty(), "a header is the whole file so far");
+    assert!(loaded.fired().is_empty(), "a header is the whole file so far");
     assert!(
         reader.save(&[]).is_err(),
         "a reader has nowhere to put an entry"
@@ -327,4 +328,181 @@ fn a_phase_can_be_sent_to_a_worker() {
     fn sendable<T: Send + Sync>() {}
     sendable::<score_core::Phase>();
     sendable::<score_core::Step>();
+}
+
+// ---- a step that waits (ADR-0016) -------------------------------------------
+
+/// A layer whose one method never has an answer on the spot: it says so, with a
+/// key the host can name the wait by. `calls` counts how often it was asked, so a
+/// test can say that a replay asked nothing.
+#[derive(Clone, Default)]
+struct Asks {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl score_core::methods::MethodTable for Asks {
+    fn signatures(&self) -> Vec<score_core::Interface> {
+        vec![score_core::Interface::new("fetch", Vec::new(), Ty::Int)]
+    }
+    fn invoke(
+        &self,
+        _op: &str,
+        _ports: &BTreeMap<&str, Value>,
+    ) -> Result<score_core::methods::Answer, String> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(score_core::methods::Answer::Pending {
+            key: "req-1".to_string(),
+        })
+    }
+}
+
+fn a_graph_that_asks() -> Graph {
+    Graph {
+        nodes: vec![Node {
+            name: "hits".to_string(),
+            op: "fetch".to_string(),
+            args: BTreeMap::new(),
+            out_port: "out".to_string(),
+            line: 0,
+        }],
+        edges: Vec::new(),
+        ..Graph::default()
+    }
+}
+
+/// A run whose only step waits says so: the value is not there, and the wait is
+/// visible on the run rather than reported as "0 steps".
+#[test]
+fn a_run_that_has_to_wait_stops_instead_of_finishing() {
+    let g = a_graph_that_asks();
+    let table = score_core::Methods::std().layer(Asks::default());
+    let run = exec::run_from_methods(&g, false, &BTreeMap::new(), 0, &table).expect("run");
+    assert_eq!(run.suspended.len(), 1, "one step is waiting");
+    assert_eq!(run.suspended[0].node, "hits");
+    assert_eq!(run.suspended[0].key, "req-1", "the host's own name for the wait");
+    assert!(
+        !run.values.contains_key(&("hits".to_string(), "out".to_string())),
+        "nothing was delivered"
+    );
+}
+
+/// The answer is the firing the park stood in for: the value lands on the node's
+/// slot, and the run goes on to finish.
+#[test]
+fn an_answer_is_the_firing_the_park_stood_in_for() {
+    let g = a_graph_that_asks();
+    let table = score_core::Methods::std().layer(Asks::default());
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g),
+        &BTreeMap::new(),
+        std::sync::Arc::new(table),
+        0,
+    )
+    .expect("an instance");
+    let mut wrote: Vec<journal::Record> = Vec::new();
+    while let Some(phase) = inst
+        .claim(&mut |r| wrote.push(r.clone()))
+        .expect("claim")
+    {
+        inst.submit(phase, false, &mut |r| wrote.push(r.clone()))
+            .expect("submit");
+    }
+    let waiting = inst.suspended();
+    assert_eq!(waiting.len(), 1);
+    assert!(
+        wrote
+            .iter()
+            .any(|r| matches!(r, journal::Record::Park(q) if q.node == "hits")),
+        "the wait is a record, not a silence"
+    );
+
+    inst.answer(waiting[0].token, Value::Int(42), false, &mut |r| {
+        wrote.push(r.clone())
+    })
+    .expect("answer");
+    let run = inst.run(false, None).expect("run");
+    assert_eq!(
+        run.values.get(&("hits".to_string(), "out".to_string())),
+        Some(&Value::Int(42)),
+        "the answer is what the node would have produced"
+    );
+    assert!(run.suspended.is_empty(), "nothing is waiting any more");
+    assert!(
+        wrote
+            .iter()
+            .any(|r| matches!(r, journal::Record::Answer(a) if a.value == Value::Int(42))),
+        "the answer is a record too"
+    );
+}
+
+/// A journal of a wait keeps the wait and the answer, and reading it back gives
+/// the same records. Replaying it asks the method nothing: the answer is in the
+/// file, and asking again would be a second call for one wait.
+#[test]
+fn a_journal_keeps_the_wait_and_its_answer_and_replaying_it_asks_nothing() {
+    let g = a_graph_that_asks();
+    let layer = Asks::default();
+    let calls = std::sync::Arc::clone(&layer.calls);
+    let table = score_core::Methods::std().layer(layer);
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(table.clone()),
+        0,
+    )
+    .expect("an instance");
+    let mut wrote: Vec<journal::Record> = Vec::new();
+    while let Some(phase) = inst
+        .claim(&mut |r| wrote.push(r.clone()))
+        .expect("claim")
+    {
+        inst.submit(phase, false, &mut |r| wrote.push(r.clone()))
+            .expect("submit");
+    }
+    let token = inst.suspended()[0].token;
+    inst.answer(token, Value::Int(7), false, &mut |r| wrote.push(r.clone()))
+        .expect("answer");
+    let _ = inst.run(false, None).expect("run");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let bytes = journal::write_with(g.fingerprint(), &BTreeMap::new(), &wrote);
+    let back = journal::read(&bytes).expect("the journal reads");
+    assert_eq!(back.records, wrote, "four kinds write and read back whole");
+
+    let seq_base = wrote.last().map_or(0, journal::Record::seq);
+    let again = exec::resume_with(&g, false, &back.records, &BTreeMap::new(), seq_base, &table)
+        .expect("resume");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a replay calls no method"
+    );
+    assert_eq!(
+        again
+            .values
+            .get(&("hits".to_string(), "out".to_string())),
+        Some(&Value::Int(7)),
+        "the answer came from the file"
+    );
+    assert!(again.suspended.is_empty(), "the wait was answered there too");
+}
+
+/// A token nobody is waiting for is refused by name: an answer is not a value
+/// that can be dropped into the run wherever it fits.
+#[test]
+fn answering_a_token_nothing_waits_for_is_refused() {
+    let g = a_graph_that_asks();
+    let table = score_core::Methods::std().layer(Asks::default());
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g),
+        &BTreeMap::new(),
+        std::sync::Arc::new(table),
+        0,
+    )
+    .expect("an instance");
+    let e = inst
+        .answer(999, Value::Int(1), false, &mut |_| {})
+        .expect_err("nothing waits for 999");
+    assert!(e.contains("no step is waiting for token 999"), "{e}");
 }

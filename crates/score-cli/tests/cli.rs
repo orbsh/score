@@ -103,7 +103,7 @@ fn a_resume_may_write_the_journal_it_read() {
     let again = format!("--resume={}", path.display());
     let (code, out, err) = run(&["run", &sum, &again, &flag]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("resume: 4 entries already done"), "{out}");
+    assert!(out.contains("resume: 4 records already done"), "{out}");
     assert!(out.contains("ok (0 steps"), "{out}");
     assert_eq!(
         std::fs::read(&path).expect("read"),
@@ -128,7 +128,7 @@ fn a_journal_can_be_read_as_json_lines() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 7, "a header and six firings:\n{text}");
     assert!(
-        lines[0].starts_with("{\"version\":2,\"graph\":\""),
+        lines[0].starts_with("{\"version\":3,\"graph\":\""),
         "the header names the format and the program: {}",
         lines[0]
     );
@@ -144,7 +144,7 @@ fn a_journal_can_be_read_as_json_lines() {
     let resume = format!("--resume={}", as_jsonl.display());
     let (code, out, err) = run(&["run", &program, &resume]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("resume: 6 entries already done"), "{out}");
+    assert!(out.contains("resume: 6 records already done"), "{out}");
     assert!(out.contains("ok (0 steps, 2 skipped)"), "{out}");
     std::fs::remove_file(&path).ok();
     std::fs::remove_file(&as_jsonl).ok();
@@ -211,7 +211,7 @@ fn a_journal_that_cannot_be_written_is_refused_before_the_run() {
     assert_eq!(&written[..4], b"SCRJ", "the header goes in first");
     let j = score_core::journal::read(&written).expect("a journal");
     assert_eq!(
-        j.entries
+        j.fired()
             .iter()
             .map(|e| e.node.as_str())
             .collect::<Vec<_>>(),
@@ -271,7 +271,7 @@ fn a_flag_written_with_an_equals_is_the_same_flag() {
     let (code, out, err) = run(&["run", &sum, &flag]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("0 steps"), "{out}");
-    assert!(out.contains("4 entries already done"), "{out}");
+    assert!(out.contains("4 records already done"), "{out}");
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn a_resume_takes_the_entry_from_the_journal() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "resume: 0 entries already done\nprint: 3\nprint: false\nok (5 steps, 0 skipped)\n"
+        "resume: 0 records already done\nprint: 3\nprint: false\nok (5 steps, 0 skipped)\n"
     );
 }
 
@@ -611,7 +611,7 @@ fn the_journal_is_the_records_the_readme_describes() {
     assert_eq!(
         out,
         format!(
-            "print: 5\nok (4 steps, 0 skipped)\njournal: 4 entries -> {}\n",
+            "print: 5\nok (4 steps, 0 skipped)\njournal: 4 records -> {}\n",
             path.display()
         )
     );
@@ -619,9 +619,9 @@ fn the_journal_is_the_records_the_readme_describes() {
     assert_eq!(&bytes[..4], b"SCRJ", "the file says what it is");
     assert_eq!(bytes[4], score_core::journal::VERSION);
     let j = score_core::journal::read(&bytes).expect("the journal reads back");
-    assert_eq!(j.entries.len(), 4, "one record per firing");
+    assert_eq!(j.fired().len(), 4, "one record per firing");
     assert_eq!(
-        j.entries
+        j.fired()
             .iter()
             .map(|e| (e.seq, e.node.as_str(), e.op.as_str(), e.value.clone()))
             .collect::<Vec<_>>(),
@@ -648,7 +648,7 @@ fn the_journal_is_the_records_the_readme_describes() {
     assert_eq!(code, 0, "{err}");
     let j = score_core::journal::read(&std::fs::read(&path).expect("journal")).expect("a journal");
     assert_eq!(j.inputs.get("budget"), Some(&Value::Int(5)));
-    assert_eq!(j.entries.len(), 5, "five firings");
+    assert_eq!(j.fired().len(), 5, "five firings");
 }
 
 #[test]
@@ -732,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -746,9 +746,10 @@ fn the_help_is_the_help() {
          \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\
          \x20 --journal <path>   write every firing to a file\n\
          \x20 --resume <path>    replay a journal and carry on from where it stopped\n\
+         \x20 --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)\n\
          \x20 --trace            print each firing as it happens\n\
          \n\
-         those four belong to `run`: a command that does not run the program refuses them.\n\
+         those five belong to `run`: a command that does not run the program refuses them.\n\
          \n\
          a file that begins with `SCRG` is already a graph; anything else is text to be read.\n\
          \n\

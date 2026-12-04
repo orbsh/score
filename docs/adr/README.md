@@ -6,7 +6,7 @@
 
 | # | 裁决 | 状态 |
 | --- | --- | --- |
-| [0001](0001-a-name-is-a-method.md) | 方法表：每个名字交给一叠表，语言不区分算子和工具 | 在用（挂起点未落地） |
+| [0001](0001-a-name-is-a-method.md) | 方法表：每个名字交给一叠表，语言不区分算子和工具 | 在用 |
 | [0002](0002-deck-one-crate-two-hosts.md) | `score-deck`：一个 crate，两个宿主（浏览器 canvas / 原生 egui），一个 painter | 在用（lib + 两个画手 + egui 宿主；canvas 未接） |
 | [0003](0003-the-executable-unit-is-a-graph.md) | 可执行单位是图，skill 退回为知识；三不变量：身份、检查、记录 | 在用（端到端等 gravity / k10r） |
 | [0004](0004-the-execution-point-is-replaceable.md) | 执行点可替换；并行与分布先留口，不先实现 | 被 [0012](0012-a-run-is-an-instance-of-phases.md) 取代（两口未实现，也不再实现） |
@@ -21,6 +21,6 @@
 | [0013](0013-the-graph-is-not-a-vm-replacement.md) | 图不替代栈机：它是栈机的上一层。不做通用语言的执行后端；并行归宿主，挂起是 `Answer::Pending`，错误是值 | 在用（排除一条路线） |
 | [0014](0014-a-container-is-one-step.md) | 容器是一件步：内部按需嵌套跑，元素不是帧也不是步；并行只发生在帧之间的步上；`any` 的提前收手是宿主策略 | 在用 |
 | [0015](0015-a-frame-waits-it-does-not-block.md) | 帧是图上的节点：运行持有一组帧 + 调用边，`call` 不挡父帧，`claim` 从任何有就绪步的帧里取；journal 是带键的集合，续跑按键重放 | 在用（逐帧试算与两宿主对照测试 2026-12-04 落地） |
-| [0016](0016-a-firing-is-not-always-a-value.md) | 一次发火不总是一条值：journal 写四种记录（`Fired`/`Park`/`Answer`/`Yield`），版本 3；`token` 由引擎铸，`key` 归宿主；终态分 `Done` 与 `Suspended` | 拟定（未落地） |
+| [0016](0016-a-firing-is-not-always-a-value.md) | 一次发火不总是一条值：journal 写四种记录（`Fired`/`Park`/`Answer`/`Yield`），版本 3；`token` 由引擎铸，`key` 归宿主；终态分 `Done` 与 `Suspended` | 在用（挂起点与格式已落；`yield` 只差生产者） |
 
 状态三档：**在用**（这么决定，可以改）、**被取代**（写清被哪一条取代）、**不做**（连裁决本身撤回）。每条 ADR 的「不做」一节列的是这一条明确排除的选项；「验收」一节是这条裁决如何被证明——已落地的给命令与测试名，未落地的写清条件。
