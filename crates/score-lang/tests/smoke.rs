@@ -5863,3 +5863,4 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
     }
     assert_eq!(serial.entries, mine);
 }
+
