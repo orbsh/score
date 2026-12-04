@@ -231,7 +231,7 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
 
 /// A call this frame fired and has not heard back about: the frame running it,
 /// and the output slots it owes.
-type Owed = (usize, Vec<(String, (String, String))>);
+type Owed = (String, Vec<u64>, Vec<(String, (String, String))>);
 
 /// One frame per running graph: the top-level program, or a def body being run
 /// for a call. State that used to live per run lives per frame now, because the
@@ -259,7 +259,6 @@ struct Frame {
     /// A call or a container this frame fired and is waiting on: its node name
     /// and the marks it fired with. The node is neither done nor re-fireable
     /// until then.
-    pending: Option<(String, Vec<u64>)>,
     /// Arrivals whose port is a decision the run cannot make yet: an arm's
     /// condition reads a node that has not produced a value. The value waits
     /// here — on the edge, where the condition lives — until every arm out of
@@ -273,7 +272,7 @@ struct Frame {
     /// Calls this frame has fired that have not come back: the call node, the
     /// frame running it, and the output slots it owes. A frame may owe several —
     /// nothing here says a call has to block the caller.
-    awaiting: BTreeMap<String, Owed>,
+    awaiting: BTreeMap<usize, Owed>,
     order: Vec<String>,
     /// Who answers the steps. Carried on the frame rather than passed down every
     /// call, because a def's body runs in a frame of its own and must still see
@@ -324,7 +323,6 @@ impl Frame {
             consumed: BTreeMap::new(),
             fired: BTreeMap::new(),
             seeded,
-            pending: None,
             parked: Vec::new(),
             cursor: 0,
             fired_in_pass: false,
@@ -406,9 +404,7 @@ pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
 
 fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Action)>, String> {
     for (i, node) in f.g.nodes.iter().enumerate().skip(from) {
-        if let Some((pending, _)) = &f.pending
-            && *pending == node.name
-        {
+        if f.awaiting.values().any(|v| v.0 == node.name) {
             continue;
         }
         // What an operator is, is a question about the program, not about the
@@ -1249,26 +1245,19 @@ impl Instance {
                 let parent_id = self
                     .frames
                     .iter()
-                    .find(|(_, f)| f.awaiting.values().any(|(c, _)| *c == child.id))
+                    .find(|(_, f)| f.awaiting.contains_key(&child.id))
                     .map(|(id, _)| *id)
                     .expect("a frame below the root is awaited");
-                let call_node = self.frames[&parent_id]
+                let (call_node, owed_marks, outs) = self.frames[&parent_id]
                     .awaiting
-                    .iter()
-                    .find(|(_, (child_id, _))| *child_id == child.id)
-                    .map(|(node, _)| node.clone())
-                    .expect("the call that was awaited");
-                let outs = self.frames[&parent_id]
-                    .awaiting
-                    .get(&call_node)
+                    .get(&child.id)
                     .expect("the call that was awaited")
-                    .1
                     .clone();
                 self.frames
                     .get_mut(&parent_id)
                     .expect("the parent frame")
                     .awaiting
-                    .remove(&call_node);
+                    .remove(&child.id);
                 // The child frame was popped above, so the parent is the root
                 // exactly when one frame is left.
                 let at_root = self.frames.len() == 1;
@@ -1277,10 +1266,6 @@ impl Instance {
                 // where its line comes from — a failure of the call itself
                 // ("the body produced no `out`") has to say where to look.
                 let call_line = parent.g.node(&call_node).map_or(0, |n| n.line);
-                let pending = parent
-                    .pending
-                    .take()
-                    .ok_or_else(|| placed(&call_node, call_line, "returned to no caller"))?;
                 let mut landed: Vec<(String, Value)> = Vec::new();
                 for (out_name, (node, port)) in &outs {
                     let v = child
@@ -1303,7 +1288,7 @@ impl Instance {
                         })?;
                     landed.push((out_name.clone(), v));
                 }
-                parent.fired.insert(call_node.clone(), pending.1);
+                parent.fired.insert(call_node.clone(), owed_marks);
                 parent.order.push(call_node.clone());
                 for (out_name, v) in landed {
                     // The call node's port is the def's declared output, and a
@@ -1461,7 +1446,6 @@ impl Instance {
                     }
                     {
                         let f = self.frame_mut(idx);
-                        f.pending = Some((name.clone(), marks));
                         if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
                             mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
                         }
@@ -1481,7 +1465,8 @@ impl Instance {
                         Arc::clone(&self.frame(idx).methods),
                     );
                     let f = self.frame_mut(idx);
-                    f.awaiting.insert(name.clone(), (id, body.outs.clone()));
+                    f.awaiting
+                        .insert(id, (name, marks.clone(), body.outs.clone()));
                     self.frames.insert(id, child);
                 }
             }
