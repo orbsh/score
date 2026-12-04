@@ -25,7 +25,11 @@ pub struct Run {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    /// Order of writing, as the host saw it. Two hosts may disagree on it.
     pub seq: usize,
+    /// Which frame fired, and where the node sits in that frame's graph: the key
+    /// a resume replays by, because it does not depend on who finished first.
+    pub frame: usize,
     pub node: String,
     pub op: String,
     pub port: String,
@@ -1247,6 +1251,7 @@ impl Instance {
                             .unwrap_or_else(|| "call".to_string());
                         let e = Entry {
                             seq: self.seq,
+                            frame: 0,
                             node: call_node.clone(),
                             op: real_op,
                             port: slot.1.clone(),
@@ -1329,6 +1334,7 @@ impl Instance {
                         self.seq += 1;
                         let e = Entry {
                             seq: self.seq,
+                            frame: idx,
                             node: name.clone(),
                             op: op.clone(),
                             port: slot.1.clone(),

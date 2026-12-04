@@ -7,7 +7,7 @@ use crate::exec::Entry;
 use crate::value::Value;
 
 pub const MAGIC: &[u8; 4] = b"SCRJ";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// The header: which program this is a run of, and what it was given at its
 /// entry. Written before the run starts when the journal is kept up to date as
@@ -97,6 +97,7 @@ impl Out {
     fn record(&mut self, e: &Entry) {
         let mut body: Vec<u8> = Vec::new();
         put_varint(&mut body, e.seq as u64);
+        put_varint(&mut body, e.frame as u64);
         put_name(&mut body, &mut self.names, &e.node);
         put_name(&mut body, &mut self.names, &e.port);
         put_name(&mut body, &mut self.names, &e.op);
@@ -279,12 +280,14 @@ pub fn read(bytes: &[u8]) -> Result<Journal, String> {
         let mut b = In::with_names(&r.buf[r.at..end], std::mem::take(&mut names));
         let parsed = (|| -> Result<Entry, String> {
             let seq = b.varint()? as usize;
+            let frame = b.varint()? as usize;
             let node = b.name()?;
             let port = b.name()?;
             let op = b.name()?;
             let value = b.value(0)?;
             Ok(Entry {
                 seq,
+                frame,
                 node,
                 op,
                 port,
