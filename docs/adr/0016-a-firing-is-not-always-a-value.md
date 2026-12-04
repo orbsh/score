@@ -1,0 +1,97 @@
+# 0016 — 一次发火不总是一条值：四种记录，两种终态
+
+**状态**：拟定（2026-12-04），未落地。**日期**：2026-12-04。**前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+
+## 背景
+
+今天的 journal 把「一次发火」写成一条 `Entry { seq, frame, node, op, port, value }`（`exec.rs:27`）：一个端口上的一个值，发一次写一条。这个形状对两条已经裁定的机制都不够用。
+
+[0001](0001-a-name-is-a-method.md) §5 的挂起点要的是「这一步还没有值，等一个 token 回来」。它没有端口，也没有值——硬塞进 `Entry` 只能是把 `op` 写成一串表示等待的字、`port` 留空、`value` 填 `Unit`，那是让数据说谎，而重放要按这个形状判断「这一步别再调方法」。
+
+[0012](0012-a-run-is-an-instance-of-phases.md) §1 的 `yield` 要的是「这一步除了投递，还交出一条值」。`Yield { scope, value }` 的 `scope` 是路径（`Root`，或 `在([(调用节点, 元素下标)])`），`Entry` 的 `frame` 是全局帧 id——两者都不是对方。
+
+两件事共用同一张表、同一个读端、同一批测试，所以不分成 v3 与 v4 两次改格式：那会连升两次版本，让每个消费者改两遍。
+
+## 裁决
+
+**journal 写「记录」，不写「条目」；记录四种；版本 3。run 的终态从一种变成两种。**
+
+### 1. 四种记录
+
+| 记录 | 字段 | 意思 |
+|:--|:--|:--|
+| `Fired` | `seq, frame, node, op, port, value` | 今天 `Entry` 的字段与含义，一个不变 |
+| `Park` | `seq, frame, node, token, key` | 这一步在等一个答案：没有值，没有端口 |
+| `Answer` | `seq, token, value` | 答案到了，或答案是被拒绝的（§4） |
+| `Yield` | `seq, frame, scope, value` | 一次发火交出去的一条值（[0012](0012-a-run-is-an-instance-of-phases.md) §1） |
+
+`seq` 是四种记录共用一个计数：它是写下来的顺序，也是续跑的依据。
+
+### 2. token 由引擎铸，key 是宿主的
+
+`token` 是 `u64`，取 `Park` 那条记录的 `seq`：唯一、单调、**能从日志重算**。`key` 是宿主给的不透明串（HTTP 请求号、job id、定时器的名字），引擎原样存着、从不解它——重放时宿主不在场，所以凡是判定要重新算出来的东西都必须来自引擎这一侧；宿主的 key 只供它自己对账（「我收到的那条 webhook 是哪个 token」）。
+
+### 3. 重放是一张四行的表
+
+| 撞到 | 动作 |
+|:--|:--|
+| `Fired` | 投递到端口，照今天的样子 |
+| `Park` | 把这个节点标成等 `token`，**不调方法** |
+| `Answer` | 把值交给等它的那个节点，这一步算发过了 |
+| `Yield` | 交给 sink，不投递——没有端口可投 |
+
+第三条是重放幂等的全部依据：一次带副作用的等待（发过一个请求、占过一个名额）在重放时不能再发一次。
+
+### 4. 答案只有两种
+
+`Answer` 的值要么是一个值，要么是一次拒绝（文案进 `Run` 的错误）。**不引入第三种「超时」**：时间是宿主的政策，不是引擎的知识——宿主决定不再 resume，就是它自己的决定，引擎不需要知道墙上的钟。
+
+### 5. 终态两种
+
+`claim` 今天的 `Ok(None)` 是「没有可取的步」，而挂起的 run 也没有可取的步。两件事必须分开，否则一个在等答案的 run 会报告「0 steps」——那是「跑完了」的形状。
+
+- `Done`：没有可取的步，也没有节点在等。
+- `Suspended(Vec<Token>)`：没有可取的步，但有几个节点在等。
+
+一次挂起**算一次动**（`moved` 置真）然后停：不算的话 `claim` 会在环里自旋到 10,000 圈的上限，把「在等」报成 `claim cannot settle`。
+
+### 6. 挂起不叫 `parked`
+
+`Frame.parked` 这个词已经被占了：它是「到达停在边上，等守卫的条件先有答案」（`exec.rs:266`，`resolve_parked`）。挂起另开一张表：`suspended: BTreeMap<u64, Suspended>`，每一项是等它的那一帧、那个节点。
+
+### 7. 一个节点挂起，不挡别人
+
+阶段里其余的步照发；这一帧其余的节点照发；别的帧照发。理由是已经写在这里的两条：[0015](0015-a-frame-waits-it-does-not-block.md) 让一个 `call` 不挡它的调用者，挂起没有理由比 `call` 更强；[0012](0012-a-run-is-an-instance-of-phases.md) §2 说步只读阶段开始的值、唯一的产出是它的结果，所以一个步在等，同阶段的别的步没有半途写坏的状态要回滚（该节的 `PhaseKind` 由 [0014](0014-a-container-is-one-step.md) 取代，步是纯的这半仍在用）。
+
+### 8. 重复、未知、迟到：全拒
+
+同一个 token 第二次答案、给一个没人等的 token、run 已经结束之后才到的答案——三种都拒绝，文案指名 token。第一个答案赢：等待是一次，答案只能有一个。
+
+## 后果
+
+- **版本 3，不读 2**。v2 的 `Fired` 与 v3 的 `Fired` 字节不同（多了记录种类），读端留两条路径就是两个读端；本仓没有需要养的历史文件。读到 2 的话说「this journal is version 2, and this tool reads version 3」。
+- **JSON Lines 形态每条多一个 `kind`**，`op` 仍在（那是算子的名字）。
+- **三个消费者要改**：`replay` 吃记录而不是条目、`--trace` 的 sink、deck 的 `Deck::entries`（它要的是 `Fired` 那一条，别的记录各有各的去处）。
+- **46 例的 journal 字节会全变**（版本号与 `kind`）；这是格式变更的预期，不是缺陷。下次拿字节对照当回归时要记得这一点。
+- **`Recorder::save(&[Entry])` 变成 `save(&[Record])`**：接口的方法数不变，参数换了——[0006](0006-the-journal-store-is-an-interface.md) 的三条判据（读回整份、写是接口、只有文件后端）都还成立。
+- **体积**：一次挂起多两条记录（`Park` 与 `Answer`），`Fired` 不变；`Yield` 多一条一条值，与今天 `print` 的一次发火同量级。
+
+## 验收
+
+挂起点与 `yield` 各自落地时，这一条给出的东西必须都能被测到：
+
+1. 同进程挂起→续：一步交 `Park`，`resume_value` 给答案，run 走完。
+2. 进程退出后重放→续：`Park` 上不重发（方法被调用次数可数）。
+3. 重复答案 / 未知 token / 结束之后答案：三种都拒，且文案里有点名的 token。
+4. 两个节点同时挂起，答案倒序到达：两个都对，互不影响。
+5. 容器体帧里的挂起（第 1 层元素）：`scope` 与帧 id 各自能定位。
+6. `Done` 与 `Suspended` 分得开：`Run` 上看得见（不是只在错误里）。
+7. `yield` 的中间值出得去，而下游收不到它：同一条记录不能既投递又交出。
+
+## 相关
+
+- [0001](0001-a-name-is-a-method.md) §5：挂起点的语言面（`Answer::{Value, Pending}`、`resume_value`）。
+- [0006](0006-the-journal-store-is-an-interface.md)：journal 是接口，不是一种文件。
+- [0012](0012-a-run-is-an-instance-of-phases.md) §1：`yield` 是算子，两条通道。
+- [0013](0013-the-graph-is-not-a-vm-replacement.md)：挂起是日志，不是栈快照。
+- [0015](0015-a-frame-waits-it-does-not-block.md)：帧之间并行，挂起因此可以只挡住一个节点。

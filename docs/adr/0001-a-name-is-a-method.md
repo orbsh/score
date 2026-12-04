@@ -64,7 +64,7 @@ Methods::new()
 
 ### 5. 异步：语言不变 async（未落地）
 
-今天宿主可以阻塞（载体在阻塞线程上跑，`ctx.invoke` 就这么做）。下一步是 `Answer::{Value, Pending}` + `resume_value(run, token, value)`：run 带 token 停下、进 journal，答案回来再续。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。
+今天宿主可以阻塞（载体在阻塞线程上跑，`ctx.invoke` 就这么做）。下一步是 `Answer::{Value, Pending}` + `resume_value(run, token, value)`：run 带 token 停下、进 journal，答案回来再续（记录形状与终态见 [0016](0016-a-firing-is-not-always-a-value.md)）。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。
 
 ### 6. 接口的导出（2026-12-02 补充）
 
