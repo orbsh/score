@@ -839,7 +839,7 @@ fn every_example_runs() {
 }
 
 #[test]
-fn a_container_is_one_step_and_fold_still_shows_its_elements() {
+fn a_container_is_one_step() {
     // A def call shows its body indented, and so does a container now: an element
     // is a frame of its own, so its firings are steps of the run (ADR-0012 §4) and
     // the trace shows them. The container still appears once, as the node that
@@ -849,7 +849,7 @@ fn a_container_is_one_step_and_fold_still_shows_its_elements() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "xs (range) -> [0, 1, 2, 3, 4]\nys (map) -> [1, 2, 3, 4, 5]\n  total/result (add) -> 1\n  total/result (add) -> 3\n  total/result (add) -> 6\n  total/result (add) -> 10\n  total/result (add) -> 15\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
+        "xs (range) -> [0, 1, 2, 3, 4]\nys (map) -> [1, 2, 3, 4, 5]\ntotal (fold) -> 15\nprint: [1, 2, 3, 4, 5]\nprint_1 (print) -> unit\nprint: 15\nprint_2 (print) -> unit\nok (5 steps, 0 skipped)\n"
     );
 }
 

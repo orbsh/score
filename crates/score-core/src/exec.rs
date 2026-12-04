@@ -549,15 +549,6 @@ enum Action {
         inputs: BTreeMap<String, Value>,
         body: Body,
     },
-    /// A container that runs its body per element: the action is not a value but
-    /// the work it starts — one frame per element.
-    Spread {
-        name: String,
-        op: String,
-        marks: Vec<u64>,
-        inputs: BTreeMap<String, Value>,
-        sub: SubGraph,
-    },
 }
 
 /// The input ports of a node: an operator's declared ones, a def's parameters,
@@ -697,27 +688,6 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
                     marks,
                     inputs,
                     body: body.clone(),
-                },
-            )));
-        }
-        // A container whose elements do not read each other does not compute
-        // here: the scan answers "what can fire", not "what the answer is". The
-        // body runs in frames of its own, one per element.
-        if !subs.is_empty()
-            && matches!(
-                node.op.as_str(),
-                "filter" | "any" | "all" | "sort_by" | "fold" | "group_by"
-            )
-            && let Some(sub) = subs.get("f").cloned()
-        {
-            return Ok(Some((
-                i,
-                Action::Spread {
-                    name: node.name.clone(),
-                    op: node.op.clone(),
-                    marks,
-                    inputs,
-                    sub,
                 },
             )));
         }
@@ -1252,7 +1222,7 @@ impl Step {
             }
             // A call and a container are not values: they change what the frame
             // is doing, and only `submit` may do that.
-            Action::Call { .. } | Action::Spread { .. } => Ok(Value::Unit),
+            Action::Call { .. } => Ok(Value::Unit),
         }
     }
 
@@ -1268,9 +1238,7 @@ impl Step {
 impl Action {
     fn node(&self) -> &str {
         match self {
-            Action::Fire { name, .. } | Action::Call { name, .. } | Action::Spread { name, .. } => {
-                name
-            }
+            Action::Fire { name, .. } | Action::Call { name, .. } => name,
         }
     }
 }
@@ -1390,7 +1358,7 @@ impl Instance {
                 // A call or a container needs work of its own before anything
                 // downstream of it can go: the phase ends here, so whatever else
                 // this frame had ready goes into the next phase, in order.
-                let waits = matches!(action, Action::Call { .. } | Action::Spread { .. });
+                let waits = matches!(action, Action::Call { .. });
                 steps.push(Step {
                     frame: idx,
                     action,
@@ -1719,118 +1687,6 @@ impl Instance {
                         Arc::clone(&self.stack[idx].methods),
                     );
                     self.stack.push(child);
-                }
-                Action::Spread {
-                    name,
-                    op,
-                    marks,
-                    inputs,
-                    sub,
-                } => {
-                    let items = match inputs.get("xs") {
-                        Some(Value::List(items)) => items.clone(),
-                        _ => {
-                            // A refusal says which node and which line, the way any
-                            // other operator's does.
-                            return Err(match self.stack[idx].g.node(&name) {
-                                Some(n) if n.line != 0 => format!(
-                                    "`{name}` (line {}): `{op}` needs a list in `xs`",
-                                    n.line
-                                ),
-                                _ => format!("`{name}`: `{op}` needs a list in `xs`"),
-                            });
-                        }
-                    };
-                    // Everything the call site bound past `xs` is a parameter of
-                    // the body: the body sees it as an ordinary parameter node.
-                    let mut extra: Vec<((String, String), Value)> = Vec::new();
-                    for n in &sub.graph.nodes {
-                        if n.op != "param" || n.name == "xs" || n.name == "acc" {
-                            continue;
-                        }
-                        if let Some(v) = inputs.get(n.name.as_str()) {
-                            extra.push(((n.name.clone(), n.out_port.clone()), v.clone()));
-                        }
-                    }
-                    let slot = (
-                        name.clone(),
-                        self.stack[idx]
-                            .g
-                            .node(&name)
-                            .map(|n| n.out_port.clone())
-                            .unwrap_or_default(),
-                    );
-                    let acc = if op == "fold" {
-                        match inputs.get("acc") {
-                            Some(v) => v.clone(),
-                            None => {
-                                return Err(match self.stack[idx].g.node(&name) {
-                                    Some(n) if n.line != 0 => {
-                                        format!("`{name}` (line {}): `fold` needs `acc`", n.line)
-                                    }
-                                    _ => format!("`{name}`: `fold` needs `acc`"),
-                                });
-                            }
-                        }
-                    } else {
-                        Value::Unit
-                    };
-                    let els = Elements {
-                        node: name.clone(),
-                        op: op.clone(),
-                        sub: sub.clone(),
-                        slot: slot.clone(),
-                        marks: marks.clone(),
-                        items: items.clone(),
-                        acc,
-                        extra: extra.clone(),
-                        answers: vec![None; items.len()],
-                    };
-                    {
-                        let f = &mut self.stack[idx];
-                        f.pending = Some((name.clone(), marks.clone()));
-                        if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
-                            mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
-                        }
-                        promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
-                        f.elements = Some(els.clone());
-                    }
-                    if !items.is_empty() {
-                        // One element at a time: the body runs in a frame of its
-                        // own, under the container's, so the work is in the
-                        // instance rather than inside the scan.
-                        spawn(&mut self.stack, &els, 0);
-                    }
-                    if items.is_empty() {
-                        // No elements, no frames: the container answers at once.
-                        let f = &mut self.stack[idx];
-                        let els = f.elements.take().expect("just set");
-                        f.pending = None;
-                        let out = assemble(&els, &op)?;
-                        if idx == 0 {
-                            self.seq += 1;
-                            let e = Entry {
-                                seq: self.seq,
-                                node: name.clone(),
-                                op: op.clone(),
-                                port: els.slot.1.clone(),
-                                value: out.clone(),
-                            };
-                            sink(&e);
-                            self.entries.push(e);
-                        }
-                        f.values.insert(els.slot.clone(), out.clone());
-                        *f.stamps.entry(els.slot.clone()).or_insert(0) += 1;
-                        f.fired.insert(name.clone(), marks);
-                        if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
-                            mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
-                        }
-                        f.order.push(name.clone());
-                        f.fired_in_pass = true;
-                        f.deliver_on(&els.slot, &out)?;
-                        promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
-                        self.fires += 1;
-                    }
                 }
             }
         }
