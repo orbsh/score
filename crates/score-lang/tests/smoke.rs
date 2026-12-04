@@ -5849,7 +5849,8 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
     )
     .expect("instance");
     let mut mine = Vec::new();
-    while let Some(phase) = host.claim().expect("claim") {
+    while let Some(phase) = host.claim(&mut |e: &exec::Entry| mine.push(e.clone())).expect("claim")
+    {
         let values: Vec<Option<Value>> = phase
             .steps()
             .iter()
@@ -5924,7 +5925,10 @@ fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
         // Serial: one table, committed before the next claim. Parallel: as many
         // tables as the instance will hand out, which is one per runnable frame.
         let mut out: Vec<exec::Phase> = Vec::new();
-        while let Some(phase) = inst.claim().expect("claim") {
+        while let Some(phase) = inst
+            .claim(&mut |e: &exec::Entry| wrote.push(e.clone()))
+            .expect("claim")
+        {
             out.push(phase);
             if !parallel || out.len() >= 2 {
                 break;

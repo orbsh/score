@@ -1129,8 +1129,6 @@ impl Action {
 pub struct Instance {
     /// The id the next frame gets. Frame 0 is the root; ids only grow.
     next_id: usize,
-    /// Entries the transitions wrote while a phase was being collected.
-    pending: Vec<Entry>,
     root: Arc<Graph>,
     frames: BTreeMap<usize, Frame>,
     /// Where the current sweep has got to: frames are visited in id order, and
@@ -1169,7 +1167,6 @@ impl Instance {
         }
         Ok(Instance {
             next_id: 1,
-            pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
             sweep: 0,
@@ -1185,7 +1182,6 @@ impl Instance {
     fn with_frame(root: Arc<Graph>, frame: Frame, seq_base: usize) -> Self {
         Instance {
             next_id: 1,
-            pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
             sweep: 0,
@@ -1233,26 +1229,24 @@ impl Instance {
 
     /// Run to the end, one phase at a time.
     fn drive(&mut self, trace: bool, sink: &mut dyn FnMut(&Entry)) -> Result<(), String> {
-        while let Some(phase) = self.claim()? {
+        while let Some(phase) = self.claim(sink)? {
             self.submit(phase, trace, sink)?;
-        }
-        // A call that came back while the run was being collected wrote its
-        // entry down, and `submit` is where those go out. A run whose last act
-        // is a call coming back has no next `submit`, so whatever is still
-        // buffered is the tail of the journal: without this, the file stopped
-        // one entry short and a resume re-ran the call.
-        for e in self.pending.drain(..) {
-            sink(&e);
         }
         Ok(())
     }
 
-    /// The steps the top frame has ready right now, in the order it would have
-    /// taken them. A step holds what its node will be given, so committing it
-    /// later is the same as doing it now — which is what makes a phase something
-    /// a host can run elsewhere. A call ends the phase: the frame that made it is
+    /// The steps a frame has ready right now, in the order it would have taken
+    /// them. A step holds what its node will be given, so committing it later is
+    /// the same as doing it now — which is what makes a phase something a host
+    /// can run elsewhere. A call ends the phase: the frame that made it is
     /// waiting on its body.
-    pub fn claim(&mut self) -> Result<Option<Phase>, String> {
+    ///
+    /// The sink is here, not only on `submit`, because collecting can itself
+    /// finish a call and write its entry down. A buffer for that would be a
+    /// second account of what the run did: one a host driving its own loop could
+    /// not drain, and one that cost the run its last entry whenever a call was
+    /// the last thing to come back.
+    pub fn claim(&mut self, sink: &mut dyn FnMut(&Entry)) -> Result<Option<Phase>, String> {
         let mut spins = 0usize;
         loop {
             spins += 1;
@@ -1433,7 +1427,7 @@ impl Instance {
                             port: slot.1.clone(),
                             value: v.clone(),
                         };
-                        self.pending.push(e.clone());
+                        sink(&e);
                         self.entries.push(e);
                     }
                     parent.values.insert(slot.clone(), v.clone());
@@ -1481,12 +1475,6 @@ impl Instance {
     ) -> Result<(), String> {
         if let Some(step) = phase.steps.first() {
             self.claimed.remove(&step.frame);
-        }
-        // Whatever the transitions before this phase wrote down goes out first:
-        // a container that fired while the phase was being collected is earlier
-        // than anything the phase itself fires.
-        for e in self.pending.drain(..) {
-            sink(&e);
         }
         for (i, step) in phase.steps.into_iter().enumerate() {
             let idx = step.frame;
