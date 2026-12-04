@@ -31,7 +31,7 @@
 | 位置 | 任意帧。`Yield { scope, value }`，scope 是 `Root`，或 `在([(调用节点, 元素下标)])` 这样一条路径 |
 | 名字 | `yield` 是一个算子名，不是 `id` 加 flag（[0011](0011-a-containers-mode-is-on-the-use-site.md)：行为差异 = 名字差异） |
 
-迭代器与异步是同一对通道的两种消费：迭代器只要 `Yield`，异步只要 `Return`。`print` 是这族算子的先例——有入参、没有出端口、发火时对外说话；`yield` 说的是**一条值**。
+迭代器与异步是同一对通道的两种消费：迭代器只要 `Yield`，异步只要 `Return`。`print` 是这族算子的先例——有入参、没有出端口、发火时对外说话；`yield` 说的是**一条值**。循环语法那半个问题不在这里：[retired/66](../ideas/retired/66-iteration-protocol.md) 否决的是 `for`/`break`/迭代协议，本条接手的只是「调用的中间结果出不去」。这条通道记进 journal 的形状（`Yield` 记录、`scope` 与帧 id 的分工）见 [0016](0016-a-firing-is-not-always-a-value.md)。
 
 ### 2. 执行面：步是值、结果是纯的、状态只在合并时改
 

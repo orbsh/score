@@ -461,7 +461,7 @@ fn parse_lines(
                     consts.insert(name, value);
                 }
                 // `input total: Int` declares this program's entry: one value, of a
-                // declared type, that the run supplies ([92](../ideas/92-streams-and-batches.md)).
+                // declared type, that the run supplies.
                 // The node exists so edges can leave it, but nothing makes it: its
                 // value is what the run was given, so a run without it is refused
                 // rather than run on a guess.
