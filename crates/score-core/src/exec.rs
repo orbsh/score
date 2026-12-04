@@ -1168,9 +1168,16 @@ impl Instance {
     /// waiting on its body.
     pub fn claim(&mut self) -> Result<Option<Phase>, String> {
         loop {
-            // The newest frame runs first: lowest common to both hosts, and it
-            // keeps the serial host's output as it was.
-            let idx = *self.frames.keys().next_back().expect("the root frame");
+            // Frames take turns in id order. A frame that owes a call is out of
+            // the sweep — it cannot converge and it has nothing to fire in that
+            // direction — so its callee gets the turn.
+            let idx = self
+                .frames
+                .iter()
+                .find(|(_, f)| f.awaiting.is_empty())
+                .map(|(id, _)| *id)
+                .or_else(|| self.frames.keys().next().copied())
+                .expect("the root frame");
             resolve_parked(self.frame_mut(idx))?;
             let mut steps = Vec::new();
             let mut from = self.frame_mut(idx).cursor;
@@ -1202,7 +1209,14 @@ impl Instance {
                 return Ok(Some(Phase { steps }));
             }
             // Nothing this frame can do: the same transitions a single pass made.
+            // A frame that still owes a call is not finished — it is waiting.
             if !self.frame_mut(idx).fired_in_pass {
+                if !self.frame(idx).awaiting.is_empty() {
+                    // Not finished — waiting. Leave it out of this sweep and let
+                    // the frame it owes run.
+                    self.frame_mut(idx).fired_in_pass = true;
+                    continue;
+                }
                 if idx == 0 {
                     return Ok(None);
                 }
