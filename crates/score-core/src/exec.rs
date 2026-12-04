@@ -1068,7 +1068,7 @@ pub struct Instance {
     /// Entries the transitions wrote while a phase was being collected.
     pending: Vec<Entry>,
     root: Arc<Graph>,
-    stack: Vec<Frame>,
+    frames: BTreeMap<usize, Frame>,
     seq: usize,
     fires: usize,
     entries: Vec<Entry>,
@@ -1077,17 +1077,11 @@ pub struct Instance {
 impl Instance {
     /// A frame by id, not by position: position is a stack accident.
     fn frame(&self, id: usize) -> &Frame {
-        self.stack
-            .iter()
-            .find(|f| f.id == id)
-            .expect("a frame the run knows")
+        self.frames.get(&id).expect("a frame the run knows")
     }
 
     fn frame_mut(&mut self, id: usize) -> &mut Frame {
-        self.stack
-            .iter_mut()
-            .find(|f| f.id == id)
-            .expect("a frame the run knows")
+        self.frames.get_mut(&id).expect("a frame the run knows")
     }
 
     /// A run about to start: one frame, holding what the entry was given.
@@ -1105,7 +1099,7 @@ impl Instance {
             next_id: 1,
             pending: Vec::new(),
             root,
-            stack: vec![frame],
+            frames: BTreeMap::from([(frame.id, frame)]),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1118,7 +1112,7 @@ impl Instance {
             next_id: 1,
             pending: Vec::new(),
             root,
-            stack: vec![frame],
+            frames: BTreeMap::from([(frame.id, frame)]),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1141,7 +1135,7 @@ impl Instance {
         };
         self.drive(trace, out)?;
 
-        let root = self.stack.pop().expect("the root frame");
+        let root = self.frames.remove(&0).expect("the root frame");
         let skipped: Vec<String> = root
             .g
             .nodes
@@ -1174,7 +1168,9 @@ impl Instance {
     /// waiting on its body.
     pub fn claim(&mut self) -> Result<Option<Phase>, String> {
         loop {
-            let idx = self.stack.last().map(|f| f.id).expect("the root frame");
+            // The newest frame runs first: lowest common to both hosts, and it
+            // keeps the serial host's output as it was.
+            let idx = *self.frames.keys().next_back().expect("the root frame");
             resolve_parked(self.frame_mut(idx))?;
             let mut steps = Vec::new();
             let mut from = self.frame_mut(idx).cursor;
@@ -1212,30 +1208,36 @@ impl Instance {
                 }
                 // The frame has converged: hand each declared output to the
                 // call node that is waiting in the parent.
-                let child = self.stack.pop().expect("a child frame");
+                let child = self.frames.remove(&idx).expect("a child frame");
                 // The parent is the frame that was waiting on this one, found by
                 // the call it owes rather than by position.
-                let call_node = self
-                    .stack
-                    .last()
-                    .expect("a frame below the root has a parent")
+                let parent_id = self
+                    .frames
+                    .iter()
+                    .find(|(_, f)| f.awaiting.values().any(|(c, _)| *c == child.id))
+                    .map(|(id, _)| *id)
+                    .expect("a frame below the root is awaited");
+                let call_node = self.frames[&parent_id]
                     .awaiting
                     .iter()
                     .find(|(_, (child_id, _))| *child_id == child.id)
                     .map(|(node, _)| node.clone())
-                    .expect("a frame below the root is awaited");
-                let outs = self
-                    .stack
-                    .last_mut()
-                    .expect("a parent frame")
+                    .expect("the call that was awaited");
+                let outs = self.frames[&parent_id]
                     .awaiting
-                    .remove(&call_node)
+                    .get(&call_node)
                     .expect("the call that was awaited")
-                    .1;
+                    .1
+                    .clone();
+                self.frames
+                    .get_mut(&parent_id)
+                    .expect("the parent frame")
+                    .awaiting
+                    .remove(&call_node);
                 // The child frame was popped above, so the parent is the root
                 // exactly when one frame is left.
-                let at_root = self.stack.len() == 1;
-                let parent = self.stack.last_mut().expect("the parent frame");
+                let at_root = self.frames.len() == 1;
+                let parent = self.frames.get_mut(&parent_id).expect("the parent frame");
                 // The call node is written in the parent's graph, so that is
                 // where its line comes from — a failure of the call itself
                 // ("the body produced no `out`") has to say where to look.
@@ -1361,7 +1363,7 @@ impl Instance {
                 } => {
                     let out = value;
                     if trace {
-                        let depth = self.stack.len().saturating_sub(1);
+                        let depth = self.frames.len().saturating_sub(1);
                         println!("{}{} ({}) -> {}", "  ".repeat(depth), name, op, out);
                     }
                     if idx == 0 {
@@ -1423,7 +1425,7 @@ impl Instance {
                         }
                         promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
                     }
-                    if self.stack.len() > 1000 {
+                    if self.frames.len() > 1000 {
                         return Err(format!(
                             "`{op}` went more than 1000 frames deep; the recursion is not terminating"
                         ));
@@ -1438,7 +1440,7 @@ impl Instance {
                     );
                     let f = self.frame_mut(idx);
                     f.awaiting.insert(name.clone(), (id, body.outs.clone()));
-                    self.stack.push(child);
+                    self.frames.insert(id, child);
                 }
             }
         }
