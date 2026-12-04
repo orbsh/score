@@ -1,6 +1,6 @@
 # 0015 — 帧是图上的节点，不是栈上的层
 
-**状态**：在用（2026-12-04）。**日期**：2026-12-03（2026-12-04 补：逐帧试算落地，两宿主对照测试未写）。**前置**：[0012](0012-a-run-is-an-instance-of-phases.md)（阶段与步）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（图不替代栈机）、[0014](0014-a-container-is-one-step.md)（容器一件步）。
+**状态**：在用（2026-12-04）。**日期**：2026-12-03（2026-12-04 补：逐帧试算与两宿主对照测试落地）。**前置**：[0012](0012-a-run-is-an-instance-of-phases.md)（阶段与步）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（图不替代栈机）、[0014](0014-a-container-is-one-step.md)（容器一件步）。
 
 ## 背景
 
@@ -12,9 +12,9 @@
 
 ## 已落地与未落地
 
-**已落地**：`Instance` 持 `BTreeMap<FrameId, Frame>`（`0382a1d`）；帧按 id 寻址，不再用栈位置（`318f623`）；`awaiting` 按子帧 id 记录，一个父帧可欠多笔（`8622026`）；`Frame.pending` 并入 `awaiting`（`8622026`）；一帧同时只交出一张阶段表（`73ee33d`）；`claim` 转不出来时报带状态的错误而不挂死（`f40a9ed`）；journal 条目带 `frame` 键，续跑按键重放、不再设 cursor（`8622026`）。逐帧试算（2026-12-04）：`claim` 按 id 轮扫所有帧（`sweep` / `moved` 两个字段，一轮没人动才结束），父帧不再被调用挡住；判「谁是根帧」改按帧号（`parent_id == 0`），不再按「弹掉子帧后只剩一帧」——多个调用同时在外时那条判据会漏写调用回归的 journal 条目；`drive` 收尾排空 `pending`，run 的最后一件是调用回归时条目也进得了文件；`--trace` 的缩进改由 `Frame.depth` 承载（活着的帧数不再是调用深度）。
+**已落地**：`Instance` 持 `BTreeMap<FrameId, Frame>`（`0382a1d`）；帧按 id 寻址，不再用栈位置（`318f623`）；`awaiting` 按子帧 id 记录，一个父帧可欠多笔（`8622026`）；`Frame.pending` 并入 `awaiting`（`8622026`）；一帧同时只交出一张阶段表（`73ee33d`）；`claim` 转不出来时报带状态的错误而不挂死（`f40a9ed`）；journal 条目带 `frame` 键，续跑按键重放、不再设 cursor（`8622026`）。逐帧试算（2026-12-04）：`claim` 按 id 轮扫所有帧（`sweep` / `moved` 两个字段，一轮没人动才结束），父帧不再被调用挡住；判「谁是根帧」改按帧号（`parent_id == 0`），不再按「弹掉子帧后只剩一帧」——多个调用同时在外时那条判据会漏写调用回归的 journal 条目；`drive` 收尾排空 `pending`，run 的最后一件是调用回归时条目也进得了文件；`--trace` 的缩进改由 `Frame.depth` 承载（活着的帧数不再是调用深度）。两宿主对照测试（见「验收」）：串行宿主一次只持一张阶段表、立刻交回；并行宿主同时持两张、把步拿到别的线程上算、按算完的顺序交回——两边写下的条目集合相同，两份文件各自重放到「没有可发火的」。
 
-**未落地**：两宿主对照测试（见「验收」）；`claim` 的每帧一轮只看一次与 HEAD 的 `fired_in_pass` 两段式是绑在一起的——收敛要等一轮空扫，删掉那段延迟会让子帧提前收敛（`the body produced no out`）。
+**未落地**：`claim` 的每帧一轮只看一次与 HEAD 的 `fired_in_pass` 两段式是绑在一起的——收敛要等一轮空扫，删掉那段延迟会让子帧提前收敛（`the body produced no out`）。
 
 ## 裁决
 
@@ -45,9 +45,9 @@
 
 ## 验收
 
-**已落地，可跑**：`cargo test` 全绿（188 + 29 + 14 + 14 + 9 + 6 + 3 + 3 + 2）。咬住本轮改动的那几条：`every_prefix_of_a_journal_resumes_to_the_same_end`（五份程序 × 每个前缀，剩哪些发火当集合比）、`a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet`（`collect` 欠的批还在队列里）、`a_name_reads_the_last_value_and_an_edge_queues_every_one`（名字是取样、边是排队，让位规则后行为不变）、`a_journal_is_the_whole_run_when_a_call_comes_back_last`（run 的最后一件是调用回归时文件仍完整）。46 例对照：stdout 44 例逐字节相同，`visitor` 只换序，`roll` 是 `rand`；journal 8 例不同（顺序与 `seq`），都落在上面「后果」那两类里。
+**已落地，可跑**：`cargo test` 全绿（189 + 29 + 14 + 14 + 9 + 6 + 3 + 3 + 2）。咬住本轮改动的那几条：`two_hosts_write_the_same_journal_and_both_resume`（本条的验收：串行宿主与「两张表同时在手、别的线程上算、倒序交回」的宿主，条目集合相同、两份文件各自重放到没有可发火的）、`every_prefix_of_a_journal_resumes_to_the_same_end`（五份程序 × 每个前缀，剩哪些发火当集合比）、`a_resume_keeps_the_arrivals_a_batch_had_not_taken_yet`（`collect` 欠的批还在队列里）、`a_name_reads_the_last_value_and_an_edge_queues_every_one`（名字是取样、边是排队，让位规则后行为不变）、`a_journal_is_the_whole_run_when_a_call_comes_back_last`（run 的最后一件是调用回归时文件仍完整）。46 例对照：stdout 44 例逐字节相同，`visitor` 只换序，`roll` 是 `rand`；journal 8 例不同（顺序与 `seq`），都落在上面「后果」那两类里。
 
-**未落地**：两个宿主跑同一张图（串行宿主每次只 claim 一张、立刻交回；并行宿主同时 claim 多帧，在不同线程上算完再交回），两边的 journal **条目集合相同**，各自都能 `resume` 到同一状态。写这条测试前先记下前提：条目集合相同只在程序不把「同一槽在两次按名读取之间被写了几次」当信息时成立；要让它无条件成立，得让 `Entry` 连「这次读到的戳」一起记下，那是格式版本 3 的事，本轮没做。
+**这条验收的边界**：「条目集合相同」在**同一份调度**下无条件成立；换宿主时前提是程序不把「同一槽在两次按名读取之间被写了几次」当信息。要让它在任何调度下都成立，得让 `Entry` 连「这次读到的戳」一起记下（格式版本 3）——本轮算过，代价是格式升级而收益只在这类程序上，没做。
 
 ## 排除的替代
 

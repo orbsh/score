@@ -5906,3 +5906,96 @@ fn a_journal_is_the_whole_run_when_a_call_comes_back_last() {
         again.order
     );
 }
+
+/// A host in ADR-0015's sense: it takes phase tables out of the instance and
+/// hands the answers back. `parallel` is the only difference — how many tables
+/// it holds at once, and whether the steps are answered somewhere else.
+fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
+    let methods = std::sync::Arc::new(score_core::Methods::std());
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        methods,
+        0,
+    )
+    .expect("instance");
+    let mut wrote: Vec<exec::Entry> = Vec::new();
+    loop {
+        // Serial: one table, committed before the next claim. Parallel: as many
+        // tables as the instance will hand out, which is one per runnable frame.
+        let mut out: Vec<exec::Phase> = Vec::new();
+        while let Some(phase) = inst.claim().expect("claim") {
+            out.push(phase);
+            if !parallel || out.len() >= 2 {
+                break;
+            }
+        }
+        if out.is_empty() {
+            break;
+        }
+        let answered: Vec<(exec::Phase, Vec<Option<Value>>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = out
+                .into_iter()
+                .map(|phase| {
+                    scope.spawn(move || {
+                        let values = phase
+                            .steps()
+                            .iter()
+                            .map(|step| Some(step.value().expect("a step's value")))
+                            .collect();
+                        (phase, values)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("a worker")).collect()
+        });
+        // Committed in the reverse of the order they were answered: which worker
+        // finished first is not something the journal promises.
+        for (phase, values) in answered.into_iter().rev() {
+            inst.submit_values(phase, values, false, &mut |e: &exec::Entry| {
+                wrote.push(e.clone());
+            })
+            .expect("submit");
+        }
+    }
+    wrote
+}
+
+#[test]
+fn two_hosts_write_the_same_journal_and_both_resume() {
+    // ADR-0015's acceptance: two hosts run the same graph — one holds a single
+    // phase table at a time, the other holds several and answers their steps on
+    // other threads — and what they write down is the same set of firings, out
+    // of which either file resumes to nothing left to fire.
+    let g = build(include_str!("../../../examples/visitor.score"));
+    let serial = host(&g, false);
+    let parallel = host(&g, true);
+    assert_eq!(serial.len(), 8, "eight firings on either host");
+
+    let key = |e: &exec::Entry| {
+        (
+            e.frame,
+            e.node.clone(),
+            e.op.clone(),
+            e.port.clone(),
+            e.value.to_string(),
+        )
+    };
+    let mut a: Vec<_> = serial.iter().map(key).collect();
+    let mut b: Vec<_> = parallel.iter().map(key).collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b, "the same entries, whatever order they were written in");
+
+    for written in [&serial, &parallel] {
+        let text = journal::write(g.fingerprint(), written);
+        let back = journal::read(&text).expect("read");
+        let again =
+            exec::resume(&g, false, &back.entries, &BTreeMap::new(), 0).expect("resume");
+        assert!(
+            again.entries.is_empty(),
+            "a finished journal resumes to nothing, and this one fired {:?}",
+            again.order
+        );
+    }
+}
