@@ -1947,21 +1947,20 @@ fn every_prefix_of_a_journal_resumes_to_the_same_end() {
             assert_eq!(r.waiting, full.waiting, "{name}: waiting after {k} firings");
             assert_eq!(r.skipped, full.skipped, "{name}: skipped after {k} firings");
             // and fires exactly what the full run fired from there on
-            let fired = |es: &[exec::Entry]| -> Vec<(String, String, String, Value)> {
+            let fired = |es: &[exec::Entry]| -> Vec<String> {
                 es.iter()
-                    .map(|e| {
-                        (
-                            e.node.clone(),
-                            e.op.clone(),
-                            e.port.clone(),
-                            e.value.clone(),
-                        )
-                    })
+                    .map(|e| format!("{} {} {} {:?}", e.node, e.op, e.port, e.value))
                     .collect()
             };
+            // The same firings, in whatever order the resumed host happens to
+            // make them: a resume does not pick up inside the pass its
+            // predecessor stopped in, and the language does not promise an order
+            // within a phase (ADR-0012 §3). What it promises is the same work.
+            let (mut mine, mut theirs) = (fired(&r.entries), fired(&full.entries[k..]));
+            mine.sort();
+            theirs.sort();
             assert_eq!(
-                fired(&r.entries),
-                fired(&full.entries[k..]),
+                mine, theirs,
                 "{name}: what is left to fire after {k} firings"
             );
             // the count the command line prints is the run's own, so a resumed

@@ -763,21 +763,10 @@ pub fn resume_with_live(
     for e in entries {
         replay(&shared, &mut f, e)?;
     }
-    // A resume carries on inside the pass it stopped in, not at the top of a new
-    // one. A pass fires nodes in order, and that order is what keeps a node that
-    // has just fired from firing again before the node behind it reads the value
-    // it left. Start the pass over and the producer runs ahead: `batch` fires its
-    // second batch before `print` reads the first, and the print is gone. The
-    // journal says where the run stopped, so it also says where the pass had got
-    // to.
-    if let Some(last) = entries.last()
-        && let Some(i) = g.nodes.iter().position(|n| n.name == last.node)
-    {
-        f.cursor = i + 1;
-        // The pass has already fired something, so reaching the end of the graph
-        // wraps it into the next pass instead of reading as converged.
-        f.fired_in_pass = true;
-    }
+    // No cursor to set: `replay` already put back what each node fired with and
+    // what it read, so a node the journal covers cannot fire again. Where the
+    // host stopped in its pass is not information the next host needs — and
+    // after a parallel run there is no such place to point at.
     Instance::with_frame(shared, f, seq_base).run(trace, Some(on_entry))
 }
 
