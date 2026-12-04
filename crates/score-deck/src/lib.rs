@@ -12,6 +12,8 @@
 //! ([ADR-0002](../../docs/adr/0002-deck-one-crate-two-hosts.md) §后果).
 //!
 //! Nothing here knows about the executor: whoever produced the log is irrelevant.
+//! `follow` is the one exception, and it is named after its job: it starts a run
+//! and hands the firings over, so that a window can watch instead of replay.
 
 pub mod deck;
 pub mod draw;
