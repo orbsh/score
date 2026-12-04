@@ -1074,6 +1074,21 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// A frame by id, not by position: position is a stack accident.
+    fn frame(&self, id: usize) -> &Frame {
+        self.stack
+            .iter()
+            .find(|f| f.id == id)
+            .expect("a frame the run knows")
+    }
+
+    fn frame_mut(&mut self, id: usize) -> &mut Frame {
+        self.stack
+            .iter_mut()
+            .find(|f| f.id == id)
+            .expect("a frame the run knows")
+    }
+
     /// A run about to start: one frame, holding what the entry was given.
     pub fn new(
         root: Arc<Graph>,
@@ -1158,13 +1173,13 @@ impl Instance {
     /// waiting on its body.
     pub fn claim(&mut self) -> Result<Option<Phase>, String> {
         loop {
-            let idx = self.stack.len() - 1;
-            resolve_parked(&mut self.stack[idx])?;
+            let idx = self.stack.last().map(|f| f.id).expect("the root frame");
+            resolve_parked(self.frame_mut(idx))?;
             let mut steps = Vec::new();
-            let mut from = self.stack[idx].cursor;
+            let mut from = self.frame_mut(idx).cursor;
             loop {
                 let found = {
-                    let f = &self.stack[idx];
+                    let f = self.frame(idx);
                     next_action(f, &self.root, from)?
                 };
                 let Some((at, action)) = found else {
@@ -1178,19 +1193,19 @@ impl Instance {
                 steps.push(Step {
                     frame: idx,
                     action,
-                    g: Arc::clone(&self.stack[idx].g),
-                    methods: Arc::clone(&self.stack[idx].methods),
+                    g: Arc::clone(&self.frame(idx).g),
+                    methods: Arc::clone(&self.frame(idx).methods),
                 });
                 if waits {
                     break;
                 }
             }
             if !steps.is_empty() {
-                self.stack[idx].cursor = from;
+                self.frame_mut(idx).cursor = from;
                 return Ok(Some(Phase { steps }));
             }
             // Nothing this frame can do: the same transitions a single pass made.
-            if !self.stack[idx].fired_in_pass {
+            if !self.frame_mut(idx).fired_in_pass {
                 if idx == 0 {
                     return Ok(None);
                 }
@@ -1203,7 +1218,7 @@ impl Instance {
                     .last()
                     .and_then(|p| p.waiting_on)
                     .expect("a frame below the root is awaited");
-                debug_assert_eq!(waiting, self.stack.len());
+                debug_assert_eq!(waiting, child.id);
                 let call_node = self
                     .stack
                     .last()
@@ -1283,8 +1298,8 @@ impl Instance {
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
             } else {
-                self.stack[idx].cursor = 0;
-                self.stack[idx].fired_in_pass = false;
+                self.frame_mut(idx).cursor = 0;
+                self.frame_mut(idx).fired_in_pass = false;
             }
             continue;
         }
@@ -1340,15 +1355,15 @@ impl Instance {
                     drain,
                 } => {
                     let out = value;
-                    let f = &mut self.stack[idx];
                     if trace {
-                        println!("{}{} ({}) -> {}", "  ".repeat(idx), name, op, out);
+                        let depth = self.stack.len().saturating_sub(1);
+                        println!("{}{} ({}) -> {}", "  ".repeat(depth), name, op, out);
                     }
                     if idx == 0 {
                         self.seq += 1;
                         let e = Entry {
                             seq: self.seq,
-                            frame: f.id,
+                            frame: idx,
                             node: name.clone(),
                             op: op.clone(),
                             port: slot.1.clone(),
@@ -1357,6 +1372,7 @@ impl Instance {
                         sink(&e);
                         self.entries.push(e);
                     }
+                    let f = self.frame_mut(idx);
                     f.values.insert(slot.clone(), out.clone());
                     *f.stamps.entry(slot.clone()).or_insert(0) += 1;
                     f.fired.insert(name.clone(), marks);
@@ -1395,7 +1411,7 @@ impl Instance {
                         seed_child.insert((node.clone(), port.clone()), v);
                     }
                     {
-                        let f = &mut self.stack[idx];
+                        let f = self.frame_mut(idx);
                         f.pending = Some((name.clone(), marks));
                         if let Some(ins) = ins_of(&f.g, &op, &f.methods) {
                             mark_consumed(&name, &ins, &f.stamps, &mut f.consumed);
@@ -1413,11 +1429,10 @@ impl Instance {
                         id,
                         Arc::clone(&body.graph),
                         &seed_child,
-                        Arc::clone(&self.stack[idx].methods),
+                        Arc::clone(&self.frame(idx).methods),
                     );
-                    let at = self.stack.len();
-                    let f = &mut self.stack[idx];
-                    f.waiting_on = Some(at);
+                    let f = self.frame_mut(idx);
+                    f.waiting_on = Some(id);
                     f.owed = body.outs.clone();
                     self.stack.push(child);
                 }
