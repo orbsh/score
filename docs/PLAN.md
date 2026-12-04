@@ -168,9 +168,12 @@
 - 条件永不失败的环（service run）未做；1000 帧、100 万次发火、1024 个排队值是安全网，不是设计目标。落点见 [adr/0012](adr/0012-a-run-is-an-instance-of-phases.md) §5：`more` 可以为真，护栏不再充当「不收敛」的判定。
 - `collect` 的入口用名字给（`collect(n: 5, x: a)`）时它永远攒不满：名字读的是源槽的当前值，不是一次到达，所以 `x` 上没有排队可攒。而 `waiting:` 数的是槽位与队列，于是这个节点既不报「缺几个」、也不被 `waiting:` 提到，整趟只报 `ok`。两种修法：`validate` 拒（`collect` 的入口必须是一条边），或让 `waiting` 说出真原因（「`x` 由名字给，名字只读一次」）。
 
-## 计划（未实施）
+## 机制（已落地）
 
-- **一次运行是一个实例，按阶段交出步骤**（裁决 [adr/0012](adr/0012-a-run-is-an-instance-of-phases.md)，取代 [adr/0004](adr/0004-the-execution-point-is-replaceable.md) 的「执行点可替换」——那一层不再做）。今天 `drive` 是一个跑到静止的 loop：控制状态（帧栈、`seq`、`fires`、sink）是局部变量，`next_action` 每趟只取一个动作，容器是嵌套 `run_from`，一次 `map` 发火里是一整段不可打断的时间。改成：一次运行是 `Instance`（帧栈、values/stamps/backlog/consumed/fired/parked、`seq`、sink、阶段号），`begin_phase()` 扫 frontier、每节点最多取一个步（`Step` 是值，不带 `&mut`），worker `claim()` 取步、`submit()` 把 `Outcome` 放进自己的槽，`commit()` 单线程合并：投递、压帧、消耗 `collect`/`zip` 的队列、写一批 entry、给出 `PhaseStatus { yields, returned, more }`。三件难事各有落点：(i) 趟内顺序 → `commit` 按（阶段号，表下标）合并，与今天一趟一遍相同；(ii) 守卫是运行期依赖（[100](ideas/100-a-guard-is-a-dependency.md)）→ 守卫只读阶段开始时的值，点到本阶段成员就进下一阶段；(iii) `Entry.seq` → 在 `commit` 时按同一顺序赋值，物理执行顺序不影响它，resume 与指纹照旧。`cursor` / `fired_in_pass` 退役：「本趟不再发火」变成「一个阶段内每节点一个步」，「要不要再来一趟」变成「`begin_phase` 还找不找得到步」。**并行与分布不在 score 里**：score 只给取步、交回、合并三个动作，谁跑步、跑几个、在不在同一台机器，是宿主的策略；工作节点只算值（图由二进制格式整张带过去），确定性留在 `commit`。**容器是一件步**（[adr/0014](adr/0014-a-container-is-one-step.md)）：`map`/`filter`/`any`/`all`/`sort_by`/`group_by`/`fold` 都不再展开成元素帧，它们是一件 fire 步，`eval_node` 把带子图的节点交给 `run_container`，值在这件步被合并时算出；`Elements`/`spawn`/`assemble`/`Caller::Element` 已删（`b43ddfa`）。`--trace` 因此每容器一行。`PhaseKind` 随之取消：`any` 的提前收手是宿主对一件步的策略，不是语言。**帧之间才并行**（[adr/0015](adr/0015-a-frame-waits-it-does-not-block.md)，逐帧试算 2026-12-04 已落地）：`call` 不再阻塞父帧——父帧在 `awaiting` 里记下欠哪几个输出槽就继续跑自己的节点；`claim` 按帧号轮扫所有帧（一轮每帧各看一次，一轮没人动才结束）。与它一起落的四条：判根帧按帧号（`parent_id == 0`，原来按「只剩一帧」判，多个调用同时在外时会漏写调用回归的 journal 条目）；`claim` 直接拿 sink（调用回归的条目当场写下；原来先进 `pending`、靠下一次 `submit` 送出去，宿主自驱循环时就会漏）；`--trace` 缩进改用 `Frame.depth`；生产者在「能发火的按名读者」读走值之前不许再发（replay 靠重算读到的戳，重算要求槽里的值还在）。已落地：`claim()`、`submit()`、`submit_values()`、`Step::value()`、`Phase::steps()/nodes()`；`seq` 在 `submit` 时按交回顺序赋。
+这一节原先叫「计划（未实施）」，写的机制如今都在代码里；保留原文是为了留下「为什么是这个形状」。
+
+
+- **一次运行是一个实例，按阶段交出步骤**（裁决 [adr/0012](adr/0012-a-run-is-an-instance-of-phases.md)，取代 [adr/0004](adr/0004-the-execution-point-is-replaceable.md) 的「执行点可替换」——那一层不再做）。一次运行是 `Instance`（帧表 `BTreeMap<FrameId, Frame>`、values/stamps/backlog/consumed/fired/awaiting、`seq`、sink）：`claim()` 扫帧、每帧每轮最多取一个步（`Step` 是值，不带 `&mut`），`submit()`/`submit_values()` 把结果放进自己的槽，合并时投递、压帧、消耗 `collect`/`zip` 的队列、把 entry 交给 sink。原来的形状是 `drive` 一个跑到静止的 loop、控制状态全是局部变量，那条路已经没有了。三件难事各有落点：(i) 趟内顺序 → `commit` 按（阶段号，表下标）合并，与今天一趟一遍相同；(ii) 守卫是运行期依赖（[100](ideas/100-a-guard-is-a-dependency.md)）→ 守卫只读阶段开始时的值，点到本阶段成员就进下一阶段；(iii) `Entry.seq` → 在 `commit` 时按同一顺序赋值，物理执行顺序不影响它，resume 与指纹照旧。`cursor` / `fired_in_pass` 已退役：「本趟不再发火」现在就是一个阶段内每节点一个步，「要不要再来一趟」就是 `claim` 还找不找得到步。**并行与分布不在 score 里**：score 只给取步、交回、合并三个动作，谁跑步、跑几个、在不在同一台机器，是宿主的策略；工作节点只算值（图由二进制格式整张带过去），确定性留在 `commit`。**容器是一件步**（[adr/0014](adr/0014-a-container-is-one-step.md)）：`map`/`filter`/`any`/`all`/`sort_by`/`group_by`/`fold` 都不再展开成元素帧，它们是一件 fire 步，`eval_node` 把带子图的节点交给 `run_container`，值在这件步被合并时算出；`Elements`/`spawn`/`assemble`/`Caller::Element` 已删（`b43ddfa`）。`--trace` 因此每容器一行。`PhaseKind` 随之取消：`any` 的提前收手是宿主对一件步的策略，不是语言。**帧之间才并行**（[adr/0015](adr/0015-a-frame-waits-it-does-not-block.md)，逐帧试算 2026-12-04 已落地）：`call` 不再阻塞父帧——父帧在 `awaiting` 里记下欠哪几个输出槽就继续跑自己的节点；`claim` 按帧号轮扫所有帧（一轮每帧各看一次，一轮没人动才结束）。与它一起落的四条：判根帧按帧号（`parent_id == 0`，原来按「只剩一帧」判，多个调用同时在外时会漏写调用回归的 journal 条目）；`claim` 直接拿 sink（调用回归的条目当场写下；原来先进 `pending`、靠下一次 `submit` 送出去，宿主自驱循环时就会漏）；`--trace` 缩进改用 `Frame.depth`；生产者在「能发火的按名读者」读走值之前不许再发（replay 靠重算读到的戳，重算要求槽里的值还在）。已落地：`claim()`、`submit()`、`submit_values()`、`Step::value()`、`Phase::steps()/nodes()`；`seq` 在 `submit` 时按交回顺序赋。
 
 - **journal 的存储后端**（裁决 [adr/0006](adr/0006-the-journal-store-is-an-interface.md)）：接口已落地，读写都走 `Recorder`（`begin` / `save` 一批 / `load` 整份；只读打开是 `journal::File::read`，命令行的 `--resume` 就走它）。今天只有文件一个后端，自带的二进制格式（`SCRJ`）加指纹头。候选是 okm-series 这类时序存储，但 journal 的读法是「从头重放到 seq」，不是时间窗口查询；要存的是结构化 `Value`，不是数值列。判据三条：(a) 追加写、(b) 带指纹头与版本号、(c) 一条 run 一个名字（原第四条「按 seq 读回任一前缀」删了：`resume` 要重放全部，没有消费方）。满足就够接，不满足就造一个类似的。
 
@@ -185,6 +188,15 @@
 
 - **`fold` 的体对不上累加器、`group_by` 的元素类型，两处「声明了却没兑现」**：`ops::body_type("fold")` 说的是 `T`（累加器的那个类型），但 `validate` 那条检查跳过了含变量的要求——变量要先有 env 才能变具体，而 env 只有实参给得出。现在 `types::body_want` 先把节点自己的实参按表绑一遍（`bind_vars`）、再 `subst`：`fold(acc: 0, f: 把 Int 累成 Text 的体)` 在读程序时报 `` `t` (fold) needs a body that leaves Int, and `joins` leaves Text ``，与 `filter` 那条同一个句子、同一处检查。绑不出来的仍是 `Dyn`，`Dyn` 不向体提任何要求——这是「只有值才能揭穿」那一类留下的口子，不是遗漏。`group_by` 同批改表：`List<T> → List<Record>`（每条带 key 与 items，元素类型来自接到的列表），原先 `List<Dyn>` 让它后面接的 def 一律绑不上 `T`。守它的是 `what_a_container_s_body_leaves_is_read_before_the_run` 里 fold 那一段与 `group_by` 两段（`groups` 的类型等于 `List<Record>`、`map(f: 读组的 def)` 照旧得到 `List<Int>`）。
 - **台账改到终态**：`docs/PLAN.md` 的现状段（`Ty` 的清单、`get` 读 record、空表、`map`/`group_by` 的类型、和类型的消费方式、前向引用那一条）原先还写着 `Any`、`match`、以及「`map` 的类型写进 `node_tys`」，与代码不符；这批一句句改成终态（`Dyn`、`Var(name)`、`|=` 分派、表里 `T`/`U`）。台账段里的 `Any` 是当时修了什么，不动。
+
+## 未实施
+
+- **挂起点**（ADR-0001 §5、ADR-0013:78、PLAN 上面 §异步）：`Answer::{Value, Pending}` 与 `resume_value(run, token, value)`；今天宿主等待要占一个线程，`ctx.invoke` 就是这么做的。语言不变 async——run 本来就是一个带 journal 的状态机，`Pending` 只是多一个看得见的状态。
+- **service run**（ADR-0012 §5）：回边条件永不失败的环现在是「三条护栏把它报成故障」（100 万次发火 / 1000 帧 / 1024 个排队值）。要做的是生命周期：取消、不收敛是正常终态、日志轮转与压实、背压。
+- **deck 的三件**（ADR-0002 §验收）：浏览器 canvas 宿主；`n`/`e` 建节点与建边（端口优先级那一半没做）；实时跟随——引擎侧的交 entry 回调已在，差 deck 把布局与 transport 改成能追加。
+- **okm 的源汇、查询层、压实**：文档写得清楚，先不做。
+- **ADR-0013 的判据实验**：有人提「把别的语言编译成图」时，先跑那个比例再谈实现。
+- **`collect` 用名字给入口时永远攒不满**（见「已知缺口」）：`validate` 拒，或让 `waiting:` 说出真原因。两种都还没做。
 
 ## 验收总览
 
