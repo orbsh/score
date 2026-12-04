@@ -5850,7 +5850,7 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
     )
     .expect("instance");
     let mut mine = Vec::new();
-    while let Some(phase) = host.claim(false).expect("claim") {
+    while let Some(phase) = host.claim().expect("claim") {
         let values: Vec<Option<Value>> = phase
             .steps()
             .iter()
