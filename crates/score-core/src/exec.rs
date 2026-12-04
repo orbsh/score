@@ -256,9 +256,6 @@ struct Frame {
     consumed: BTreeMap<(String, String), u64>,
     fired: BTreeMap<String, Vec<u64>>,
     seeded: BTreeSet<String>,
-    /// A call or a container this frame fired and is waiting on: its node name
-    /// and the marks it fired with. The node is neither done nor re-fireable
-    /// until then.
     /// Arrivals whose port is a decision the run cannot make yet: an arm's
     /// condition reads a node that has not produced a value. The value waits
     /// here — on the edge, where the condition lives — until every arm out of
@@ -271,7 +268,9 @@ struct Frame {
     fired_in_pass: bool,
     /// Calls this frame has fired that have not come back: the call node, the
     /// frame running it, and the output slots it owes. A frame may owe several —
-    /// nothing here says a call has to block the caller.
+    /// nothing here says a call has to block the caller. A node is neither done
+    /// nor re-fireable while this frame owes it: the marks it fired with are the
+    /// key a returning value is matched against.
     awaiting: BTreeMap<usize, Owed>,
     /// How many calls deep this frame is: the root is 0. A frame's place in the
     /// call chain, not how many frames happen to be alive — those part company
