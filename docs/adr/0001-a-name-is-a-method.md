@@ -62,9 +62,9 @@ Methods::new()
 - `interface::{Param, Interface}` + `to_json_schema()` / `to_tool_calls(&[Interface])`：调用方描述自己带来什么（名字、参数类型、返回、描述），渲染成 JSON Schema 或函数调用形状。库函数，解释器从不读。
 - `Value::from_json(&str)` / `to_json()`：非 Rust 宿主交出/收回 JSON 文本。浮点按名拒绝（语言只有整数）。
 
-### 5. 异步：语言不变 async（未落地）
+### 5. 异步：语言不变 async（已落地，2026-12-04）
 
-今天宿主可以阻塞（载体在阻塞线程上跑，`ctx.invoke` 就这么做）。下一步是 `Answer::{Value, Pending}` + `resume_value(run, token, value)`：run 带 token 停下、进 journal，答案回来再续（记录形状与终态见 [0016](0016-a-firing-is-not-always-a-value.md)）。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。
+`MethodTable::invoke` 答 `Answer::{Value, Pending { key }}`；`Pending` 让这一步交一条 `Park` 记录并停在那里，宿主用 `Instance::answer(token, value, …)`（库面）或 `score run --resume <j> --answer <token>=<v>`（命令行面）把值送回来，值落在节点自己的槽上，run 接着走。token 是 `Park` 的 `seq`，所以一份日志能重放出同一次等待而不必再问方法（记录形状与终态见 [0016](0016-a-firing-is-not-always-a-value.md)）。语言不变 async——它是被同步载体嵌入的库，而 run 本来就是带 journal 的状态机，`Pending` 只是多一个**看得见**的状态。宿主自己阻塞（载体在阻塞线程上跑）仍然可以，那是它的选择，不是引擎的要求。
 
 ### 6. 接口的导出（2026-12-02 补充）
 

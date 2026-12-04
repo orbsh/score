@@ -1,6 +1,6 @@
 # 0016 — 一次发火不总是一条值：四种记录，两种终态
 
-**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。`yield` 已落：算子、`Yield` 记录、`scope`（根 / 调用的父链），以及容器体里的一批（体的 `yield` 攒成一条 `Yield`，值是 list，随容器的唯一一次发火出去——见 ADR-0012 §1）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝（等）。`yield` 已落：算子、`Yield` 记录、`scope`（根 / 调用的父链），以及容器体里的一批（体的 `yield` 攒成一条 `Yield`，值是 list，随容器的唯一一次发火出去——见 ADR-0012 §1）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
 
 ## 背景
 
