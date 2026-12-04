@@ -25,10 +25,9 @@ pub trait Recorder {
 
 原先写的是 `append(entry)` / `read_prefix(seq)` / `header()`——那是从引擎看过去的三个动作。落地的形状把「谁写」交给宿主（引擎只把 entry 交出来），并且 `save` 收一批而不是一条：一个阶段本来就在 `commit` 里合并（[0012](0012-a-run-is-an-instance-of-phases.md)），批就是后端的 flush 单位；单条落盘的实现里循环即可。
 
-### 2. 判据：四条，缺一不接
+### 2. 判据：三条，缺一不接
 
 - **追加写**：跑起来时逐条落，不必等跑完（这也是「崩溃可救」的前置，见下）。
-- **按 seq 全序读回任一前缀**：`read_prefix(n)` 必须等于前 n 条，顺序与写入一致。
 - **带指纹头与版本号**：指纹不符要能拒绝；版本号决定怎么读。
 - **一条 run 一个名字**：前缀就是 key 的前缀，不需要在库里做关联查询。
 
@@ -39,8 +38,9 @@ pub trait Recorder {
 ## 后果
 
 - 时序库的强项（时间窗口、聚合、压缩）在这里大多用不上；它若同时满足全序前缀读，可以接，但不会因为「是时序库」而接。
-- 接口一立，「逐条落盘」与「崩溃可救」变成同一个改动：`exec` 把 entry 交出来（回调），store 追加。那一步 PLAN 已记为未做。
-- 后端的差异只体现在 append 的成本与 read_prefix 的延迟；语义（顺序、指纹、版本）由接口与测试钉住。
+- 「逐条落盘」与「崩溃可救」是同一个改动，已落地：`claim`/`submit` 把每条 entry 直接交给 sink，记录器当场追加。读侧同样走接口——命令行的 `--resume` 用 `journal::File::read`（只读，不建不截断）调 `Recorder::load`，不再绕过它直接读字节。
+- `fsync` 按时间窗而不是按批发：`sync_all` 在这块盘上约 375µs，对「一个阶段只发一次 `lit`」的运行等于把 run 的成本翻倍（21 条的 `sundry`：2.8ms → 11.3ms）。取 50ms 的窗口——写过的批先进页缓存（进程被杀一条不丢），最多每 50ms 强制落盘一次（`SYNC_EVERY`），实测回到 3.2ms。整机掉电最多丢最后 50ms 的发火，这是明写的取舍。
+- 后端的差异只体现在追加与整份读回的成本上；语义（顺序、指纹、版本）由接口与测试钉住。判据里原有一条「按 seq 读回任一前缀」删了：`resume` 必须重放全部条目，没有任何消费方要前缀读，留着是空承诺（`load` 交回整份，`File` 也是整份 `fs::read`）。
 
 ## 不做
 
@@ -51,7 +51,7 @@ pub trait Recorder {
 ## 验收
 
 - 现在：文件实现全部测试（续跑、截断、版本号、指纹不符、`collect` 半批）继续绿。
-- 接口已落地，两条新测试在 `crates/score-core/tests/engine.rs`：`a_silent_recorder_keeps_nothing`（同样的 run，entry 一条不少，记录器交回 `None`）、`a_file_recorder_keeps_the_run_and_gives_it_back`（头带指纹、逐条相同、换一个指纹被 `check` 拒）。
+- 接口已落地，三条测试在 `crates/score-core/tests/engine.rs`：`a_silent_recorder_keeps_nothing`（同样的 run，entry 一条不少，记录器交回 `None`）、`a_file_recorder_keeps_the_run_and_gives_it_back`（头带指纹、逐条相同、换一个指纹被 `check` 拒）、`a_file_opened_for_reading_gives_the_journal_back_and_nothing_else`（只读打开不建文件、不截断、写进去被拒，路径不存在时拒绝而不是当空日志）。
 - 后端可换的验收仍欠一条：okm-series 实现接上之后，同一个 run 从两个后端读回来逐条相同。
 
 ## 相关记录

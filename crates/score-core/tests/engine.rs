@@ -245,7 +245,7 @@ fn a_silent_recorder_keeps_nothing() {
 #[test]
 fn a_file_recorder_keeps_the_run_and_gives_it_back() {
     let mut g = sum();
-    let path = std::env::temp_dir().join(format!("score-journal-{}.jsonl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("score-journal-{}.scrj", std::process::id()));
     let path_text = path.to_str().expect("a utf-8 path").to_string();
     let mut file = journal::File::create(&path_text).expect("a path in the temp dir");
     file.begin(g.fingerprint(), &BTreeMap::new())
@@ -270,12 +270,52 @@ fn a_file_recorder_keeps_the_run_and_gives_it_back() {
         Some(g.fingerprint()),
         "the header names the program"
     );
-    assert_eq!(loaded.entries, run.entries, "one line per firing, in order");
+    assert_eq!(loaded.entries, run.entries, "one record per firing, in order");
     assert!(loaded.check(g.fingerprint()).is_ok());
     let other = g.fingerprint() ^ 1;
     assert!(
         loaded.check(other).is_err(),
         "a journal of another program is not a prefix of this run"
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+/// Reading a journal goes through the recorder too. A file opened for reading
+/// neither creates nor truncates the path, and saving through it is refused
+/// rather than dropped — a resume must not be able to write over what it is
+/// about to replay.
+#[test]
+fn a_file_opened_for_reading_gives_the_journal_back_and_nothing_else() {
+    let g = sum();
+    let path = std::env::temp_dir().join(format!("score-journal-r-{}.scrj", std::process::id()));
+    let text = path.to_str().expect("a utf-8 path").to_string();
+    std::fs::remove_file(&path).ok();
+
+    let mut missing = journal::File::read(&text);
+    match missing.load() {
+        Err(e) => assert!(
+            e.contains("cannot read"),
+            "a file that is not there is refused, not read as nothing: {e}"
+        ),
+        Ok(_) => panic!("an absent path is not an empty journal"),
+    }
+    assert!(!path.exists(), "opening for reading creates nothing");
+
+    let mut file = journal::File::create(&text).expect("a path in the temp dir");
+    file.begin(g.fingerprint(), &BTreeMap::new()).expect("a header");
+    drop(file);
+
+    let mut reader = journal::File::read(&text);
+    let loaded = reader.load().expect("no read error").expect("a journal");
+    assert_eq!(loaded.graph, Some(g.fingerprint()), "the header survives");
+    assert!(loaded.entries.is_empty(), "a header is the whole file so far");
+    assert!(
+        reader.save(&[]).is_err(),
+        "a reader has nowhere to put an entry"
+    );
+    assert!(
+        !std::fs::read(&text).expect("still there").is_empty(),
+        "and it did not truncate the file it read"
     );
     std::fs::remove_file(&path).ok();
 }

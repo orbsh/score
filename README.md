@@ -56,12 +56,12 @@ Yes, with conditions.
 
 ## How fast
 
-Four layers. The magnitudes are estimates, not measurements:
+Four layers. The magnitudes are estimates, except the journal row, which is measured on this machine:
 
 | layer | cost | what it is |
 | --- | --- | --- |
 | dispatch | sub-microsecond per step | table-driven, one dispatch, one readiness check; 10^6 steps/s and up in theory |
-| journal | 50–500µs per entry on NVMe | the real floor: 2k–20k steps/s; a spinning disk drops it to 200–2k; batched by wave, 10k–100k+ |
+| journal | ~20µs per batch to the page cache, ~375µs per fsync (XFS, NVMe) | a batch is a phase; the file is forced to disk at most every 50ms, so a run pays one fsync at the start and then about one per 50ms — 50–500µs per entry is what syncing every one costs |
 | inside a node | tens of ns to µs | in-process Rust; a compacted pure region is the same order (`85`) |
 | an outside call | ms to s | decides the real throughput; a wait suspends and costs nothing — no thread, no memory |
 

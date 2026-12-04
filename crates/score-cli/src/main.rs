@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use score_core::{
     Graph, Value, codec, collections, exec, interface, journal, validate,
 };
+use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
 const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
@@ -256,17 +257,17 @@ fn main() -> ExitCode {
             let mut done: Vec<exec::Entry> = Vec::new();
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
-                let bytes = match std::fs::read(path) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!("cannot read {path}: {e}");
+                // Read through the recorder, not around it: a journal is whatever
+                // a backend hands back, and the file is today's only backend.
+                let mut from = journal::File::read(path);
+                let loaded = match from.load() {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        eprintln!("bad journal {path}: it is empty");
                         return ExitCode::FAILURE;
                     }
-                };
-                let loaded = match journal::read(&bytes) {
-                    Ok(v) => v,
                     Err(e) => {
-                        eprintln!("bad journal {path}: {e}");
+                        eprintln!("{e}");
                         return ExitCode::FAILURE;
                     }
                 };

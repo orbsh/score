@@ -802,10 +802,20 @@ pub trait Recorder {
     fn load(&mut self) -> Result<Option<Journal>, String>;
 }
 
-/// The file backend: JSON Lines, the format this tool reads and writes.
+/// The file backend: the binary record this tool reads and writes.
+/// How long a written batch may sit in the page cache before it is forced to
+/// disk. A process that is killed loses nothing that reached the kernel — the
+/// flush is enough for that — so this window is about the machine going down,
+/// and it is a window on purpose: `sync_all` costs ~375µs on this disk, which
+/// against a phase that fires a `lit` is most of the run. Fifty milliseconds
+/// bounds both the loss and the price.
+const SYNC_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
 pub struct File {
     path: std::path::PathBuf,
     out: Option<std::fs::File>,
+    /// When the file was last forced to disk, for `SYNC_EVERY`.
+    since_sync: Option<std::time::Instant>,
     /// The interning table, kept across saves: a name is written once per run,
     /// not once per batch.
     state: Out,
@@ -824,8 +834,21 @@ impl File {
         Ok(File {
             path: std::path::PathBuf::from(path),
             out: Some(out),
+            since_sync: None,
             state: Out::new(),
         })
+    }
+
+    /// Open for reading only. A `--resume` wants what is already on disk and
+    /// nothing else: opening this way neither creates nor truncates, and saving
+    /// through it is refused rather than silently dropped.
+    pub fn read(path: &str) -> Self {
+        File {
+            path: std::path::PathBuf::from(path),
+            out: None,
+            since_sync: None,
+            state: Out::new(),
+        }
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -833,10 +856,15 @@ impl File {
         let out = self
             .out
             .as_mut()
-            .ok_or_else(|| "the journal file was closed".to_string())?;
+            .ok_or_else(|| "this recorder was opened for reading, so it has nothing to save".to_string())?;
         out.write_all(bytes)
             .and_then(|_| out.flush())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if self.since_sync.is_none_or(|t| t.elapsed() >= SYNC_EVERY) {
+            out.sync_all().map_err(|e| e.to_string())?;
+            self.since_sync = Some(std::time::Instant::now());
+        }
+        Ok(())
     }
 
     /// Whatever the encoder has ready, on its way to the file in one write.
@@ -863,8 +891,13 @@ impl Recorder for File {
     fn load(&mut self) -> Result<Option<Journal>, String> {
         match std::fs::read(&self.path) {
             Ok(bytes) if bytes.is_empty() => Ok(None),
-            Ok(bytes) => read(&bytes).map(Some),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(bytes) => read(&bytes)
+                .map(Some)
+                .map_err(|e| format!("bad journal {}: {e}", self.path.display())),
+            // A path that is not there is not "nothing saved yet": the file
+            // backend writes a header before the first entry, so a run it kept
+            // is never an absent file. `None` is for a file that exists and is
+            // empty, which is what a store with nothing in it looks like.
             Err(e) => Err(format!("cannot read {}: {e}", self.path.display())),
         }
     }
