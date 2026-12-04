@@ -2165,7 +2165,8 @@ hits -> len -> print
     }
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let table = score_core::Methods::std().layer(Echo(seen.clone()));
-    let run = exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("with a layer");
+    let run =
+        exec::run_with_methods(&mut g, false, &BTreeMap::new(), &table).expect("with a layer");
     assert_eq!(
         run.values.get(&("n".to_string(), "out".to_string())),
         Some(&Value::Int(3)),
@@ -5830,4 +5831,36 @@ fn a_parameter_carries_its_sentence_and_its_default() {
         "{json}"
     );
     assert!(!json.contains("{,\"") && !json.contains("{,"), "{json}");
+}
+
+#[test]
+fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
+    // The point of `claim`/`submit_values`: the values may come from anywhere —
+    // here from the same thread, in a worker pool from many — and the journal is
+    // still the serial one.
+    let src = include_str!("../../../examples/containers.score");
+    let g = build(src);
+    let serial = exec::run(&g, false).expect("serial run");
+
+    let mut host = exec::Instance::new(
+        std::sync::Arc::new(g),
+        &BTreeMap::new(),
+        std::sync::Arc::new(score_core::Methods::std()),
+        0,
+    )
+    .expect("instance");
+    let mut mine = Vec::new();
+    while let Some(phase) = host.claim(false).expect("claim") {
+        let values: Vec<Option<Value>> = phase
+            .steps()
+            .iter()
+            .map(|s| s.value().map(Some))
+            .collect::<Result<_, _>>()
+            .expect("an answer");
+        host.submit_values(phase, values, false, &mut |e: &exec::Entry| {
+            mine.push(e.clone())
+        })
+        .expect("submit");
+    }
+    assert_eq!(serial.entries, mine);
 }

@@ -1601,15 +1601,33 @@ impl Instance {
         trace: bool,
         sink: &mut dyn FnMut(&Entry),
     ) -> Result<(), String> {
+        let n = phase.steps.len();
+        self.submit_values(phase, vec![None; n], trace, sink)
+    }
+
+    /// Merge a phase whose steps someone else answered: `values[i]` is the value
+    /// of `steps[i]`, or `None` to let this call compute it. A worker pool fills
+    /// the vector with what its threads returned; a serial host passes `None`
+    /// everywhere and gets the same journal.
+    pub fn submit_values(
+        &mut self,
+        phase: Phase,
+        values: Vec<Option<Value>>,
+        trace: bool,
+        sink: &mut dyn FnMut(&Entry),
+    ) -> Result<(), String> {
         // Whatever the transitions before this phase wrote down goes out first:
         // a container that fired while the phase was being collected is earlier
         // than anything the phase itself fires.
         for e in self.pending.drain(..) {
             sink(&e);
         }
-        for step in phase.steps {
+        for (i, step) in phase.steps.into_iter().enumerate() {
             let idx = step.frame;
-            let value = step.value()?;
+            let value = match values.get(i) {
+                Some(Some(v)) => v.clone(),
+                _ => step.value()?,
+            };
             let action = step.action;
             match action {
                 Action::Fire {
