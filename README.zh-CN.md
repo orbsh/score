@@ -93,7 +93,7 @@ cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow     
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # 不开窗，同一张图画成文件
 ```
 
-一次 run 对外说两种话：`print` 在发火时写一行；`yield` 把一条值交给起这个 run 的人，而这条值照常沿边往下走——第二个门不是第二个出口，`def` 的出口仍是一个。两种都进记录：宿主拿到的是 `Run.yields`，journal 里是 `Yield` 记录，`score run` 印 `yield: <value>`。容器的体不是帧，所以体里的 `yield` 是拒绝而不是悄悄丢掉——它的记录还没有地方可去。
+一次 run 对外说两种话：`print` 在发火时写一行；`yield` 把一条值交给起这个 run 的人，而这条值照常沿边往下走——第二个门不是第二个出口，`def` 的出口仍是一个。两种都进记录：宿主拿到的是 `Run.yields`，journal 里是 `Yield` 记录，`score run` 印 `yield: <value>`。容器仍是一件步，所以体里的 `yield` 不会一个元素一条地出去：它们攒成一批，随容器那唯一一次发火一起交出（`examples/yield.score` 印 `yield: [0, 1, 2]`）。
 
 引擎的输入面是图，不是文本。`compile` 把它写出来——`SCRG`、一个版本号、然后是图本身——每条命令都按文件的前四个字节决定怎么读：那四个就是图、走解码，别的都是文本、走读入。字节里带的是程序本身和它写在哪几行上（所以报文照样点得出行号），不带检查器算出来的类型，因为读的时候会重算一遍。同一个程序与它的字节指纹相同，所以无论从哪一面跑，日志都对得上。
 

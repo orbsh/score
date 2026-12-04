@@ -1,7 +1,9 @@
-# 中间结果出得去：yield 把一条值交给外面，值本身照常往下走，def 的出口仍是一个
+# 中间结果出得去：yield 把值交给外面，值本身照常往下走，def 的出口仍是一个
+# 容器里的体不是帧，所以那一层的 yield 攒成一批，随容器的唯一一次发火出来
 def scan(x: Int) -> (out: Int) {
   y = yield(v: x)
   out = add(a: y, b: 1)
 }
-r = scan(x: 20)
-print(value: r)
+xs = range(n: 3)
+seen = map(xs: xs, f: scan)
+print(value: seen)

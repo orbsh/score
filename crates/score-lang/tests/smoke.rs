@@ -5877,7 +5877,7 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
         let values: Vec<Option<Answer>> = phase
             .steps()
             .iter()
-            .map(|s| s.value().map(Some))
+            .map(|s| s.value().map(|p| Some(p.answer)))
             .collect::<Result<_, _>>()
             .expect("an answer");
         host.submit_values(phase, values, false, &mut |r: &journal::Record| {
@@ -5978,7 +5978,7 @@ fn host(g: &Graph, parallel: bool) -> Vec<exec::Entry> {
                         let values = phase
                             .steps()
                             .iter()
-                            .map(|step| Some(step.value().expect("a step's value")))
+                            .map(|step| Some(step.value().expect("a step's value").answer))
                             .collect();
                         (phase, values)
                     })
@@ -6240,20 +6240,57 @@ fn a_yielded_value_is_a_record_and_a_replay_puts_it_back() {
     assert_eq!(again.yields[0].value, Value::Int(3));
 }
 
-/// A body is not a frame, and its records are thrown away: a yield there would
-/// vanish, so it is refused where it fires.
+/// A body is not a frame, so what it yields cannot leave one element at a time:
+/// the container is one step, and the yields come out as one batch with that
+/// one firing (ADR-0014).
 #[test]
-fn a_step_inside_a_container_body_cannot_yield() {
+fn a_container_hands_its_bodys_yields_out_as_one_batch() {
     let g = build(concat!(
-        "def one(x: Int) -> (out: Int) {\n",
-        "  out = yield(v: x)\n",
+        "def scan(x: Int) -> (out: Int) {\n",
+        "  y = yield(v: x)\n",
+        "  out = add(a: y, b: 1)\n",
+        "}\n",
+        "xs = range(n: 3)\n",
+        "ys = map(xs: xs, f: scan)\n",
+    ));
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(
+        run.values.get(&("ys".to_string(), "out".to_string())),
+        Some(&Value::List(vec![
+            Value::Int(1),
+            Value::Int(2),
+            Value::Int(3)
+        ])),
+        "the container's own value is unchanged"
+    );
+    assert_eq!(
+        run.yields.len(),
+        1,
+        "one firing, one batch: {:?}",
+        run.yields
+    );
+    assert_eq!(
+        run.yields[0].value,
+        Value::List(vec![Value::Int(0), Value::Int(1), Value::Int(2)]),
+        "every element's yield, in element order"
+    );
+    assert_eq!(
+        run.yields[0].scope,
+        journal::Scope::Root,
+        "the batch leaves with the container's step, which is in the root frame"
+    );
+}
+
+/// Nothing yielded, nothing to hand out: a batch is not an empty list.
+#[test]
+fn a_container_that_yields_nothing_hands_nothing_out() {
+    let g = build(concat!(
+        "def twice(x: Int) -> (out: Int) {\n",
+        "  out = add(a: x, b: x)\n",
         "}\n",
         "xs = range(n: 2)\n",
-        "ys = map(xs: xs, f: one)\n",
+        "ys = map(xs: xs, f: twice)\n",
     ));
-    let e = exec::run(&g, false).expect_err("a body cannot yield");
-    assert!(
-        e.contains("cannot yield inside a container body"),
-        "the refusal says why: {e}"
-    );
+    let run = exec::run(&g, false).expect("run");
+    assert!(run.yields.is_empty(), "nothing was yielded: {:?}", run.yields);
 }

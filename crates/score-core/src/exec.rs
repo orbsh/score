@@ -674,7 +674,7 @@ fn eval_node(
     node: &Node,
     inputs: &BTreeMap<String, Value>,
     subs: &BTreeMap<String, SubGraph>,
-) -> Result<Answer, String> {
+) -> Result<Produced, String> {
     if !subs.is_empty() {
         let borrowed: BTreeMap<&str, &SubGraph> =
             subs.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -682,18 +682,28 @@ fn eval_node(
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        return run_container(&node.op, &borrowed, &borrowed_inputs, methods).map(Answer::Value);
+        let (v, batch) = run_container(&node.op, &borrowed, &borrowed_inputs, methods)?;
+        return Ok(Produced {
+            answer: Answer::Value(v),
+            batch,
+        });
     }
     if g.ctors.contains_key(&node.op) {
-        return Ok(Answer::Value(Value::Variant {
-            tag: node.op.clone(),
-            fields: inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        }));
+        return Ok(Produced {
+            answer: Answer::Value(Value::Variant {
+                tag: node.op.clone(),
+                fields: inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            }),
+            batch: None,
+        });
     }
     if g.structs.contains_key(&node.op) {
-        return Ok(Answer::Value(Value::Record(
-            inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        )));
+        return Ok(Produced {
+            answer: Answer::Value(Value::Record(
+                inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            )),
+            batch: None,
+        });
     }
     let borrowed: BTreeMap<&str, Value> = inputs
         .iter()
@@ -705,7 +715,10 @@ fn eval_node(
     // The caller places the error (the drive loop adds the node and its line), so
     // the table's own words arrive unedited — including a container's
     // "`map` on `xs[1]`", which already says where it was.
-    methods.invoke(&node.op, &borrowed)
+    methods.invoke(&node.op, &borrowed).map(|answer| Produced {
+        answer,
+        batch: None,
+    })
 }
 
 /// Start a run from values already in hand: each one goes onto its slot and
@@ -1256,11 +1269,20 @@ impl Phase {
     }
 }
 
+/// What one step produced: the value it fires with, and — when the step was a
+/// container whose body yielded — the batch those yields make. A container is
+/// one step (ADR-0014), so its body's yields leave with that one firing, as one
+/// `Yield` whose value is a list.
+pub struct Produced {
+    pub answer: Answer,
+    pub batch: Option<Value>,
+}
+
 impl Step {
     /// What this step produces, answered from the step alone — the graph, the
     /// methods and the values it was handed. A host may call this on any thread;
     /// merging the answer is `submit`'s job.
-    pub fn value(&self) -> Result<Answer, String> {
+    pub fn value(&self) -> Result<Produced, String> {
         match &self.action {
             Action::Fire {
                 name,
@@ -1270,7 +1292,10 @@ impl Step {
                 ..
             } => {
                 if let Some(batch) = batch {
-                    return Ok(Answer::Value(Value::List(batch.clone())));
+                    return Ok(Produced {
+                        answer: Answer::Value(Value::List(batch.clone())),
+                        batch: None,
+                    });
                 }
                 let node = self
                     .g
@@ -1287,7 +1312,10 @@ impl Step {
             }
             // A call and a container are not values: they change what the frame
             // is doing, and only `submit` may do that.
-            Action::Call { .. } => Ok(Answer::Value(Value::Unit)),
+            Action::Call { .. } => Ok(Produced {
+                answer: Answer::Value(Value::Unit),
+                batch: None,
+            }),
         }
     }
 
@@ -1468,6 +1496,7 @@ impl Instance {
         ports: &[String],
         drain: &Option<((String, String), usize)>,
         out: Value,
+        batch: Option<Value>,
         trace: bool,
         sink: &mut dyn FnMut(&Record),
     ) -> Result<(), String> {
@@ -1488,23 +1517,15 @@ impl Instance {
             sink(&Record::Fired(e.clone()));
             self.entries.push(e);
         }
-        // The tee's second door: a `yield` hands one copy to whoever is outside
-        // the run, and the engine is the only party that can write it down.
+        // The tee's second door, and there are two ways through it: a `yield`
+        // step hands out its own value, and a container hands out the batch its
+        // body yielded (one step, one batch — ADR-0014). The engine writes both:
+        // operators are pure, and the journal is the engine's.
         if op == "yield" {
-            if !self.wait {
-                return Err(format!(
-                    "`{name}` cannot yield inside a container body: a body is not a frame"
-                ));
-            }
-            self.seq += 1;
-            let y = Yield {
-                seq: self.seq,
-                frame: idx,
-                scope: self.scope_of(idx),
-                value: out.clone(),
-            };
-            sink(&Record::Yield(y.clone()));
-            self.yields.push(y);
+            self.yield_out(idx, out.clone(), sink);
+        }
+        if let Some(batch) = batch {
+            self.yield_out(idx, batch, sink);
         }
         deliver(self.frame_mut(idx), name, port, marks, ports, drain, &out)?;
         self.fires += 1;
@@ -1512,6 +1533,23 @@ impl Instance {
             return Err("the run passed 1,000,000 firings and nothing settled".to_string());
         }
         Ok(())
+    }
+
+    /// One value leaves the run (ADR-0012 §1). A body's run has nowhere to hand
+    /// it — its sink is a discard — so it keeps it on `Run.yields` instead, and
+    /// the container that ran it turns the lot into one batch.
+    fn yield_out(&mut self, idx: usize, value: Value, sink: &mut dyn FnMut(&Record)) {
+        self.seq += 1;
+        let y = Yield {
+            seq: self.seq,
+            frame: idx,
+            scope: self.scope_of(idx),
+            value,
+        };
+        if self.wait {
+            sink(&Record::Yield(y.clone()));
+        }
+        self.yields.push(y);
     }
 
     /// A step that fired and will have its value later (ADR-0016). Nothing is
@@ -1608,6 +1646,8 @@ impl Instance {
             &ports,
             &held.drain,
             value,
+            // An answered step is a value, not a body's yields.
+            None,
             trace,
             sink,
         )
@@ -1899,8 +1939,13 @@ impl Instance {
         }
         for (i, step) in phase.steps.into_iter().enumerate() {
             let idx = step.frame;
-            let value = match values.get(i) {
-                Some(Some(v)) => v.clone(),
+            let produced = match values.get(i) {
+                // A host that answered the step itself produced a value, not a
+                // body's yields: a container it answered hands no batch out.
+                Some(Some(v)) => Produced {
+                    answer: v.clone(),
+                    batch: None,
+                },
                 _ => step.value()?,
             };
             let action = step.action;
@@ -1916,7 +1961,7 @@ impl Instance {
                     ports,
                     drain,
                 } => {
-                    let out = match value {
+                    let out = match produced.answer {
                         Answer::Value(v) => v,
                         // The step fired and will have its value later: it
                         // leaves a park behind and nothing is delivered yet.
@@ -1934,6 +1979,7 @@ impl Instance {
                         &ports,
                         &drain,
                         out,
+                        produced.batch,
                         trace,
                         sink,
                     )?;
@@ -1987,6 +2033,31 @@ impl Instance {
     }
 }
 
+/// One element's run, with whatever its body yielded added to the batch.
+fn take_element(
+    sub: &SubGraph,
+    seed: &BTreeMap<(String, String), Value>,
+    op: &str,
+    at: usize,
+    methods: &Methods,
+    batch: &mut Vec<Value>,
+) -> Result<Run, String> {
+    let run = run_element(sub, seed, op, at, methods)?;
+    batch.extend(run.yields.iter().map(|y| y.value.clone()));
+    Ok(run)
+}
+
+/// The batch that leaves with the container's firing: nothing yielded means the
+/// container hands nothing out, which is not the same as handing out an empty
+/// list — the list is still there on `out`.
+fn with_batch(v: Value, batch: Vec<Value>) -> (Value, Option<Value>) {
+    if batch.is_empty() {
+        (v, None)
+    } else {
+        (v, Some(Value::List(batch)))
+    }
+}
+
 /// Run a template once, and say which element if it fails: a failure inside a
 /// body is about one value out of many, and "the body failed" leaves the reader
 /// to find which one.
@@ -2015,7 +2086,10 @@ fn run_container(
     subs: &BTreeMap<&str, &SubGraph>,
     inputs: &BTreeMap<&str, Value>,
     methods: &Methods,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<Value>), String> {
+    // A container is one step, so what its body yields leaves as one batch: the
+    // values, in element order, handed out with this one firing (ADR-0014).
+    let mut batch: Vec<Value> = Vec::new();
     let sub = subs
         .get("f")
         .ok_or_else(|| format!("`{op}` needs a def as `f`"))?;
@@ -2043,14 +2117,14 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at, methods)?;
+                let run = take_element(sub, &seed, op, at, methods, &mut batch)?;
                 out.push(
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
                     })?,
                 );
             }
-            Ok(Value::List(out))
+            Ok(with_batch(Value::List(out), batch))
         }
         "fold" => {
             let mut acc = inputs
@@ -2064,13 +2138,13 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at, methods)?;
+                let run = take_element(sub, &seed, op, at, methods, &mut batch)?;
                 acc =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`fold`: the body produced no `{}`", sub.output.0)
                     })?;
             }
-            Ok(acc)
+            Ok(with_batch(acc, batch))
         }
         "sort_by" => {
             // A stable sort on a key the body computes for each element: the
@@ -2082,7 +2156,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at, methods)?;
+                let run = take_element(sub, &seed, op, at, methods, &mut batch)?;
                 let k =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`sort_by`: the body produced no `{}`", sub.output.0)
@@ -2114,7 +2188,10 @@ fn run_container(
                 (Value::Text(x), Value::Text(y)) => x.cmp(y),
                 _ => std::cmp::Ordering::Equal,
             });
-            Ok(Value::List(keyed.into_iter().map(|(_, v)| v).collect()))
+            Ok(with_batch(
+                Value::List(keyed.into_iter().map(|(_, v)| v).collect()),
+                batch,
+            ))
         }
         "group_by" => {
             // Groups in the order their key first showed up, items in the
@@ -2127,7 +2204,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at, methods)?;
+                let run = take_element(sub, &seed, op, at, methods, &mut batch)?;
                 let k = run.values.get(&sub.output).cloned().ok_or_else(|| {
                     format!("`group_by`: the body produced no `{}`", sub.output.0)
                 })?;
@@ -2154,7 +2231,7 @@ fn run_container(
                     Value::Record(g)
                 })
                 .collect();
-            Ok(Value::List(out))
+            Ok(with_batch(Value::List(out), batch))
         }
         "filter" | "any" | "all" => {
             let mut kept = Vec::new();
@@ -2166,7 +2243,7 @@ fn run_container(
                 for (slot, v) in &extras {
                     seed.insert(slot.clone(), v.clone());
                 }
-                let run = run_element(sub, &seed, op, at, methods)?;
+                let run = take_element(sub, &seed, op, at, methods, &mut batch)?;
                 let v =
                     run.values.get(&sub.output).cloned().ok_or_else(|| {
                         format!("`{op}`: the body produced no `{}`", sub.output.0)
@@ -2188,9 +2265,9 @@ fn run_container(
                 }
             }
             match op {
-                "filter" => Ok(Value::List(kept)),
-                "any" => Ok(Value::Bool(any_hit)),
-                _ => Ok(Value::Bool(all_hit)),
+                "filter" => Ok(with_batch(Value::List(kept), batch)),
+                "any" => Ok(with_batch(Value::Bool(any_hit), batch)),
+                _ => Ok(with_batch(Value::Bool(all_hit), batch)),
             }
         }
         other => Err(format!("`{other}` does not run a def per element")),

@@ -1,6 +1,6 @@
 # 0016 — 一次发火不总是一条值：四种记录，两种终态
 
-**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。`yield` 落地到帧一级：算子、`Yield` 记录、`scope`（根 / 调用的父链）；容器体里的 `scope` 仍缺（体的记录不落地，那里的 `yield` 被拒，同 §9）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝。`yield` 已落：算子、`Yield` 记录、`scope`（根 / 调用的父链），以及容器体里的一批（体的 `yield` 攒成一条 `Yield`，值是 list，随容器的唯一一次发火出去——见 ADR-0012 §1）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
 
 ## 背景
 
@@ -96,9 +96,9 @@
 5. `a_step_inside_a_container_body_cannot_wait`：体里的等待被拒，理由说在话里。
 6. `two_waits_in_one_phase_are_answered_in_the_order_the_answers_come`：一相里两个节点同时挂起，答案倒着到，两个都对、互不影响。
 
-`yield` 那半边（`a_yield_leaves_the_run_and_the_value_still_flows`、`a_yield_inside_a_def_names_the_call_it_came_from`、`a_yielded_value_is_a_record_and_a_replay_puts_it_back`、`a_step_inside_a_container_body_cannot_yield`）：值既交出去又照常往下走；`scope` 是父链；记录写读回、重放不重发；体里被拒。
+`yield` 那半边（`a_yield_leaves_the_run_and_the_value_still_flows`、`a_yield_inside_a_def_names_the_call_it_came_from`、`a_yielded_value_is_a_record_and_a_replay_puts_it_back`、`a_container_hands_its_bodys_yields_out_as_one_batch`、`a_container_that_yields_nothing_hands_nothing_out`）：值既交出去又照常往下走；`scope` 是父链；记录写读回、重放不重发；容器体里的一批是一条记录、值是 list；没 yield 过就一条也没有。
 
-还没法测的：容器体里的 `scope`（`在([(调用节点, 元素下标)])` 的下标那一半），它要等体的记录进 journal。
+`在([(调用节点, 元素下标)])` 里的元素下标因此恒为 0：容器的体不成帧（ADR-0014 不动），一批就够了。
 
 ## 相关
 

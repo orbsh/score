@@ -31,7 +31,7 @@
 | 位置 | 任意帧。`Yield { scope, value }`，scope 是 `Root`，或 `在([(调用节点, 元素下标)])` 这样一条路径 |
 | 名字 | `yield` 是一个算子名，不是 `id` 加 flag（[0011](0011-a-containers-mode-is-on-the-use-site.md)：行为差异 = 名字差异） |
 
-落地时按帧记（2026-12-04）：`yield` 是 `ops` 表里的一个算子（`v: T` → `out: T`，`apply` 是恒等），`Yield` 记录由引擎写——纯函数没有 sink 可写。`scope` 由帧的父链算出来：根帧是 `Root`，`def` 的体是 `在([(调用节点, 0)])`（容器的一件步不成帧，所以元素下标暂时恒为 0）。容器体里的 `yield` 与挂起一样被拒（[0016](0016-a-firing-is-not-always-a-value.md) §9）：体的记录不落地，交出去的值会凭空消失。
+落地时按帧记（2026-12-04）：`yield` 是 `ops` 表里的一个算子（`v: T` → `out: T`，`apply` 是恒等），`Yield` 记录由引擎写——纯函数没有 sink 可写。`scope` 由帧的父链算出来：根帧是 `Root`，`def` 的体是 `在([(调用节点, 0)])`（容器的一件步不成帧，所以元素下标暂时恒为 0）。容器体里的 `yield` 不拒（2026-12-04 裁决）：容器仍是一件步（[0014](0014-a-container-is-one-step.md) 不动），体里那些 `yield` 攒成一批，随容器那唯一一次发火作为一条 `Yield` 记录交出，值是 list——一个元素一条记进 journal 会等于把容器拆成多件步。体的 run 不写 sink（它是被丢弃的），所以值先落在它的 `Run.yields` 上，由容器收拢。挂起仍然被拒（[0016](0016-a-firing-is-not-always-a-value.md) §9）：一个会等的步没法攒成一批。
 
 迭代器与异步是同一对通道的两种消费：迭代器只要 `Yield`，异步只要 `Return`。`print` 是这族算子的先例——有入参、没有出端口、发火时对外说话；`yield` 说的是**一条值**。循环语法那半个问题不在这里：[retired/66](../ideas/retired/66-iteration-protocol.md) 否决的是 `for`/`break`/迭代协议，本条接手的只是「调用的中间结果出不去」。这条通道记进 journal 的形状（`Yield` 记录、`scope` 与帧 id 的分工）见 [0016](0016-a-firing-is-not-always-a-value.md)。
 
