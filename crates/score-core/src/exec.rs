@@ -1322,9 +1322,13 @@ impl Instance {
                             .node(&call_node)
                             .map(|n| n.op.clone())
                             .unwrap_or_else(|| "call".to_string());
+                        // The frame the call node is written in — not "the root"
+                        // by assumption. Only root firings are journaled today,
+                        // so this is 0 for now; the day a nested firing is
+                        // written down, its key must already be right.
                         let e = Entry {
                             seq: self.seq,
-                            frame: 0,
+                            frame: parent_id,
                             node: call_node.clone(),
                             op: real_op,
                             port: slot.1.clone(),
