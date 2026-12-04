@@ -1161,7 +1161,28 @@ impl Instance {
     /// a host can run elsewhere. A call ends the phase: the frame that made it is
     /// waiting on its body.
     pub fn claim(&mut self) -> Result<Option<Phase>, String> {
+        let mut spins = 0usize;
         loop {
+            spins += 1;
+            if spins > 10_000 {
+                let state: Vec<String> = self
+                    .frames
+                    .iter()
+                    .map(|(id, f)| {
+                        format!(
+                            "frame {id}: awaiting {:?}, fired_in_pass {}, cursor {}",
+                            f.awaiting.keys().collect::<Vec<_>>(),
+                            f.fired_in_pass,
+                            f.cursor
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "claim cannot settle: claimed {:?}; {}",
+                    self.claimed,
+                    state.join("; ")
+                ));
+            }
             // Frames take turns in id order. A frame that owes a call is out of
             // the sweep — it cannot converge and it has nothing to fire in that
             // direction — so its callee gets the turn.
