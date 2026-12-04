@@ -229,6 +229,10 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
     }
 }
 
+/// A call this frame fired and has not heard back about: the frame running it,
+/// and the output slots it owes.
+type Owed = (usize, Vec<(String, (String, String))>);
+
 /// One frame per running graph: the top-level program, or a def body being run
 /// for a call. State that used to live per run lives per frame now, because the
 /// How many arrivals one input slot may hold behind the value its node has not
@@ -266,12 +270,10 @@ struct Frame {
     /// round — that is what keeps a ring's downstream nodes seeing each turn.
     cursor: usize,
     fired_in_pass: bool,
-    /// The frame this one is waiting on, if it fired a call: it is not runnable
-    /// until that frame converges and hands its outputs back.
-    waiting_on: Option<usize>,
-    /// The output slots the waiting frame is owed: the callee's declared outputs,
-    /// named on the call node.
-    owed: Vec<(String, (String, String))>,
+    /// Calls this frame has fired that have not come back: the call node, the
+    /// frame running it, and the output slots it owes. A frame may owe several —
+    /// nothing here says a call has to block the caller.
+    awaiting: BTreeMap<String, Owed>,
     order: Vec<String>,
     /// Who answers the steps. Carried on the frame rather than passed down every
     /// call, because a def's body runs in a frame of its own and must still see
@@ -326,8 +328,7 @@ impl Frame {
             parked: Vec::new(),
             cursor: 0,
             fired_in_pass: false,
-            waiting_on: None,
-            owed: Vec::new(),
+            awaiting: BTreeMap::new(),
             order: Vec::new(),
             methods,
         };
@@ -1212,19 +1213,25 @@ impl Instance {
                 // The frame has converged: hand each declared output to the
                 // call node that is waiting in the parent.
                 let child = self.stack.pop().expect("a child frame");
-                // The parent is the frame that was waiting on this one.
-                let waiting = self
-                    .stack
-                    .last()
-                    .and_then(|p| p.waiting_on)
-                    .expect("a frame below the root is awaited");
-                debug_assert_eq!(waiting, child.id);
+                // The parent is the frame that was waiting on this one, found by
+                // the call it owes rather than by position.
                 let call_node = self
                     .stack
                     .last()
-                    .and_then(|p| p.pending.as_ref().map(|(n, _)| n.clone()))
-                    .expect("a frame that waits fired a call");
-                let outs = self.stack.last().expect("a parent frame").owed.clone();
+                    .expect("a frame below the root has a parent")
+                    .awaiting
+                    .iter()
+                    .find(|(_, (child_id, _))| *child_id == child.id)
+                    .map(|(node, _)| node.clone())
+                    .expect("a frame below the root is awaited");
+                let outs = self
+                    .stack
+                    .last_mut()
+                    .expect("a parent frame")
+                    .awaiting
+                    .remove(&call_node)
+                    .expect("the call that was awaited")
+                    .1;
                 // The child frame was popped above, so the parent is the root
                 // exactly when one frame is left.
                 let at_root = self.stack.len() == 1;
@@ -1293,8 +1300,6 @@ impl Instance {
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
                     parent.deliver_on(&slot, &v)?;
                 }
-                parent.waiting_on = None;
-                parent.owed.clear();
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
             } else {
@@ -1432,8 +1437,7 @@ impl Instance {
                         Arc::clone(&self.frame(idx).methods),
                     );
                     let f = self.frame_mut(idx);
-                    f.waiting_on = Some(id);
-                    f.owed = body.outs.clone();
+                    f.awaiting.insert(name.clone(), (id, body.outs.clone()));
                     self.stack.push(child);
                 }
             }
