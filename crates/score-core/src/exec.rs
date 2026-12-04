@@ -273,6 +273,10 @@ struct Frame {
     /// frame running it, and the output slots it owes. A frame may owe several —
     /// nothing here says a call has to block the caller.
     awaiting: BTreeMap<usize, Owed>,
+    /// How many calls deep this frame is: the root is 0. A frame's place in the
+    /// call chain, not how many frames happen to be alive — those part company
+    /// as soon as a caller runs ahead of its callee.
+    depth: usize,
     order: Vec<String>,
     /// Who answers the steps. Carried on the frame rather than passed down every
     /// call, because a def's body runs in a frame of its own and must still see
@@ -303,6 +307,7 @@ impl Frame {
 
     fn new(
         id: usize,
+        depth: usize,
         g: Arc<Graph>,
         seed: &BTreeMap<(String, String), Value>,
         methods: Arc<Methods>,
@@ -327,6 +332,7 @@ impl Frame {
             cursor: 0,
             fired_in_pass: false,
             awaiting: BTreeMap::new(),
+            depth,
             order: Vec::new(),
             methods,
         };
@@ -400,6 +406,73 @@ pub(crate) fn is_program_op(root: &Graph, op: &str) -> bool {
         || root.ctors.contains_key(op)
         || root.structs.contains_key(op)
         || root.sigs.contains_key(op)
+}
+
+/// A node that names another node's value reads it when it fires — and a
+/// firing is a look at what is *there*, not a queue. So a producer may not
+/// replace a slot while a ready reader still owes a look at the value on it:
+/// that is how a run loses a turn, and how a journal stops describing the run
+/// (the read would have to be inferred from a slot that has already moved on).
+///
+/// The deferral is only offered to a reader that can fire now. A reader still
+/// short of another input misses the value, which is what "a name is the last
+/// value its node produced" means.
+fn defers_to_a_reader(f: &Frame, node: &Node) -> bool {
+    if node.op == "param" {
+        return false;
+    }
+    for other in &f.g.nodes {
+        if other.name == node.name || other.op == "param" {
+            continue;
+        }
+        if f.awaiting.values().any(|v| v.0 == other.name) {
+            continue;
+        }
+        let names_it = other.args.values().any(|arg| match arg {
+            Arg::Ref(src) => src == &node.name,
+            _ => false,
+        });
+        if !names_it {
+            continue;
+        }
+        let ports = ports_of(&f.g, other, &f.methods);
+        let reads = marks_of(&f.g, f, other, &ports);
+        if f.fired.get(&other.name) == Some(&reads) {
+            // Its look at this value is already taken.
+            continue;
+        }
+        if can_fire(f, other, &ports) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a node has everything it reads, with no plan to run it: the
+/// question `defers_to_a_reader` asks about someone else.
+fn can_fire(f: &Frame, node: &Node, ports: &[String]) -> bool {
+    for port in ports {
+        match node.args.get(port) {
+            Some(Arg::Lit(_)) | Some(Arg::Sub(_)) => {}
+            Some(Arg::Ref(src)) => {
+                let Some(n) = f.g.node(src) else { return false };
+                if !f.values.contains_key(&(src.clone(), n.out_port.clone())) {
+                    return false;
+                }
+            }
+            None => {
+                let slot = (node.name.clone(), port.clone());
+                if !f.values.contains_key(&slot) && ops::optional(&node.op).contains(&port.as_str())
+                {
+                    continue;
+                }
+                if !f.values.contains_key(&slot) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Action)>, String> {
@@ -488,6 +561,11 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
             }
         }
         if !ready || f.fired.get(&node.name) == Some(&marks) {
+            continue;
+        }
+        // A producer whose value a ready reader has not looked at yet goes
+        // after that reader, not before it: see `defers_to_a_reader`.
+        if defers_to_a_reader(f, node) {
             continue;
         }
         if let Some(body) = root.defs.get(&node.op) {
@@ -741,6 +819,7 @@ pub fn resume_with_live(
 ) -> Result<Run, String> {
     let shared = Arc::new(g.clone());
     let mut f = Frame::new(
+        0,
         0,
         Arc::clone(&shared),
         &BTreeMap::new(),
@@ -1054,6 +1133,11 @@ pub struct Instance {
     pending: Vec<Entry>,
     root: Arc<Graph>,
     frames: BTreeMap<usize, Frame>,
+    /// Where the current sweep has got to: frames are visited in id order, and
+    /// a sweep that moved nothing is the end of the run.
+    sweep: usize,
+    /// Whether anything fired or converged since this sweep began.
+    moved: bool,
     /// Frames whose phase table is out in a host's hands. One frame never has
     /// two: the second claim would hand out the same steps again.
     claimed: BTreeSet<usize>,
@@ -1079,7 +1163,7 @@ impl Instance {
         methods: Arc<Methods>,
         seq_base: usize,
     ) -> Result<Self, String> {
-        let mut frame = Frame::new(0, Arc::clone(&root), seed, methods);
+        let mut frame = Frame::new(0, 0, Arc::clone(&root), seed, methods);
         for (slot, v) in seed {
             frame.deliver_on(slot, v)?;
         }
@@ -1088,6 +1172,8 @@ impl Instance {
             pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
+            sweep: 0,
+            moved: false,
             claimed: BTreeSet::new(),
             seq: seq_base,
             fires: 0,
@@ -1102,6 +1188,8 @@ impl Instance {
             pending: Vec::new(),
             root,
             frames: BTreeMap::from([(frame.id, frame)]),
+            sweep: 0,
+            moved: false,
             claimed: BTreeSet::new(),
             seq: seq_base,
             fires: 0,
@@ -1148,6 +1236,14 @@ impl Instance {
         while let Some(phase) = self.claim()? {
             self.submit(phase, trace, sink)?;
         }
+        // A call that came back while the run was being collected wrote its
+        // entry down, and `submit` is where those go out. A run whose last act
+        // is a call coming back has no next `submit`, so whatever is still
+        // buffered is the tail of the journal: without this, the file stopped
+        // one entry short and a resume re-ran the call.
+        for e in self.pending.drain(..) {
+            sink(&e);
+        }
         Ok(())
     }
 
@@ -1166,29 +1262,40 @@ impl Instance {
                     .iter()
                     .map(|(id, f)| {
                         format!(
-                            "frame {id}: awaiting {:?}, fired_in_pass {}, cursor {}",
+                            "frame {id}: awaiting {:?}, cursor {}",
                             f.awaiting.keys().collect::<Vec<_>>(),
-                            f.fired_in_pass,
                             f.cursor
                         )
                     })
                     .collect();
                 return Err(format!(
-                    "claim cannot settle: claimed {:?}; {}",
+                    "claim cannot settle: claimed {:?}; sweep {}; {}",
                     self.claimed,
+                    self.sweep,
                     state.join("; ")
                 ));
             }
-            // Frames take turns in id order. A frame that owes a call is out of
-            // the sweep — it cannot converge and it has nothing to fire in that
-            // direction — so its callee gets the turn.
-            let idx = self
+            // A sweep visits every frame once, in id order. A frame that owes a
+            // call is not out of the sweep: it may have other nodes ready, and
+            // that is exactly what "a call does not block its caller" means.
+            let next = self
                 .frames
-                .iter()
-                .find(|(id, f)| f.awaiting.is_empty() && !self.claimed.contains(id))
+                .range(self.sweep..)
                 .map(|(id, _)| *id)
-                .or_else(|| self.frames.keys().next().copied())
-                .expect("the root frame");
+                .find(|id| !self.claimed.contains(id));
+            let Some(idx) = next else {
+                // Round the ring. If anything moved while it ran, go round
+                // again — and a new sweep reads each frame from its top, so a
+                // node that was not ready when the last sweep passed it gets
+                // looked at again; otherwise its frame would look converged.
+                self.sweep = 0;
+                if self.moved {
+                    self.moved = false;
+                    continue;
+                }
+                return Ok(None);
+            };
+            self.sweep = idx + 1;
             resolve_parked(self.frame_mut(idx))?;
             let mut steps = Vec::new();
             let mut from = self.frame_mut(idx).cursor;
@@ -1217,20 +1324,25 @@ impl Instance {
             }
             if !steps.is_empty() {
                 self.frame_mut(idx).cursor = from;
+                self.frame_mut(idx).fired_in_pass = true;
                 self.claimed.insert(idx);
+                self.moved = true;
                 return Ok(Some(Phase { steps }));
             }
-            // Nothing this frame can do: the same transitions a single pass made.
-            // A frame that still owes a call is not finished — it is waiting.
             if self.claimed.contains(&idx) {
                 // Its table is out: the host has it, and until it comes back
                 // this frame is neither done nor runnable.
                 continue;
             }
             if !self.frame_mut(idx).fired_in_pass {
+                // A pass from the top found nothing. Before calling the frame
+                // done, one more look: the rest of the sweep may hand it a
+                // value (a call coming back, another frame landing something),
+                // and a node the cursor went past before its value arrived has
+                // to be read from the top to be seen.
                 if !self.frame(idx).awaiting.is_empty() {
-                    // Not finished — waiting. Leave it out of this sweep and let
-                    // the frame it owes run.
+                    // Not finished — waiting on a call. The frames it owes
+                    // still get their turn in this sweep.
                     self.frame_mut(idx).fired_in_pass = true;
                     continue;
                 }
@@ -1258,9 +1370,11 @@ impl Instance {
                     .expect("the parent frame")
                     .awaiting
                     .remove(&child.id);
-                // The child frame was popped above, so the parent is the root
-                // exactly when one frame is left.
-                let at_root = self.frames.len() == 1;
+                // The parent is the frame the call was written in: the root is
+                // frame 0, not "whatever is left after the pop". A run may owe
+                // several calls at once, so "one frame left" is a stack
+                // accident, not the root.
+                let at_root = parent_id == 0;
                 let parent = self.frames.get_mut(&parent_id).expect("the parent frame");
                 // The call node is written in the parent's graph, so that is
                 // where its line comes from — a failure of the call itself
@@ -1328,11 +1442,16 @@ impl Instance {
                 }
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
+                self.moved = true;
             } else {
+                // Back to the top for another pass. This is a reason to go round
+                // the sweep again even though nothing fired in this visit: the
+                // pass the frame was in is over, and the next one may find a
+                // node whose value only arrived after the cursor went past it.
                 self.frame_mut(idx).cursor = 0;
                 self.frame_mut(idx).fired_in_pass = false;
+                self.moved = true;
             }
-            continue;
         }
     }
 
@@ -1390,7 +1509,7 @@ impl Instance {
                 } => {
                     let out = value;
                     if trace {
-                        let depth = self.frames.len().saturating_sub(1);
+                        let depth = self.frame(idx).depth;
                         println!("{}{} ({}) -> {}", "  ".repeat(depth), name, op, out);
                     }
                     if idx == 0 {
@@ -1458,8 +1577,10 @@ impl Instance {
                     }
                     let id = self.next_id;
                     self.next_id += 1;
+                    let depth = self.frame(idx).depth + 1;
                     let child = Frame::new(
                         id,
+                        depth,
                         Arc::clone(&body.graph),
                         &seed_child,
                         Arc::clone(&self.frame(idx).methods),

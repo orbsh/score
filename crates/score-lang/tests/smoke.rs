@@ -5864,3 +5864,45 @@ fn a_host_that_answers_the_steps_itself_writes_the_same_journal() {
     assert_eq!(serial.entries, mine);
 }
 
+#[test]
+fn a_journal_is_the_whole_run_when_a_call_comes_back_last() {
+    // A run's last act can be a call coming back: its output lands on the call
+    // node and nothing downstream fires. That entry was buffered until the next
+    // phase drained it, and a run with no next phase left it out of the file —
+    // the file said the run was over while the call had never been marked, so a
+    // resume re-ran it.
+    let mut g = build(concat!(
+        "def two(x: Int) -> (out: Int) {\n",
+        "  out = lit(value: 2)\n",
+        "}\n",
+        "s = lit(value: 1)\n",
+        "c = two()\n",
+        "s -[*]-> c<x|>\n",
+    ));
+    let methods = score_core::methods::Methods::std();
+    let mut wrote: Vec<exec::Entry> = Vec::new();
+    let mut keep = |e: &exec::Entry| wrote.push(e.clone());
+    let run = exec::run_from_methods_live(
+        &mut g,
+        false,
+        &BTreeMap::new(),
+        0,
+        &methods,
+        &mut keep,
+    )
+    .expect("run");
+    drop(keep);
+    assert_eq!(
+        wrote.len(),
+        run.entries.len(),
+        "the sink saw every firing the run did"
+    );
+    let text = score_core::journal::write(g.fingerprint(), &wrote);
+    let back = score_core::journal::read(&text).expect("read");
+    let again = exec::resume(&g, false, &back.entries, &BTreeMap::new(), 0).expect("resume");
+    assert!(
+        again.entries.is_empty(),
+        "a finished journal resumes to nothing, and this one fired {:?}",
+        again.order
+    );
+}

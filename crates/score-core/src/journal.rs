@@ -65,7 +65,7 @@ pub fn cut(bytes: &[u8], keep: usize) -> Vec<u8> {
 }
 
 /// A record's fields are fixed, so the file carries no field names: a firing is
-/// `seq, node, port, op, value`, in that order. The strings a program names —
+/// `seq, frame, node, port, op, value`, in that order. The strings a program names —
 /// nodes, ports, operators, record keys, variant tags — are interned: the first
 /// time one appears it is written once and given a number, and after that the
 /// record carries the number. Only the values are dynamic, so only they are
