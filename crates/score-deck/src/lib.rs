@@ -15,6 +15,7 @@
 
 pub mod deck;
 pub mod draw;
+pub mod follow;
 #[cfg(feature = "egui")]
 pub mod host_egui;
 pub mod layout;

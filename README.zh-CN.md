@@ -88,6 +88,7 @@ cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写�
 cargo run -p score-cli -- journal /tmp/run.scj        # 日志写成 JSON Lines，一次发火一行
 cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg                # 窗口：泳道、时间轴、两个游标
+cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow       # 同一个窗口，跟着运行看
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # 不开窗，同一张图画成文件
 ```
 

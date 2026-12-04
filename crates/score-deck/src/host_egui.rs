@@ -5,19 +5,26 @@
 //! and key presses into [`Command`]s. If something here needs a rule, the rule
 //! belongs in the lib.
 
+use std::sync::mpsc::Receiver;
+
 use eframe::egui;
 
 use crate::deck::{Command, Deck};
 use crate::draw::{self, search_box};
+use crate::follow::Event;
 use crate::painter::{Align, Color, Painter, Point, Rect};
 
-/// The window's state: one deck, one view switch.
+/// The window's state: one deck, one view switch, and — when the log is still
+/// being written — the channel it arrives on.
 pub struct DeckApp {
     pub deck: Deck,
     /// Track view or table view — the same log, two questions (ADR-0002 §8).
     pub table_view: bool,
     /// Which layout is on screen; `l` cycles it.
     pub layout: &'static str,
+    /// `Some` while a run is being followed. Entries are appended as they come;
+    /// the layout is derived from the log, so nothing has to be rebuilt.
+    pub following: Option<Receiver<Event>>,
 }
 
 impl DeckApp {
@@ -26,7 +33,33 @@ impl DeckApp {
             deck,
             layout: "railroad",
             table_view: false,
+            following: None,
         }
+    }
+
+    /// Watch a run instead of replaying one. Takes the receiving end of
+    /// `follow::follow`.
+    pub fn following(mut self, entries: Receiver<Event>) -> Self {
+        self.following = Some(entries);
+        self
+    }
+
+    /// Whatever has arrived since the last frame, handed to the deck one event at
+    /// a time. The rule for what an event does to the log lives in `Deck::watch`;
+    /// this is the window's half: drain, and ask to be called back for the next
+    /// firing while the run is still going.
+    fn drain(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.following.take() else {
+            return;
+        };
+        for event in rx.try_iter() {
+            if self.deck.watch(event) {
+                ctx.request_repaint();
+                return;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        self.following = Some(rx);
     }
 
     fn key(&mut self, key: &egui::Key, modifiers: egui::Modifiers) {
@@ -80,6 +113,7 @@ impl DeckApp {
 
 impl eframe::App for DeckApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.drain(ui.ctx());
         let mut keys: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
         let mut texts: Vec<String> = Vec::new();
         ui.ctx().input(|i| {

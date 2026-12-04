@@ -70,7 +70,7 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 - **工作区第一次有依赖树**：`egui`/`eframe` 与 `wasm-bindgen`/`web-sys` 都进 `score-deck`，两套 optional、按目标与 feature 选。`score-core` / `score-cli` 的 `cargo test` 仍然不联网；变的是 `--workspace` 那一层。零依赖是语言与执行器的性质，不是查看器的性质。
 - **多一份要跟的上游代码**：`rr` 是 vendored 的（MIT），上游改了不会自动来。代价认下：我们要改它的画法（加一个 `round_rect` 穿过 painter、按状态上色），而它的节点代码与配色都在手上时，这比绕一层字符串改 SVG 便宜。
 - **像素快照不可靠**：canvas 用系统字体、egui 自带字体，两边画出来不一样。断言只落在布局矩形与命令序列上，截图只当人看的参考。
-- **实时跟随的门在 deck 这一侧**：那条回调已经落了——`run_from_methods_live` / `claim(sink)` 每发一次火就把 entry 交出去，命令行拿它一行一行写盘。deck 今天只回放，是因为它自己按「整段日志」写的（布局、transport 都取一个 `&[Entry]`），不是被引擎挡住。
+- **实时跟随已在**：`deck <graph.scg> --follow` 把这次运行放到自己的线程上（`run_from_methods_live` 交出每条 entry，通道传给窗口），窗口每帧把到的那几条追加进日志。布局是从日志现算的（`Deck::layout(name)`），所以追加不需要重建任何东西；播放头只在它本来就停在末尾时跟着走，读者把游标往回拨过就不动它。跑挂了的那次把拒绝句原样放进 `message`。头像是「一张图 + 一段日志」这条边界没动：跟随只是谁在跑图。
 
 ## 不做
 
@@ -83,11 +83,12 @@ lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`�
 
 - 布局：`crates/score-deck/tests/deck.rs` 的 `the_spine_is_the_log_and_every_step_is_a_token_on_it`（`fork`：五步在一条干线上、次序即日志）、`a_ring_is_one_step_that_turned_five_times`（`acc` 一个 token、`turns == 5`）、`a_branch_hangs_its_skipped_arm_below_the_step_that_chose`（`branch`：`print_2` 挂在 `n` 下面、`print_1` 在干线上）与 `no_two_tokens_overlap`（四份示例：任意两个 token 不重叠）。
 - 命令：`search_cycles_then_commit_selects`、`search_matches_edges_by_their_two_ends`（`/` → 输入 → `Tab` → 回车）、`a_rename_is_checked_and_undo_brings_the_old_value_back`、`an_edit_the_checker_refuses_leaves_the_graph_alone`、`an_edge_can_be_re_pointed_and_the_old_value_is_kept_for_undo`（改名与改边的落法同一条路：先 `validate`，拒绝则不动，撤销靠留住上一个值）。
+- 跟随：`following_a_run_hands_over_the_firings_it_will_have`（通道上收到的发火与跑完那次的 `entries` 逐条相同、顺序相同，然后说结束）、`a_followed_run_that_fails_says_why`（bound.score 的 `no method \`recall\`` 原样交到窗口这一侧）、`a_followed_firing_lands_at_the_end_and_leaves_a_scrubbed_reader_alone`（追加到末尾；播放头只在原本停在末尾时跟随，被拨回去就不动；`Done(Err)` 落进 `message`）。窗口本身没有显示环境测不了，验的是这两层之间的那一段。
 - 换布局：`a_layout_is_swappable_by_name`（两个布局画的是同一批节点、位置不同，`next()` 轮换回到起点）与 `the_field_is_the_same_every_time`（力布局无时钟无量随机数，两次一样）。
 - 画：`drawing_has_one_token_per_step_and_a_rail_that_returns`（圆角是弧、环有回轨、`x5` 在图上）与 `the_svg_host_draws_the_same_picture_without_a_window`（同一份 `draw` 走进 SVG；无显示环境也能看）。
 - 边界：GUI 依赖是 optional——`cargo tree -p score-core -e normal | rg eframe` 与 `-p score-cli` 都是空；`cargo test -p score-core -p score-cli` 不编译 eframe；`--workspace` 那层才带 `--features egui`。
 
-未做的三件，都在这一条里写着而不假装有：浏览器 canvas 宿主；用 `n`/`e` 从搜索框新建节点与新建边（今天只做了改名与改边两端，端口优先级的那一半没做）；实时跟随（引擎侧的交 entry 回调已在，deck 仍只回放——活在这一侧）。
+未做的两件，都在这一条里写着而不假装有：浏览器 canvas 宿主；用 `n`/`e` 从搜索框新建节点与新建边（今天只做了改名与改边两端，端口优先级的那一半没做）。实时跟随已经做了，见「后果」。
 
 ## 相关记录
 

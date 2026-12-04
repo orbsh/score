@@ -342,3 +342,72 @@ fn the_field_is_the_same_every_time() {
     };
     assert_eq!(pos(&*a), pos(&*b));
 }
+
+/// Following a run hands over the same firings a finished run left behind, in the
+/// same order, and then says it is over. The window is only a reader of this.
+#[test]
+fn following_a_run_hands_over_the_firings_it_will_have() {
+    let (g, whole) = ready(RING);
+    let events = score_deck::follow::follow(g);
+    let mut got = Vec::new();
+    let mut ended = false;
+    while let Ok(event) = events.recv() {
+        match event {
+            score_deck::follow::Event::Fired(e) => got.push(e),
+            score_deck::follow::Event::Done(end) => {
+                end.expect("the run finished");
+                ended = true;
+            }
+        }
+    }
+    assert!(ended, "the channel closes after the end");
+    assert_eq!(got, whole.entries, "the same firings, in the order they fired");
+}
+
+/// A run that fails says so on the same channel, in the engine's words: a window
+/// watching a broken program has to show the refusal rather than sit blank.
+#[test]
+fn a_followed_run_that_fails_says_why() {
+    // `bound.score` calls a method the CLI's stack does not have, and
+    // `follow` builds the same stack.
+    let g = parse(include_str!("../../../examples/bound.score"));
+    let events = score_deck::follow::follow(g);
+    let mut why = None;
+    while let Ok(event) = events.recv() {
+        if let score_deck::follow::Event::Done(end) = event {
+            why = Some(end.expect_err("the run cannot finish"));
+        }
+    }
+    let why = why.expect("the channel closes after the end");
+    assert!(
+        why.contains("no method `recall`"),
+        "the refusal is the engine's own: {why}"
+    );
+}
+
+/// A firing that arrives while the window is open lands at the end of the log,
+/// and the playhead goes with it only if it was already there: scrubbing back is
+/// the reader saying where they are, and a run finishing does not move them.
+#[test]
+fn a_followed_firing_lands_at_the_end_and_leaves_a_scrubbed_reader_alone() {
+    use score_deck::follow::Event;
+    let (g, whole) = ready(RING);
+    let mut deck = Deck::new(g, Vec::new());
+    for entry in whole.entries.iter().take(3) {
+        assert!(!deck.watch(Event::Fired(entry.clone())), "not the end");
+    }
+    assert_eq!(deck.playhead, 3, "watching the end means staying at it");
+
+    deck.handle(Command::PlayheadPrev);
+    let put = deck.playhead;
+    deck.watch(Event::Fired(whole.entries[3].clone()));
+    assert_eq!(deck.playhead, put, "the cursor is the reader's");
+    assert_eq!(deck.entries.len(), 4, "the firing landed all the same");
+
+    assert!(deck.watch(Event::Done(Err("run failed: boom".into()))));
+    assert_eq!(
+        deck.message.as_deref(),
+        Some("run failed: boom"),
+        "the refusal is shown as the engine worded it"
+    );
+}

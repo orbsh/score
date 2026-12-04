@@ -96,6 +96,33 @@ impl Deck {
         Self::new(graph, run.entries.clone())
     }
 
+    /// One thing a run being followed handed over. `true` means the run is over
+    /// and there is nothing left to wait for.
+    ///
+    /// A firing lands at the end of the log. The playhead follows it only if it
+    /// was already watching the end — a reader who scrubbed back stays where they
+    /// put it, because the cursor is theirs and a run finishing is not a reason to
+    /// move it. A run that ends badly leaves its refusal in `message`, as the
+    /// engine worded it.
+    pub fn watch(&mut self, event: crate::follow::Event) -> bool {
+        match event {
+            crate::follow::Event::Fired(entry) => {
+                let watching_end = self.playhead >= self.entries.len();
+                self.entries.push(entry);
+                if watching_end {
+                    self.playhead = self.entries.len();
+                }
+                false
+            }
+            crate::follow::Event::Done(end) => {
+                if let Err(why) = end {
+                    self.message = Some(why);
+                }
+                true
+            }
+        }
+    }
+
     /// The facts every layout reads: which steps ran, which arms did not, turns.
     pub fn tracks(&self) -> crate::layout::Tracks {
         crate::layout::tracks(&self.graph, &self.entries)

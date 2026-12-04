@@ -88,6 +88,7 @@ cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the grap
 cargo run -p score-cli -- journal /tmp/run.scj        # the journal as JSON Lines, one object a firing
 cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg            # a window: lanes, time axis, two cursors
+cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow   # the same window, watching the run happen
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # no window, the same picture as a file
 ```
 
