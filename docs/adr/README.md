@@ -11,7 +11,7 @@
 | [0003](0003-the-executable-unit-is-a-graph.md) | 可执行单位是图，skill 退回为知识；三不变量：身份、检查、记录 | 在用（端到端等 gravity / k10r） |
 | [0004](0004-the-execution-point-is-replaceable.md) | 执行点可替换；并行与分布先留口，不先实现 | 被 [0012](0012-a-run-is-an-instance-of-phases.md) 取代（两口未实现，也不再实现） |
 | [0005](0005-the-engine-eats-the-graph-format.md) | 引擎只接收二进制图（唯一入口 `Graph::decode`）；`文本 → 二进制` 是外围 crate `score-lang`，依赖单向 | 在用（入口与拆分都已落地：`encode`/`decode`、`compile`、`score-lang`） |
-| [0006](0006-the-journal-store-is-an-interface.md) | journal 先定 `JournalStore` 的读写语义，后端可换；okm-series 是候选 | 在用（只有文件后端） |
+| [0006](0006-the-journal-store-is-an-interface.md) | journal 的读写先定成接口（`Recorder`：`begin`/`save` 一批/`load`），后端可换；okm-series 是候选 | 在用（只有文件后端；JSON Lines 是同一份记录的可读形态） |
 | [0007](0007-positioning-and-artifact.md) | 定位与产物：计算在节点里（能否长成通用语言是开放问题）；非对称收益；图是语义、文本是来源；本体是二进制图（编码已落地：`SCRG` + 版本 + 图，指纹从图算）；名字是 score | 在用 |
 | [0008](0008-the-shape-of-the-language.md) | 语言的形状：表面、边、def（一帧一调用）、折叠忠实、容器、类型（记录不闭环）、常量、入口与批 | 在用 |
 | [0009](0009-where-a-condition-lives.md) | 条件只有一种：边上的守卫（`[*]` 是可选兜底），能读图里任意节点的值，读不到就让这次投递停在边上等；挑值用 `select`，按和形状分派用 `x \|= Circle`；`when:` 与 `match` 已删 | 在用（惯用法目录已在 `crates/score-lang/tests/idioms.rs`） |

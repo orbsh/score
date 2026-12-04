@@ -1,10 +1,11 @@
-//! The run journal: one JSON object per firing, and the reader that turns it
-//! back into a seed for a resumed run.
+//! The run journal: a binary record of one firing per entry, the reader that
+//! turns it back into a seed for a resumed run, and the same thing as JSON
+//! Lines for reading by eye or by `jq`.
 
 use std::collections::BTreeMap;
 
 use crate::exec::Entry;
-use crate::value::Value;
+use crate::value::{Value, json_string};
 
 pub const MAGIC: &[u8; 4] = b"SCRJ";
 pub const VERSION: u8 = 2;
@@ -247,14 +248,18 @@ pub struct Journal {
     pub entries: Vec<Entry>,
 }
 
-/// The format this tool writes. The one before it is still read: its header
-/// carried no `in`, which reads as a run that was given nothing at the entry.
-/// Anything else is refused rather than replayed field by field as if the
-/// format had not moved.
 /// The reader. A journal is `MAGIC, version, fingerprint, inputs`, then one
 /// record per firing. A record says its own length, so a cut inside one is a cut
-/// firing — refused by name — rather than a run that is quietly shorter.
+/// firing — refused by name — rather than a run that is quietly shorter. A file
+/// that starts with `{` is the JSON Lines form instead: same header, same
+/// entries, one object a line.
+///
+/// This tool writes version 2 and reads version 2. Anything else is refused
+/// rather than replayed field by field as if the format had not moved.
 pub fn read(bytes: &[u8]) -> Result<Journal, String> {
+    if bytes.first() == Some(&b'{') {
+        return read_jsonl(bytes);
+    }
     let mut r = In::new(bytes);
     r.header()?;
     let graph = r.graph;
@@ -778,6 +783,116 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+}
+
+/// The same journal as JSON Lines: a header object, then one object per firing.
+/// It is the form to read by eye or hand to `jq`; every field carries its own
+/// name and no value is interned, so it costs about 3.5x the bytes. Written by
+/// `score journal`, and read back by `read` when a file starts with `{`.
+pub fn jsonl(graph: u64, inputs: &BTreeMap<String, Value>, entries: &[Entry]) -> String {
+    let mut given = String::from("{");
+    for (i, (k, v)) in inputs.iter().enumerate() {
+        if i > 0 {
+            given.push(',');
+        }
+        given.push_str(&json_string(k));
+        given.push(':');
+        given.push_str(&v.to_json());
+    }
+    given.push('}');
+    let mut out = format!("{{\"version\":{VERSION},\"graph\":\"{graph:016x}\",\"in\":{given}}}\n");
+    for e in entries {
+        out.push_str(&format!(
+            "{{\"seq\":{},\"frame\":{},\"node\":{},\"op\":{},\"port\":{},\"value\":{}}}\n",
+            e.seq,
+            e.frame,
+            json_string(&e.node),
+            json_string(&e.op),
+            json_string(&e.port),
+            e.value.to_json()
+        ));
+    }
+    out
+}
+
+/// The JSON Lines reader. A line that was cut in the middle is refused by name,
+/// the same way a cut record is: a shorter run is not the same run.
+fn read_jsonl(bytes: &[u8]) -> Result<Journal, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("this journal is not UTF-8: {e}"))?;
+    if !text.ends_with('\n') {
+        return Err(
+            "this journal stops in the middle of a line — the JSON Lines form is one object a line, and the last one was never finished".to_string(),
+        );
+    }
+    let mut lines = text.lines();
+    let head = lines.next().ok_or("this journal is empty")?;
+    let head = line_value(head).map_err(|e| format!("the header: {e}"))?;
+    let version = whole(&head, "version").map_err(|e| format!("the header: {e}"))?;
+    if version != VERSION as usize {
+        return Err(format!(
+            "this journal is version {version}, and this tool reads version {VERSION}"
+        ));
+    }
+    let graph = match head.get("graph") {
+        Some(Value::Text(t)) => u64::from_str_radix(t, 16)
+            .map_err(|_| format!("the header's `graph` is `{t}`, and a fingerprint is sixteen hex digits"))?,
+        Some(_) => return Err("the header's `graph` is not a text".to_string()),
+        None => return Err("the header has no `graph`".to_string()),
+    };
+    let inputs = match head.get("in") {
+        Some(Value::Record(m)) => m.clone(),
+        Some(_) => return Err("the header's `in` is not a record".to_string()),
+        None => BTreeMap::new(),
+    };
+    let mut entries = Vec::new();
+    for (i, line) in lines.enumerate() {
+        let firing = i + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let r = line_value(line).map_err(|e| format!("firing {firing}: {e}"))?;
+        entries.push(Entry {
+            seq: whole(&r, "seq").map_err(|e| format!("firing {firing}: {e}"))?,
+            frame: whole(&r, "frame").map_err(|e| format!("firing {firing}: {e}"))?,
+            node: named(&r, "node").map_err(|e| format!("firing {firing}: {e}"))?,
+            op: named(&r, "op").map_err(|e| format!("firing {firing}: {e}"))?,
+            port: named(&r, "port").map_err(|e| format!("firing {firing}: {e}"))?,
+            value: match r.get("value") {
+                Some(v) => v.clone(),
+                None => return Err(format!("firing {firing}: no `value`")),
+            },
+        });
+    }
+    Ok(Journal {
+        graph: Some(graph),
+        inputs,
+        entries,
+    })
+}
+
+/// One JSON Lines record, read with the same reader a `--in` value goes through:
+/// the objects in a journal are values, so there is one set of rules for both.
+fn line_value(line: &str) -> Result<BTreeMap<String, Value>, String> {
+    match value_text(line).map_err(|e| format!("not a value: {e}"))? {
+        Value::Record(m) => Ok(m),
+        _ => Err("a journal record is an object".to_string()),
+    }
+}
+
+fn whole(m: &BTreeMap<String, Value>, k: &str) -> Result<usize, String> {
+    match m.get(k) {
+        Some(Value::Int(i)) if *i >= 0 => Ok(*i as usize),
+        Some(_) => Err(format!("`{k}` is not a whole number")),
+        None => Err(format!("no `{k}`")),
+    }
+}
+
+fn named(m: &BTreeMap<String, Value>, k: &str) -> Result<String, String> {
+    match m.get(k) {
+        Some(Value::Text(t)) => Ok(t.clone()),
+        Some(_) => Err(format!("`{k}` is not a text")),
+        None => Err(format!("no `{k}`")),
     }
 }
 

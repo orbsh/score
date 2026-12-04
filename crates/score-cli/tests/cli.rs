@@ -112,6 +112,44 @@ fn a_resume_may_write_the_journal_it_read() {
     );
 }
 
+/// `journal` prints what a run wrote, in the readable form: the header, then one
+/// object a firing, and the same entries a resume sees.
+#[test]
+fn a_journal_can_be_read_as_json_lines() {
+    let path = std::env::temp_dir().join(format!("score-cli-jsonl-{}.scrj", std::process::id()));
+    let out = format!("--journal={}", path.display());
+    let program = format!("{}/../../examples/default_arm.score", env!("CARGO_MANIFEST_DIR"));
+    let (code, _, err) = run(&["run", &program, &out]);
+    assert_eq!(code, 0, "{err}");
+
+    let kept = path.to_str().expect("a utf-8 path");
+    let (code, text, err) = run(&["journal", kept]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 7, "a header and six firings:\n{text}");
+    assert!(
+        lines[0].starts_with("{\"version\":2,\"graph\":\""),
+        "the header names the format and the program: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("\"node\":\"a\"") && lines[1].contains("\"frame\":0"),
+        "a firing carries its frame and its node: {}",
+        lines[1]
+    );
+
+    // The readable form is a journal too: a resume off it does nothing.
+    let as_jsonl = path.with_extension("jsonl");
+    std::fs::write(&as_jsonl, &text).expect("write the readable form");
+    let resume = format!("--resume={}", as_jsonl.display());
+    let (code, out, err) = run(&["run", &program, &resume]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("resume: 6 entries already done"), "{out}");
+    assert!(out.contains("ok (0 steps, 2 skipped)"), "{out}");
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&as_jsonl).ok();
+}
+
 #[test]
 fn a_mistake_about_the_command_line_is_answered_before_the_file() {
     // The command used to be dispatched after the file was read and parsed, so a
@@ -694,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -702,6 +740,7 @@ fn the_help_is_the_help() {
          \x20 source    the graph again as text, not the file you gave (a program round-trips to the same graph)\n\
          \x20 run       run it; nothing is printed unless the program prints\n\
          \x20 compile   write the graph as bytes, which is what the engine reads\n\
+         \x20 journal   a journal as JSON Lines, one object a firing, for reading or for `jq`\n\
          \n\
          \x20 --in name=value    the value the entry takes, written the way a value is written:\n\
          \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\

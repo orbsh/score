@@ -1,6 +1,6 @@
 # 0006 — journal 的存储接口：先定读写语义，后选后端
 
-**状态**：在用（2026-12-02；2026-12-03 接口落地：`Recorder` + `File` + `Silent`；2026-12-04 读侧也走接口、`fsync` 落成 50ms 时间窗；okm-series 后端未做）。**日期**：2026-12-02
+**状态**：在用（2026-12-02；2026-12-03 接口落地：`Recorder` + `File` + `Silent`；2026-12-04 读侧也走接口、`fsync` 落成 50ms 时间窗、JSON Lines 作为可读形态；okm-series 后端按裁决不接）。**日期**：2026-12-02
 
 ## 背景
 
@@ -52,7 +52,7 @@ pub trait Recorder {
 
 - 现在：文件实现全部测试（续跑、截断、版本号、指纹不符、`collect` 半批）继续绿。
 - 接口已落地，三条测试在 `crates/score-core/tests/engine.rs`：`a_silent_recorder_keeps_nothing`（同样的 run，entry 一条不少，记录器交回 `None`）、`a_file_recorder_keeps_the_run_and_gives_it_back`（头带指纹、逐条相同、换一个指纹被 `check` 拒）、`a_file_opened_for_reading_gives_the_journal_back_and_nothing_else`（只读打开不建文件、不截断、写进去被拒，路径不存在时拒绝而不是当空日志）。
-- 后端可换的验收仍欠一条：okm-series 实现接上之后，同一个 run 从两个后端读回来逐条相同。
+- 后端可换的验收有一份让步版：同一个 run 写成二进制与 JSON Lines 两种形式，读回来逐条相同（`a_journal_as_json_lines_reads_back_as_the_same_run`）——JSON Lines 不是第二个后端，是同一份记录的第二种形态，但它把「entry 集合与顺序不依赖存法」钉住了。真正的第二个后端（okm-series）按 2026-12-04 的裁决先不接。
 
 ## 相关记录
 

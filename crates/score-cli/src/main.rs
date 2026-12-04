@@ -8,13 +8,13 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
+usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
@@ -22,6 +22,7 @@ usage: score <validate|graph|needs|source|run|compile> <file> [--in name=value] 
   source    the graph again as text, not the file you gave (a program round-trips to the same graph)
   run       run it; nothing is printed unless the program prints
   compile   write the graph as bytes, which is what the engine reads
+  journal   a journal as JSON Lines, one object a firing, for reading or for `jq`
 
   --in name=value    the value the entry takes, written the way a value is written:
                      \"text\", 5, [1, 2], {\"a\": 1}
@@ -156,7 +157,7 @@ fn main() -> ExitCode {
     // program the reader never asked to run.
     if !matches!(
         cmd.as_str(),
-        "validate" | "graph" | "needs" | "source" | "run" | "compile"
+        "validate" | "graph" | "needs" | "source" | "run" | "compile" | "journal"
     ) {
         eprintln!("unknown command `{cmd}`");
         return ExitCode::from(2);
@@ -166,6 +167,29 @@ fn main() -> ExitCode {
     {
         eprintln!("`{cmd}` takes no `{flag}`: it does not run the program");
         return ExitCode::from(2);
+    }
+
+    // `journal` is the one command whose file is not a program: it reads what a
+    // run wrote and prints it in the readable form, so nothing is parsed and
+    // nothing runs.
+    if cmd == "journal" {
+        let mut from = journal::File::read(path);
+        let loaded = match from.load() {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                eprintln!("bad journal {path}: it is empty");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        print!(
+            "{}",
+            journal::jsonl(loaded.graph.unwrap_or(0), &loaded.inputs, &loaded.entries)
+        );
+        return ExitCode::SUCCESS;
     }
 
     // The stack the command line runs with: the language's operators plus the

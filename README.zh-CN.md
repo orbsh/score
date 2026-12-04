@@ -85,6 +85,7 @@ cargo run -p score-cli -- graph examples/sum.score    # 清单：分段读，不
 cargo run -p score-cli -- needs examples/bound.score  # 程序要宿主提供什么，JSON
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写成字节
+cargo run -p score-cli -- journal /tmp/run.scj        # 日志写成 JSON Lines，一次发火一行
 cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg                # 窗口：泳道、时间轴、两个游标
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # 不开窗，同一张图画成文件
@@ -118,7 +119,9 @@ cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/su
 
 开关的两种写法都行——`--journal <path>` 与 `--journal=<path>`——而工具不认识的开关直接被拒，不会被当成文件名收下：一个被悄悄忽略的开关，会留下一次「看起来按要求跑了」的运行。带值的开关只带一个值：`--journal` 给两次是拒绝，不是让后一个路径赢——`--in` 拒绝同一个名字两次，也是这个理由。这四个开关属于 `run`：`graph`、`source`、`validate` 不跑程序，所以它们拒 `--trace`，而不是收下却什么都不做。`--help`（或 `-h`）把命令、开关与退出码印到 stdout 并退出 0：问一句不是错用，命令行里唯一算错用的情况是这条线没法照办——而这件事在打开文件之前就判完了，所以命令打错就按命令打错回答，而不是拿文件里恰好有什么来回答。
 
-日志是二进制的一条条记录（`SCRJ`，一次发火一条：`seq`、`node`、`port`、`op`、`value`）——`op` 就是节点携带的算子名，所以一次调用记在它的 def 名下，续跑才能拿它和图对上；字段是固定的，所以文件里不写字段名，程序用到的名字只写一次、之后按编号引用。文件头带图的指纹和这次 run 在入口拿到的值，续跑拿它拒绝另一个程序或另一次入口。
+日志是二进制的一条条记录（`SCRJ`，一次发火一条：`seq`、`frame`、`node`、`port`、`op`、`value`）——`op` 就是节点携带的算子名，所以一次调用记在它的 def 名下，续跑才能拿它和图对上；字段是固定的，所以文件里不写字段名，程序用到的名字只写一次、之后按编号引用。文件头带图的指纹和这次 run 在入口拿到的值，续跑拿它拒绝另一个程序或另一次入口。
+
+`score journal <文件>` 把同一份日志印成 JSON Lines：一行头，之后一次发火一行（`{"seq":1,"frame":0,"node":"a","op":"Ok","port":"Ok","value":…}`），适合人读或交给 `jq`。体积约为二进制的 3.8 倍——名字不压、每个字段都带着自己的名字——所以它是给人读的形态，不是 run 写下的形态。它仍然是一份日志：`--resume` 两种都收，所以可以印出来、改一改、再接着跑；一行被截断会按名字拒绝，和截断的记录一样。
 
 环的进度就在它自己的值里：回边带回来的就是状态，日志不需要为它单列一条记录。日志在中间断掉时，会有一个节点手里攥着它还没取走的到达——它的生产者比它后发火——这个节点要再发一次，所以环从停下的地方接着转，既不从头开始，也不僵在那里；哪条边上有在路上的到达，是从日志里读出来的，不是猜的：条件边只有在那一刻条件成立时才算带着它，`[*]` 边只有在兄弟条件都不成立时才算——这是一件事的两面，所以一个生产者出去的边要先一起判完，才能说其中哪条到了。完整的日志没有在路上的到达，续跑就什么也不做。
 

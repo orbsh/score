@@ -6003,3 +6003,62 @@ fn two_hosts_write_the_same_journal_and_both_resume() {
         );
     }
 }
+
+/// The journal has a readable form: same header, one object a firing, read back
+/// by the same entry point. It costs about 3.5x the bytes — nothing is interned
+/// and every field keeps its name — so the binary is what a run writes and this
+/// is what a person reads.
+#[test]
+fn a_journal_as_json_lines_reads_back_as_the_same_run() {
+    let g = build(include_str!("../../../examples/default_arm.score"));
+    let run = exec::run(&g, false).expect("a run");
+    let binary = journal::write(g.fingerprint(), &run.entries);
+    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+
+    let from_text = journal::read(text.as_bytes()).expect("the readable form reads");
+    let from_bytes = journal::read(&binary).expect("the written form reads");
+    assert_eq!(from_text.graph, Some(g.fingerprint()), "the header carries the program");
+    assert_eq!(
+        from_text.entries, from_bytes.entries,
+        "two forms of one run, the same firings value for value"
+    );
+    assert_eq!(
+        text.lines().count(),
+        run.entries.len() + 1,
+        "a header and one line per firing"
+    );
+    assert!(text.len() > binary.len(), "and it is the bigger of the two");
+
+    let again = exec::resume(&g, false, &from_text.entries, &BTreeMap::new(), 0).expect("resume");
+    assert!(again.entries.is_empty(), "a finished journal resumes to nothing");
+}
+
+#[test]
+fn a_json_line_cut_in_the_middle_is_refused_by_name() {
+    let g = build(include_str!("../../../examples/default_arm.score"));
+    let run = exec::run(&g, false).expect("a run");
+    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+    let cut = &text.as_bytes()[..text.len() - 5];
+    match journal::read(cut) {
+        Err(e) => assert!(
+            e.contains("stops in the middle of a line"),
+            "a cut line is a cut journal, not a shorter run: {e}"
+        ),
+        Ok(_) => panic!("half a line is not a journal"),
+    }
+}
+
+#[test]
+fn a_json_line_without_a_field_names_the_firing_and_the_field() {
+    let g = build(include_str!("../../../examples/default_arm.score"));
+    let run = exec::run(&g, false).expect("a run");
+    let text = journal::jsonl(g.fingerprint(), &BTreeMap::new(), &run.entries);
+    let bent = text.replacen("\"frame\":0,", "", 1);
+    match journal::read(bent.as_bytes()) {
+        Err(e) => assert!(
+            e == "firing 1: no `frame`",
+            "the complaint says which firing and which field: {e}"
+        ),
+        Ok(_) => panic!("a record missing a field is not a record"),
+    }
+}
