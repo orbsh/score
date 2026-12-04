@@ -225,17 +225,6 @@ fn admits(g: &Graph, ty: &Ty, v: &Value, path: &str) -> Result<(), String> {
     }
 }
 
-/// Where a frame hands its results. A call hands each declared output to the
-/// call node; an element of a container hands its one answer to the container,
-/// under the index it was spawned for.
-#[derive(Clone)]
-enum Caller {
-    Call {
-        node: String,
-        outs: Vec<(String, (String, String))>,
-    },
-}
-
 /// One frame per running graph: the top-level program, or a def body being run
 /// for a call. State that used to live per run lives per frame now, because the
 /// How many arrivals one input slot may hold behind the value its node has not
@@ -270,7 +259,12 @@ struct Frame {
     /// round — that is what keeps a ring's downstream nodes seeing each turn.
     cursor: usize,
     fired_in_pass: bool,
-    caller: Option<Caller>,
+    /// The frame this one is waiting on, if it fired a call: it is not runnable
+    /// until that frame converges and hands its outputs back.
+    waiting_on: Option<usize>,
+    /// The output slots the waiting frame is owed: the callee's declared outputs,
+    /// named on the call node.
+    owed: Vec<(String, (String, String))>,
     order: Vec<String>,
     /// Who answers the steps. Carried on the frame rather than passed down every
     /// call, because a def's body runs in a frame of its own and must still see
@@ -299,12 +293,7 @@ impl Frame {
         }
     }
 
-    fn new(
-        g: Arc<Graph>,
-        seed: &BTreeMap<(String, String), Value>,
-        caller: Option<Caller>,
-        methods: Arc<Methods>,
-    ) -> Self {
+    fn new(g: Arc<Graph>, seed: &BTreeMap<(String, String), Value>, methods: Arc<Methods>) -> Self {
         let values: BTreeMap<(String, String), Value> = seed.clone();
         let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut seeded: BTreeSet<String> = BTreeSet::new();
@@ -324,7 +313,8 @@ impl Frame {
             parked: Vec::new(),
             cursor: 0,
             fired_in_pass: false,
-            caller,
+            waiting_on: None,
+            owed: Vec::new(),
             order: Vec::new(),
             methods,
         };
@@ -743,7 +733,6 @@ pub fn resume_with_live(
     let mut f = Frame::new(
         Arc::clone(&shared),
         &BTreeMap::new(),
-        None,
         Arc::new(methods.clone()),
     );
     for (slot, v) in inputs {
@@ -1076,7 +1065,7 @@ impl Instance {
         methods: Arc<Methods>,
         seq_base: usize,
     ) -> Result<Self, String> {
-        let mut frame = Frame::new(Arc::clone(&root), seed, None, methods);
+        let mut frame = Frame::new(Arc::clone(&root), seed, methods);
         for (slot, v) in seed {
             frame.deliver_on(slot, v)?;
         }
@@ -1190,14 +1179,19 @@ impl Instance {
                 // The frame has converged: hand each declared output to the
                 // call node that is waiting in the parent.
                 let child = self.stack.pop().expect("a child frame");
-                let caller = child
-                    .caller
-                    .clone()
-                    .expect("a frame below the root has a caller");
-                let Caller::Call {
-                    node: call_node,
-                    outs,
-                } = caller;
+                // The parent is the frame that was waiting on this one.
+                let waiting = self
+                    .stack
+                    .last()
+                    .and_then(|p| p.waiting_on)
+                    .expect("a frame below the root is awaited");
+                debug_assert_eq!(waiting, self.stack.len());
+                let call_node = self
+                    .stack
+                    .last()
+                    .and_then(|p| p.pending.as_ref().map(|(n, _)| n.clone()))
+                    .expect("a frame that waits fired a call");
+                let outs = self.stack.last().expect("a parent frame").owed.clone();
                 // The child frame was popped above, so the parent is the root
                 // exactly when one frame is left.
                 let at_root = self.stack.len() == 1;
@@ -1265,6 +1259,8 @@ impl Instance {
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
                     parent.deliver_on(&slot, &v)?;
                 }
+                parent.waiting_on = None;
+                parent.owed.clear();
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
             } else {
@@ -1391,16 +1387,15 @@ impl Instance {
                             "`{op}` went more than 1000 frames deep; the recursion is not terminating"
                         ));
                     }
-                    let caller = Caller::Call {
-                        node: name,
-                        outs: body.outs.clone(),
-                    };
                     let child = Frame::new(
                         Arc::clone(&body.graph),
                         &seed_child,
-                        Some(caller),
                         Arc::clone(&self.stack[idx].methods),
                     );
+                    let at = self.stack.len();
+                    let f = &mut self.stack[idx];
+                    f.waiting_on = Some(at);
+                    f.owed = body.outs.clone();
                     self.stack.push(child);
                 }
             }
