@@ -141,7 +141,8 @@ fn mutate(rng: &mut Rng, src: &str) -> String {
 /// A ring is the one shape whose turns are bounded by its own guard rather than
 /// by the data, so a mutation that makes a guard always hold would run until
 /// someone stopped it. Everything else is bounded: containers by their contents,
-/// calls by the frame cap.
+/// calls by the ceilings this check asks for. The engine has none of its own
+/// (ADR-0012 §5), so a fuzzer that runs what it mutates has to ask.
 fn has_a_ring(g: &score_core::Graph) -> bool {
     let at = |name: &str| g.nodes.iter().position(|n| n.name == name);
     g.edges.iter().any(|e| match (at(&e.from.0), at(&e.to.0)) {
@@ -159,7 +160,18 @@ fn check(src: &str, what: &str) {
             // A program that passes both passes and cannot loop is one this
             // machine is willing to run, and running it is where a mistake would
             // come back as a panic rather than a message.
-            let _ = score_core::exec::run(&g, false);
+            // The ceilings are this check's, not the engine's: a mutation that
+            // recurses forever is caught by the frame limit, and one that fires
+            // forever by the step budget.
+            let _ = score_core::exec::run_limited(
+                &g,
+                false,
+                score_core::exec::Limits {
+                    frames: Some(1000),
+                    steps: Some(1_000_000),
+                    ..score_core::exec::Limits::none()
+                },
+            );
         }
     }));
     assert!(result.is_ok(), "panicked on {what}:\n---\n{src}\n---");

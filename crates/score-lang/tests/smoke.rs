@@ -180,7 +180,14 @@ fn a_recursion_with_no_arm_that_stops_is_stopped_by_its_frames() {
         "def down(n: Int) -> (out: Int) {\n  m = sub(a: n, b: 1)\n  r = down(n: m)\n  \
          out = id(v: r)\n}\nstart = lit(value: 3)\nnever = down(n: start)\n",
     );
-    let e = match exec::run(&g, false) {
+    let e = match exec::run_limited(
+        &g,
+        false,
+        exec::Limits {
+            frames: Some(1000),
+            ..exec::Limits::none()
+        },
+    ) {
         Ok(_) => panic!("a recursion with no way out must be stopped"),
         Err(e) => e,
     };
@@ -1024,7 +1031,17 @@ fn a_slot_that_no_one_drains_stops_at_its_limit() {
         src.push_str(&format!("x{i} = lit(value: {i})\nx{i} -> p<a|>\n"));
     }
     let g = build(&src);
-    let e = exec::run(&g, false).expect_err("must stop");
+    // The bound is the caller's, not the engine's (ADR-0012 §5): a host that
+    // would rather have an error than a growing queue asks for one.
+    let e = exec::run_limited(
+        &g,
+        false,
+        exec::Limits {
+            backlog: Some(exec::BACKLOG_LIMIT),
+            ..exec::Limits::none()
+        },
+    )
+    .expect_err("must stop");
     assert!(e.contains("runs ahead of its consumer"), "{e}");
 }
 
@@ -1353,18 +1370,25 @@ fn one_name_answers_for_two_shapes() {
 
 #[test]
 #[ignore = "a million firings: run it with --ignored"]
-fn a_run_that_never_settles_stops_at_a_million_firings() {
-    // The last net: a guard that always holds makes a ring that never ends, and
-    // nothing else in the runtime would stop it. Slow by nature — a million
+fn a_run_can_be_given_a_step_budget_and_stops_at_it() {
+    // The engine has no ceiling of its own (ADR-0012 §5), so a host that wants
+    // "an error rather than a hang" asks for one. Slow by nature — a million
     // firings — so it is asked for rather than paid for on every run.
     let g = build(
         "zero = lit(value: 0)\none = lit(value: 1)\ni = add(b: one)\nzero -> i<a|>\ni -[out < 100000000]-> i<a|>\np = print()\ni -[*]-> p<value|>\n",
     );
-    let e = match exec::run(&g, false) {
+    let e = match exec::run_limited(
+        &g,
+        false,
+        exec::Limits {
+            steps: Some(1_000_000),
+            ..exec::Limits::none()
+        },
+    ) {
         Ok(_) => panic!("the guard never fails, so nothing settles"),
         Err(e) => e,
     };
-    assert_eq!(e, "the run passed 1,000,000 firings and nothing settled");
+    assert_eq!(e, "the run passed the 1000000 steps it was given");
 }
 
 #[test]
@@ -1535,8 +1559,16 @@ fn a_slot_that_goes_past_its_limit_names_itself() {
 
     let past = build(&program(1026));
     // `Run` has no `Debug`, so `expect_err` is not available; the match says the
-    // same thing in the form clippy accepts.
-    let e = match exec::run(&past, false) {
+    // same thing in the form clippy accepts. The ceiling is the caller's
+    // (ADR-0012 §5): the engine has none, so this run asks for one.
+    let e = match exec::run_limited(
+        &past,
+        false,
+        exec::Limits {
+            backlog: Some(exec::BACKLOG_LIMIT),
+            ..exec::Limits::none()
+        },
+    ) {
         Ok(_) => panic!("must refuse"),
         Err(e) => e,
     };
@@ -5419,7 +5451,15 @@ fn two_calls_share_one_body() {
 fn a_def_may_call_itself() {
     let src = "def down(n: Int) -> (out: Int) {\n  less = lit(value: 0)\n  out = down(n: less)\n}\nstart = lit(value: 1)\nr = down(n: start)\n";
     let g = build(src);
-    let e = exec::run(&g, false).expect_err("an endless self-call");
+    let e = exec::run_limited(
+        &g,
+        false,
+        exec::Limits {
+            frames: Some(1000),
+            ..exec::Limits::none()
+        },
+    )
+    .expect_err("an endless self-call");
     assert!(e.contains("frames deep"), "{e}");
 }
 
@@ -6293,4 +6333,54 @@ fn a_container_that_yields_nothing_hands_nothing_out() {
     ));
     let run = exec::run(&g, false).expect("run");
     assert!(run.yields.is_empty(), "nothing was yielded: {:?}", run.yields);
+}
+
+/// A driver decides how far a run goes: the same instance, stopped where the
+/// caller asked and carried on afterwards, does what one long drive would have
+/// done. The engine has no limit of its own (ADR-0012 §5).
+#[test]
+fn a_run_stops_where_the_driver_says_and_carries_on_from_there() {
+    let g = build(concat!(
+        "zero = lit(value: 0)\n",
+        "one = lit(value: 1)\n",
+        "acc = add(b: one)\n",
+        "zero -> acc<a|>\n",
+        "acc -[out < 5]-> acc<a|>\n",
+    ));
+    let methods = score_core::Methods::std();
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(methods.clone()),
+        0,
+    )
+    .expect("an instance");
+    let mut wrote: Vec<journal::Record> = Vec::new();
+    let at_two = inst
+        .run_at_most(Some(2), false, &mut |r| wrote.push(r.clone()))
+        .expect("a stopped drive");
+    assert_eq!(at_two.fires, 2, "the caller's number is the ceiling");
+    assert!(!at_two.finished, "two firings are not the end of this ring");
+
+    // Carry on to the end from where it stopped: no restart, no replay.
+    let rest = inst
+        .run_at_most(None, false, &mut |r| wrote.push(r.clone()))
+        .expect("the rest");
+    assert!(rest.finished, "driven with no budget, the ring ends");
+
+    // The same program in one go is the same run: stopping did not change it.
+    let once = exec::run(&g, false).expect("one drive");
+    let mine: Vec<(String, Value)> = wrote
+        .iter()
+        .filter_map(|r| match r {
+            journal::Record::Fired(e) => Some((e.node.clone(), e.value.clone())),
+            _ => None,
+        })
+        .collect();
+    let theirs: Vec<(String, Value)> = once
+        .entries
+        .iter()
+        .map(|e| (e.node.clone(), e.value.clone()))
+        .collect();
+    assert_eq!(mine, theirs, "two drives, one journal");
 }

@@ -732,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -744,12 +744,13 @@ fn the_help_is_the_help() {
          \n\
          \x20 --in name=value    the value the entry takes, written the way a value is written:\n\
          \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\
-         \x20 --journal <path>   write every firing to a file\n\
+         \x20 --journal <path>   write every firing to a file (`none` writes no file)\n\
          \x20 --resume <path>    replay a journal and carry on from where it stopped\n\
          \x20 --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)\n\
+         \x20 --budget <n>       stop after `n` firings and keep the journal; no number, no stop\n\
          \x20 --trace            print each firing as it happens\n\
          \n\
-         those five belong to `run`: a command that does not run the program refuses them.\n\
+         those six belong to `run`: a command that does not run the program refuses them.\n\
          \n\
          a file that begins with `SCRG` is already a graph; anything else is text to be read.\n\
          \n\
@@ -1003,4 +1004,58 @@ fn a_journal_from_another_program_is_refused() {
     assert_eq!(code, 1);
     assert!(err.contains("was written for graph"), "{err}");
     assert!(err.contains("this program is"), "{err}");
+}
+
+/// How far a run goes is the caller's number, not the engine's (ADR-0012 §5):
+/// a program that never settles is something you can ask for, run for a while,
+/// and stop — with the journal holding what happened.
+#[test]
+fn a_budget_stops_a_run_that_would_not_stop_by_itself() {
+    let program = tmp("never.sc");
+    std::fs::write(
+        &program,
+        "zero = lit(value: 0)\none = lit(value: 1)\nacc = add(b: one)\n\
+         zero -> acc<a|>\nacc -[out >= 0]-> acc<a|>\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let journal = tmp("never.scj");
+    let journal = journal.to_str().expect("a path");
+
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--budget",
+        "5",
+        "--journal",
+        journal,
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("paused (5 firings"),
+        "the run says it paused, not that it finished: {out}"
+    );
+    // Five firings and the header: the file is the run, so far.
+    use score_core::journal::Recorder;
+    let kept = score_core::journal::File::read(journal)
+        .load()
+        .expect("read")
+        .expect("a journal")
+        .records;
+    assert_eq!(kept.len(), 5, "five firings were written");
+
+    // A budget past the end is just a run: it finishes and says so the usual way.
+    let (code, out, err) = run(&["run", &example("sum.score"), "--budget", "100"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("ok (4 steps"), "{out}");
+}
+
+/// `--journal none` is a policy, not a file called `none`: nothing is written and
+/// nothing is claimed about a journal afterwards.
+#[test]
+fn a_run_may_keep_no_journal_at_all() {
+    let (code, out, err) = run(&["run", &example("sum.score"), "--journal", "none"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("journal:"), "nothing was kept: {out}");
+    assert!(!std::path::Path::new("none").exists(), "a file called `none`");
 }

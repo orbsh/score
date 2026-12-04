@@ -263,9 +263,10 @@ type Owed = (String, Vec<u64>, Vec<(String, (String, String))>);
 /// One frame per running graph: the top-level program, or a def body being run
 /// for a call. State that used to live per run lives per frame now, because the
 /// How many arrivals one input slot may hold behind the value its node has not
-/// used yet. Past this the producer is outrunning its consumer — a rate
-/// assumption that does not hold — and the run stops rather than growing.
-const BACKLOG_LIMIT: usize = 1024;
+/// used yet, when a caller asks for a ceiling: past this the producer is
+/// outrunning its consumer. Not a limit the engine imposes — `Limits::backlog`
+/// is `None` unless the caller sets it.
+pub const BACKLOG_LIMIT: usize = 1024;
 
 /// same body can be running several times at once (recursion).
 struct Frame {
@@ -316,7 +317,12 @@ struct Frame {
 impl Frame {
     /// Hand a value to its port's arms, or park it when a condition reads a
     /// node that has not produced a value yet.
-    fn deliver_on(&mut self, src: &(String, String), v: &Value) -> Result<(), String> {
+    fn deliver_on(
+        &mut self,
+        src: &(String, String),
+        v: &Value,
+        limits: &Limits,
+    ) -> Result<(), String> {
         match choose_arms(&self.g, src, &self.values)? {
             Some(chosen) => deliver_chosen(
                 &self.g,
@@ -326,6 +332,7 @@ impl Frame {
                 &mut self.stamps,
                 &mut self.backlog,
                 &self.consumed,
+                limits,
             ),
             None => {
                 self.parked.push((src.clone(), v.clone()));
@@ -732,6 +739,20 @@ pub fn run_from(
     run_from_methods(g, trace, seed, seq_base, &Methods::std())
 }
 
+/// A run with ceilings the caller asked for (ADR-0012 §5): the engine has none
+/// of its own, so a graph that would otherwise hang is stopped by the caller's
+/// numbers, and the error names them.
+pub fn run_limited(g: &Graph, trace: bool, limits: Limits) -> Result<Run, String> {
+    let mut inst = Instance::new(
+        Arc::new(g.clone()),
+        &BTreeMap::new(),
+        Arc::new(Methods::std()),
+        0,
+    )?;
+    inst.limits(limits);
+    inst.run(trace, None)
+}
+
 /// A run with the table stack it was given: every step — an operator or
 /// something the caller brought — is answered by the first layer that claims the
 /// name. Whether every name is answered is not score's question; the caller owns
@@ -924,7 +945,7 @@ fn rebuild(
         f.values.insert(slot.clone(), v.clone());
         *f.stamps.entry(slot.clone()).or_insert(0) += 1;
         f.seeded.insert(slot.0.clone());
-        f.deliver_on(slot, v)?;
+        f.deliver_on(slot, v, &Limits::none())?;
     }
     settle_seeded(&shared, &mut f);
     let mut held: BTreeMap<u64, Held> = BTreeMap::new();
@@ -990,7 +1011,16 @@ fn replay(
                 .node(&h.node)
                 .ok_or_else(|| format!("the journal has `{}`, which is not a node", h.node))?;
             let ports = ports_of(g, node, &f.methods);
-            deliver(f, &h.node, &node.out_port, h.marks, &ports, &h.drain, &a.value)
+            deliver(
+                f,
+                &h.node,
+                &node.out_port,
+                h.marks,
+                &ports,
+                &h.drain,
+                &a.value,
+                &Limits::none(),
+            )
         }
         // A value that left the run: it goes back to the outside, not to a port.
         Record::Yield(y) => {
@@ -1064,7 +1094,7 @@ fn replay_fired(g: &Graph, f: &mut Frame, e: &Entry) -> Result<(), String> {
             q.pop_front();
         }
     }
-    f.deliver_on(&slot, &e.value)?;
+    f.deliver_on(&slot, &e.value, &Limits::none())?;
     promote(&e.node, &mut f.values, &mut f.stamps, &mut f.backlog);
     Ok(())
 }
@@ -1128,6 +1158,7 @@ fn settle_seeded(g: &Graph, f: &mut Frame) {
 /// inputs are marked read, a `collect`'s batch comes off the queue, and the value
 /// goes along the edges the guards let it through. Live firings, answers to a
 /// park, and a replay's answer all come here — one rule, three callers.
+#[allow(clippy::too_many_arguments)]
 fn deliver(
     f: &mut Frame,
     name: &str,
@@ -1136,6 +1167,7 @@ fn deliver(
     ports: &[String],
     drain: &Option<((String, String), usize)>,
     out: &Value,
+    limits: &Limits,
 ) -> Result<(), String> {
     let slot = (name.to_string(), port.to_string());
     f.values.insert(slot.clone(), out.clone());
@@ -1151,7 +1183,7 @@ fn deliver(
     }
     f.order.push(name.to_string());
     f.fired_in_pass = true;
-    f.deliver_on(&slot, out)?;
+    f.deliver_on(&slot, out, limits)?;
     promote(name, &mut f.values, &mut f.stamps, &mut f.backlog);
     Ok(())
 }
@@ -1340,6 +1372,35 @@ impl Action {
 /// the entries they produced. Everything a run needs to go on lives here, so
 /// nothing has to live on the Rust stack — that is what makes a run something a
 /// host can hold, step, or put down and pick up.
+/// What a run will not do. The engine imposes nothing of its own — how far a run
+/// goes is the caller's decision (ADR-0012 §5) — so every limit here is one a
+/// caller asked for, and none of them is on by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limits {
+    /// Stop with an error once the run has fired more than this many steps.
+    pub steps: Option<usize>,
+    /// Stop when the frame stack holds more than this many frames.
+    pub frames: Option<usize>,
+    /// How many values one input slot may hold behind the one its node used.
+    pub backlog: Option<usize>,
+}
+
+impl Limits {
+    /// Nothing: what the engine means by "no limit", and the default.
+    pub fn none() -> Self {
+        Limits::default()
+    }
+}
+
+/// Where a driver stopped. A paused run is not a failed one: `finished` is the
+/// whole difference, and `suspended` says the run is waiting rather than done.
+#[derive(Clone, Copy, Debug)]
+pub struct Progress {
+    pub fires: usize,
+    pub finished: bool,
+    pub suspended: usize,
+}
+
 pub struct Instance {
     /// The id the next frame gets. Frame 0 is the root; ids only grow.
     next_id: usize,
@@ -1360,6 +1421,8 @@ pub struct Instance {
     /// Whether a step here may wait. A container's body may not: it is not a
     /// frame, and its records have nowhere to be kept (ADR-0016 §9).
     wait: bool,
+    /// The limits this caller asked for; `Limits::none()` unless it asked.
+    limits: Limits,
     seq: usize,
     fires: usize,
     entries: Vec<Entry>,
@@ -1387,7 +1450,7 @@ impl Instance {
     ) -> Result<Self, String> {
         let mut frame = Frame::new(0, 0, Arc::clone(&root), seed, methods);
         for (slot, v) in seed {
-            frame.deliver_on(slot, v)?;
+            frame.deliver_on(slot, v, &Limits::none())?;
         }
         Ok(Instance {
             next_id: 1,
@@ -1399,6 +1462,7 @@ impl Instance {
             held: BTreeMap::new(),
             at_held: BTreeMap::new(),
             wait: true,
+            limits: Limits::none(),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1430,6 +1494,7 @@ impl Instance {
             held,
             at_held,
             wait: true,
+            limits: Limits::none(),
             seq: seq_base,
             fires: 0,
             entries: Vec::new(),
@@ -1471,6 +1536,44 @@ impl Instance {
             entries: self.entries,
             suspended,
             yields: self.yields,
+        })
+    }
+
+    /// Ask for limits. The engine has none of its own (ADR-0012 §5): a caller
+    /// that wants a ceiling says so here, and gets an error rather than a hang.
+    pub fn limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
+    /// Drive at most `budget` firings, then hand the run back. This is how a
+    /// host decides how long a run goes: `None` drives to the end (which is
+    /// `run`), a number stops where the caller asked and leaves the instance in
+    /// hand — to go on, to be dropped, or for the journal to carry.
+    pub fn run_at_most(
+        &mut self,
+        budget: Option<usize>,
+        trace: bool,
+        sink: &mut dyn FnMut(&Record),
+    ) -> Result<Progress, String> {
+        loop {
+            if let Some(budget) = budget
+                && self.fires >= budget
+            {
+                break;
+            }
+            let Some(phase) = self.claim(sink)? else {
+                return Ok(Progress {
+                    fires: self.fires,
+                    finished: self.held.is_empty(),
+                    suspended: self.held.len(),
+                });
+            };
+            self.submit(phase, trace, sink)?;
+        }
+        Ok(Progress {
+            fires: self.fires,
+            finished: false,
+            suspended: self.held.len(),
         })
     }
 
@@ -1527,10 +1630,22 @@ impl Instance {
         if let Some(batch) = batch {
             self.yield_out(idx, batch, sink);
         }
-        deliver(self.frame_mut(idx), name, port, marks, ports, drain, &out)?;
+        let limits = self.limits;
+        deliver(
+            self.frame_mut(idx),
+            name,
+            port,
+            marks,
+            ports,
+            drain,
+            &out,
+            &limits,
+        )?;
         self.fires += 1;
-        if self.fires > 1_000_000 {
-            return Err("the run passed 1,000,000 firings and nothing settled".to_string());
+        if let Some(n) = self.limits.steps
+            && self.fires > n
+        {
+            return Err(format!("the run passed the {n} steps it was given"));
         }
         Ok(())
     }
@@ -1743,7 +1858,8 @@ impl Instance {
                 return Ok(None);
             };
             self.sweep = idx + 1;
-            resolve_parked(self.frame_mut(idx))?;
+            let limits = self.limits;
+            resolve_parked(self.frame_mut(idx), &limits)?;
             let mut steps = Vec::new();
             let mut from = self.frame_mut(idx).cursor;
             loop {
@@ -1830,6 +1946,7 @@ impl Instance {
                 // several calls at once, so "one frame left" is a stack
                 // accident, not the root.
                 let at_root = parent_id == 0;
+                let limits = self.limits;
                 let parent = self.frames.get_mut(&parent_id).expect("the parent frame");
                 // The call node is written in the parent's graph, so that is
                 // where its line comes from — a failure of the call itself
@@ -1893,7 +2010,7 @@ impl Instance {
                     }
                     parent.values.insert(slot.clone(), v.clone());
                     *parent.stamps.entry(slot.clone()).or_insert(0) += 1;
-                    parent.deliver_on(&slot, &v)?;
+                    parent.deliver_on(&slot, &v, &limits)?;
                 }
                 parent.cursor = 0;
                 parent.fired_in_pass = false;
@@ -2006,9 +2123,11 @@ impl Instance {
                         }
                         promote(&name, &mut f.values, &mut f.stamps, &mut f.backlog);
                     }
-                    if self.frames.len() > 1000 {
+                    if let Some(n) = self.limits.frames
+                        && self.frames.len() > n
+                    {
                         return Err(format!(
-                            "`{op}` went more than 1000 frames deep; the recursion is not terminating"
+                            "`{op}` went more than {n} frames deep; the recursion is not terminating"
                         ));
                     }
                     let id = self.next_id;
@@ -2365,6 +2484,7 @@ fn choose_arms(
     Ok(Some(chosen))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deliver_chosen(
     g: &Graph,
     chosen: &[usize],
@@ -2373,6 +2493,7 @@ fn deliver_chosen(
     stamps: &mut BTreeMap<(String, String), u64>,
     backlog: &mut BTreeMap<(String, String), VecDeque<Value>>,
     consumed: &BTreeMap<(String, String), u64>,
+    limits: &Limits,
 ) -> Result<(), String> {
     for i in chosen {
         let edge = &g.edges[*i];
@@ -2380,9 +2501,9 @@ fn deliver_chosen(
         let used =
             consumed.get(&slot).copied().unwrap_or(0) == stamps.get(&slot).copied().unwrap_or(0);
         if values.contains_key(&slot) && !used {
-            let limit = backlog_limit(g, &slot);
+            let limit = backlog_limit(g, &slot, limits);
             let q = backlog.entry(slot.clone()).or_default();
-            if q.len() >= limit {
+            if let Some(limit) = limit.filter(|l| q.len() >= *l) {
                 return Err(format!(
                     "`{}.{}` already holds {} values its node has not used (limit {limit}): the producer runs ahead of its consumer",
                     slot.0,
@@ -2404,7 +2525,7 @@ fn deliver_chosen(
 /// makes "the condition may read another node" cost nothing in the journal: the
 /// decision is a function of the values present, and replay reproduces them in
 /// the same order.
-fn resolve_parked(f: &mut Frame) -> Result<(), String> {
+fn resolve_parked(f: &mut Frame, limits: &Limits) -> Result<(), String> {
     if f.parked.is_empty() {
         return Ok(());
     }
@@ -2420,6 +2541,7 @@ fn resolve_parked(f: &mut Frame) -> Result<(), String> {
                     &mut f.stamps,
                     &mut f.backlog,
                     &f.consumed,
+                    limits,
                 )?;
             }
             None => f.parked.push((src, v)),
@@ -2430,16 +2552,20 @@ fn resolve_parked(f: &mut Frame) -> Result<(), String> {
 
 /// A slot's bound. A `collect` that declares it wants more than the default is
 /// waiting on purpose, not falling behind, so its own `n` raises the ceiling.
-fn backlog_limit(g: &Graph, slot: &(String, String)) -> usize {
+fn backlog_limit(g: &Graph, slot: &(String, String), limits: &Limits) -> Option<usize> {
+    // No limit asked for, none given: a run that grows a queue forever is the
+    // caller's to stop, and a `collect` with an `n` asks for a different thing —
+    // how many values it means to gather, not how many it will hold.
+    let asked = limits.backlog?;
     let Some(node) = g.node(&slot.0) else {
-        return BACKLOG_LIMIT;
+        return Some(asked);
     };
     if node.op != "collect" {
-        return BACKLOG_LIMIT;
+        return Some(asked);
     }
     match node.args.get("n") {
-        Some(Arg::Lit(Value::Int(n))) if *n > 0 => (*n as usize).max(BACKLOG_LIMIT),
-        _ => BACKLOG_LIMIT,
+        Some(Arg::Lit(Value::Int(n))) if *n > 0 => Some((*n as usize).max(asked)),
+        _ => Some(asked),
     }
 }
 

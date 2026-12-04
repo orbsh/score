@@ -8,13 +8,13 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>]
+usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
@@ -26,12 +26,13 @@ usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name
 
   --in name=value    the value the entry takes, written the way a value is written:
                      \"text\", 5, [1, 2], {\"a\": 1}
-  --journal <path>   write every firing to a file
+  --journal <path>   write every firing to a file (`none` writes no file)
   --resume <path>    replay a journal and carry on from where it stopped
   --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)
+  --budget <n>       stop after `n` firings and keep the journal; no number, no stop
   --trace            print each firing as it happens
 
-those five belong to `run`: a command that does not run the program refuses them.
+those six belong to `run`: a command that does not run the program refuses them.
 
 a file that begins with `SCRG` is already a graph; anything else is text to be read.
 
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
     let mut journal_out: Option<String> = None;
     let mut resume: Option<String> = None;
     let mut answer: Option<String> = None;
+    let mut budget: Option<usize> = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
     // The flags that only mean something to a run. Collected as they are read so
@@ -96,6 +98,27 @@ fn main() -> ExitCode {
                     journal_out = Some(p);
                     run_flags.push("--journal");
                 }
+                None => return ExitCode::from(2),
+            },
+            // How far a run goes is the host's decision, not the engine's
+            // (ADR-0012 §5): a number stops the run where the caller asked, and
+            // the journal keeps what happened, so a program that never settles
+            // is something you can ask for and then stop.
+            "--budget" => match take_path(&args, &mut i, "--budget", inline) {
+                Some(_) if budget.is_some() => {
+                    eprintln!("--budget is given twice");
+                    return ExitCode::from(2);
+                }
+                Some(p) => match p.parse::<usize>() {
+                    Ok(n) => {
+                        budget = Some(n);
+                        run_flags.push("--budget");
+                    }
+                    Err(_) => {
+                        eprintln!("--budget wants a number of firings, not `{p}`");
+                        return ExitCode::from(2);
+                    }
+                },
                 None => return ExitCode::from(2),
             },
             "--resume" => match take_path(&args, &mut i, "--resume", inline) {
@@ -356,7 +379,11 @@ fn main() -> ExitCode {
             // given. The header goes in first, because an entry without one is
             // refused on the way back in; a path that cannot be written is found
             // here, before anything runs.
+            // `none` is a journal policy, not a file called none: a run that
+            // starts again from its own graph has nothing to keep.
+            let keeping = matches!(journal_out.as_deref(), Some(path) if path != "none");
             let mut recorder: Box<dyn journal::Recorder> = match &journal_out {
+                Some(_) if !keeping => Box::new(journal::Silent),
                 Some(path) => match journal::File::create(path) {
                     Ok(f) => Box::new(f),
                     Err(e) => {
@@ -366,7 +393,10 @@ fn main() -> ExitCode {
                 },
                 None => Box::new(journal::Silent),
             };
-            let wrote = journal_out.as_deref().unwrap_or("journal");
+            let wrote = match journal_out.as_deref() {
+                Some("none") | None => "journal",
+                Some(path) => path,
+            };
             if let Err(e) = recorder
                 .begin(graph.fingerprint(), &inputs)
                 .and_then(|()| recorder.save(&done))
@@ -396,7 +426,69 @@ fn main() -> ExitCode {
                 }
                 feed.record(r);
             };
-            let run = match (&answer, &back) {
+            // With a budget the run is driven by the caller's number, not to
+            // the end: a pause is not a failure, and the journal holds what
+            // happened so the rest can be resumed later (ADR-0012 §5).
+            let run = if let Some(n) = budget {
+                let built = match (&answer, &back) {
+                    (Some(spec), Some(records)) => match answer_to(spec) {
+                        Ok((token, value)) => match exec::resume_instance(
+                            &graph, records, &seed, seq_base, &methods,
+                        ) {
+                            Ok(mut inst) => match inst.answer(token, value, trace, &mut keep) {
+                                Ok(()) => Ok(inst),
+                                Err(e) => Err(e),
+                            },
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    },
+                    (Some(_), None) => {
+                        eprintln!(
+                            "--answer needs --resume: there is no other place the wait could be"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    (None, Some(records)) => {
+                        exec::resume_instance(&graph, records, &seed, seq_base, &methods)
+                    }
+                    (None, None) => exec::Instance::new(
+                        std::sync::Arc::new(graph.clone()),
+                        &seed,
+                        std::sync::Arc::new(methods.clone()),
+                        seq_base,
+                    ),
+                };
+                match built {
+                    Ok(mut inst) => match inst.run_at_most(Some(n), trace, &mut keep) {
+                        // It finished before the budget: the ordinary ending,
+                        // with the values in hand.
+                        Ok(progress) if progress.finished => inst.run(trace, Some(&mut keep)),
+                        Ok(progress) => {
+                            drop(keep);
+                            if let (Some(path), Some(e)) = (&journal_out, &feed.error) {
+                                eprintln!("cannot write {path}: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                            if keeping {
+                                println!(
+                                    "paused ({} firings; the journal holds them — resume to go on)",
+                                    progress.fires
+                                );
+                            } else {
+                                println!(
+                                    "paused ({} firings; no journal was kept, so nothing carries on)",
+                                    progress.fires
+                                );
+                            }
+                            return ExitCode::SUCCESS;
+                        }
+                        Err(e) => Err(e),
+                    },
+                    Err(e) => Err(e),
+                }
+            } else {
+                match (&answer, &back) {
                 // An answer needs a journal to answer into: the wait it names is
                 // in the records, and the value joins them there.
                 (Some(spec), Some(records)) => match answer_to(spec) {
@@ -422,6 +514,7 @@ fn main() -> ExitCode {
                 ),
                 (None, None) => {
                     exec::run_from_methods_live(&mut graph, trace, &seed, seq_base, &methods, &mut keep)
+                }
                 }
             };
             drop(keep);
@@ -471,8 +564,11 @@ fn main() -> ExitCode {
                         .join(", ")
                 );
             }
-            if let Some(path) = &journal_out {
-                println!("journal: {} records -> {path}", all.len());
+            // Nothing was kept, nothing is claimed: `none` is a policy, not a
+            // file that happens to be called none.
+            match journal_out.as_deref() {
+                Some("none") | None => {}
+                Some(path) => println!("journal: {} records -> {path}", all.len()),
             }
             ExitCode::SUCCESS
         }
