@@ -21,11 +21,13 @@
 | 记录 | 字段 | 意思 |
 |:--|:--|:--|
 | `Fired` | `seq, frame, node, op, port, value` | 今天 `Entry` 的字段与含义，一个不变 |
-| `Park` | `seq, frame, node, token, key` | 这一步在等一个答案：没有值，没有端口 |
+| `Park` | `seq, frame, node, token, key, marks` | 这一步在等一个答案：没有值，没有端口 |
 | `Answer` | `seq, token, value` | 答案到了，或答案是被拒绝的（§4） |
 | `Yield` | `seq, frame, scope, value` | 一次发火交出去的一条值（[0012](0012-a-run-is-an-instance-of-phases.md) §1） |
 
 `seq` 是四种记录共用一个计数：它是写下来的顺序，也是续跑的依据。
+
+`marks` 是这次发火**读了哪些戳**（`Action::Fire { marks }`，`exec.rs:1493`），跟着 `Park` 一起冻住。答案是晚到的：它到手之前，这一帧的别的节点照发，输入槽上的戳会动；如果在 `Answer` 到达时才重算，重放算出来的就是另一组戳，`fired` 记错一次，续跑的 run 就会多发或少发一次火。发火时读了什么，是发火时的事实，不是收答案时的事实。
 
 ### 2. token 由引擎铸，key 是宿主的
 
@@ -67,6 +69,12 @@
 
 同一个 token 第二次答案、给一个没人等的 token、run 已经结束之后才到的答案——三种都拒绝，文案指名 token。第一个答案赢：等待是一次，答案只能有一个。
 
+### 9. 容器体里不能等
+
+容器是一件步（[0014](0014-a-container-is-one-step.md)）：`map` 的元素不是步也不是帧，它的体是另一次 run，而那次 run 的条目**被丢掉**（`run_element` 传的是 `&mut |_| {}`，`exec.rs:1601`）。所以体里返回 `Pending` 没有地方记，也没有地方续——落成一条错误，按运行的话说：「`map` 对 `xs[0]`：`recall` 不能在容器体里等：体不是一帧」。
+
+这条不是「以后再说」的口气：真要让 `map` 里的方法能等，就得先让容器的体进 journal，那等于把 0014 撤回。等 `yield` 落地把体变成流时再回头看这件事，那时两件事一起重开。
+
 ## 后果
 
 - **版本 3，不读 2**。v2 的 `Fired` 与 v3 的 `Fired` 字节不同（多了记录种类），读端留两条路径就是两个读端；本仓没有需要养的历史文件。读到 2 的话说「this journal is version 2, and this tool reads version 3」。
@@ -75,6 +83,7 @@
 - **46 例的 journal 字节会全变**（版本号与 `kind`）；这是格式变更的预期，不是缺陷。下次拿字节对照当回归时要记得这一点。
 - **`Recorder::save(&[Entry])` 变成 `save(&[Record])`**：接口的方法数不变，参数换了——[0006](0006-the-journal-store-is-an-interface.md) 的三条判据（读回整份、写是接口、只有文件后端）都还成立。
 - **体积**：一次挂起多两条记录（`Park` 与 `Answer`），`Fired` 不变；`Yield` 多一条一条值，与今天 `print` 的一次发火同量级。
+- **落地的形状已经量过**：journal 的条目类型从 `Entry` 变成 `Record`（`Fired(Entry)` 是其中一种），`Run.entries` 仍是 `Vec<Entry>`，所以读运行结果的代码不动；动的是 sink 与 journal 的读写（`FnMut(&Record)`、`save(&[Record])`、`Journal` 四种列表或一条记录流）。容器体那条（§9）是唯一一处「拒」而不是「等」。
 
 ## 验收
 
