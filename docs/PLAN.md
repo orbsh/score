@@ -194,7 +194,7 @@
 ## 未实施
 
 - **取消**：引擎没有生命周期（ADR-0012 §5：跑多久是调用方的事），所以「取消」在驱动侧——丢掉 `Instance` 就停了，journal 留住已经发生的。宿主想要的优雅停止（跑到阶段边界、先落盘再退）还没有 API，只有 `run_at_most` 这一个停点。
-- **挂起点的真实宿主**：命令行的栈现在有一个会等的方法（`ask`，`wait.rs`：答在 `--answer` 里，key 是问题原话），所以 `score run` 能自己产出一个挂起的日志、印出 token、再被 `--answer` 收尾——这条链路从命令行看得见了。**gravity 那边不用等这一件**：它已经有自己的等待模型（`Nature::Human` 的工具、`awaiting_of` 给出的 `(run, step, pass, attempt)` 地址、`answer` 这个入口把表单的答案当 run 的下一次完成），而且不跑 score 的图（没有依赖）。要接的是「让 gravity 的步由 score 执行」，那是另一个决定，不是这里的接线。
+- **挂起点的真实宿主**：命令行的栈现在有一个会等的方法（`ask`，`wait.rs`：答在 `--answer` 里，key 是问题原话），所以 `score run` 能自己产出一个挂起的日志、印出 token、再被 `--answer` 收尾——这条链路从命令行看得见了。**接的那一头已经裁决了方向**：gravity ADR-0019 把 skill 的执行交出去——一次 turn 一次 `ctx.dispatch`，图作为摊位（score 载体）跑在 aura 的 realm 里，`plan`/`ready`/`advance`/`schematic` 是正在退场的旧路（ADR-0019 §6 第 4 步）。gravity 自己那套表单等待（`Nature::Human`、`(run, step, pass, attempt)` 地址、`answer` 入口）随那条旧路一起退，不是要保留的第二种模型。**缺的是场地那一半**：一个能留住挂起的 run 的 realm，和一个能回答它的宿主（gravity 的 PLAN 4.7 第 4 步原话：「a realm that holds a suspended run and a host that answers it」）。aura 今天没有 resume 原语，唯一能跨时间的重启是定时器那一层。
 
 - **okm 的源汇、查询层、压实**：文档写得清楚，先不做。
 - **ADR-0013 的判据实验**：有人提「把别的语言编译成图」时，先跑那个比例再谈实现。
