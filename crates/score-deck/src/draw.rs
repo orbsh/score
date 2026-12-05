@@ -35,6 +35,16 @@ pub fn draw(p: &mut dyn Painter, deck: &Deck, l: &dyn crate::layouts::DeckLayout
     let (_, h) = l.size();
     if let Some(m) = &deck.message {
         p.text(Point::new(12.0, h - 8.0), FONT, Align::Left, REFUSE, m);
+    } else if let Some(note) = &deck.draft {
+        // Not a refusal: the graph is on screen, half-built, and this is what the
+        // checker would say about it as it stands (ADR-0002 §6).
+        p.text(
+            Point::new(12.0, h - 8.0),
+            FONT,
+            Align::Left,
+            REFUSE,
+            &format!("draft: {note}"),
+        );
     }
 }
 

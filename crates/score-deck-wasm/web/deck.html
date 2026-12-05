@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>deck</title>
+<style>
+  html, body { margin: 0; background: #f4f1ec; }
+  canvas { display: block; }
+  #hud { position: fixed; right: 10px; top: 8px; color: #8a857c;
+         font: 12px ui-monospace, monospace; }
+  kbd { border: 1px solid #cfc9bd; border-radius: 3px; padding: 0 3px; }
+</style>
+<canvas id="c" width="1100" height="700"></canvas>
+<div id="hud">
+  <kbd>/</kbd> find <kbd>n</kbd> node <kbd>e</kbd> edge <kbd>r</kbd> rename
+  <kbd>l</kbd> layout <kbd>←</kbd> <kbd>→</kbd> playhead ·
+  <span id="what">loading</span>
+</div>
+<script src="deck.js"></script>

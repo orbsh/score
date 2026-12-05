@@ -86,8 +86,8 @@ impl DeckApp {
 
     fn text(&mut self, text: &str) {
         // A key that means something only when nothing is being typed: the rest
-        // goes into the search box or the rename buffer.
-        let typing = self.deck.query.is_some() || self.deck.rename.is_some();
+        // goes into whichever buffer is open.
+        let typing = self.deck.typing();
         if !typing {
             match text {
                 "/" => {
@@ -96,6 +96,14 @@ impl DeckApp {
                 }
                 "r" => {
                     self.deck.handle(Command::BeginRename);
+                    return;
+                }
+                "n" => {
+                    self.deck.handle(Command::BeginNewNode);
+                    return;
+                }
+                "e" => {
+                    self.deck.handle(Command::BeginNewEdge);
                     return;
                 }
                 "t" => {
@@ -146,11 +154,12 @@ impl eframe::App for DeckApp {
         } else {
             let l = self.deck.layout(self.layout);
             draw::draw(&mut p, &self.deck, &*l);
-            if self.deck.query.is_some() {
+            // One box, four uses: the search filter, a rename, a new node's line,
+            // and the port an edge lands on. The host only decides where it goes.
+            let line = self.deck.box_line();
+            if let Some((typed, hint)) = line {
                 let box_rect = search_box(&*l);
                 p.rect(box_rect, draw::BLOCK, Some((draw::SELECT, 1.0)));
-                let typed = self.deck.query.clone().unwrap_or_default();
-                let hint = self.deck.highlighted().unwrap_or_default();
                 p.text(
                     Point::new(box_rect.x + 8.0, box_rect.center().y),
                     14.0,

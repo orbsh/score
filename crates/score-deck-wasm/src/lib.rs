@@ -1,0 +1,160 @@
+//! The page's half of the deck: four primitives out of wasm, and nothing else.
+//!
+//! What a host does is draw and translate keys. What a *page* has to be told is
+//! "what to draw" in a form it can read without a binding generator, so the picture
+//! crosses as one flat buffer built by `score_deck::host_canvas::picture`. Nothing
+//! here parses text or names a DOM type: the graph and the journal are already binary
+//! (`Graph::decode`, `journal::read`), so the page fetches two files, copies them into
+//! wasm memory, and hands key codes over.
+//!
+//! This crate is the one place in the workspace allowed to say `#[no_mangle]`: the
+//! workspace forbids `unsafe`, and an export is unsafe by definition. So this file
+//! holds no decisions — every rule it applies lives in `score-deck`, and a rule that
+//! shows up here belongs there ([ADR-0002](../../../docs/adr/0002-deck-one-crate-two-hosts.md) §1).
+
+use std::cell::RefCell;
+
+use score_deck::Command;
+use score_deck::Deck;
+
+thread_local! {
+    /// The two files, one after the other: the page copies them in here.
+    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static DECK: RefCell<Option<Deck>> = const { RefCell::new(None) };
+    static PICTURE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static WHY: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAYOUT: RefCell<usize> = const { RefCell::new(0) };
+}
+
+const LAYOUTS: [&str; 2] = ["railroad", "force"];
+
+/// Room for the page to copy the files into. The buffer is reused, so the page
+/// writes `graph_len + journal_len` bytes and then calls `deck_open`.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_in(len: usize) -> *mut u8 {
+    INPUT.with(|i| {
+        let mut i = i.borrow_mut();
+        i.clear();
+        i.resize(len, 0);
+        i.as_mut_ptr()
+    })
+}
+
+/// `0` means the deck is open. Anything else is a sentence, in `deck_why`.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_open(graph_len: usize, journal_len: usize) -> i32 {
+    let opened = INPUT.with(|i| {
+        let i = i.borrow();
+        let graph = match score_core::Graph::decode(&i[..graph_len]) {
+            Ok(g) => g,
+            Err(e) => return Err(format!("the graph: {e}")),
+        };
+        let entries = if journal_len == 0 {
+            Vec::new()
+        } else {
+            let raw = &i[graph_len..graph_len + journal_len];
+            match score_core::journal::read(raw) {
+                Ok(j) => match j.check(graph.fingerprint()) {
+                    Ok(()) => j.fired(),
+                    Err(e) => return Err(format!("the journal: {e}")),
+                },
+                Err(e) => return Err(format!("the journal: {e}")),
+            }
+        };
+        Ok(Deck::new(graph, entries))
+    });
+    match opened {
+        Ok(deck) => {
+            DECK.with(|d| *d.borrow_mut() = Some(deck));
+            0
+        }
+        Err(why) => {
+            WHY.with(|w| *w.borrow_mut() = why);
+            1
+        }
+    }
+}
+
+/// The picture in the layout on screen; `deck_len` says how many bytes it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_render() -> *const u8 {
+    let layout = LAYOUT.with(|l| LAYOUTS[*l.borrow() % LAYOUTS.len()]);
+    let bytes = DECK.with(|d| {
+        d.borrow()
+            .as_ref()
+            .map(|deck| score_deck::host_canvas::picture(deck, layout))
+            .unwrap_or_default()
+    });
+    PICTURE.with(|p| {
+        let mut p = p.borrow_mut();
+        *p = bytes;
+        p.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_len() -> usize {
+    PICTURE.with(|p| p.borrow().len())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_cycle_layout() -> i32 {
+    LAYOUT.with(|l| *l.borrow_mut() = (*l.borrow() + 1) % LAYOUTS.len());
+    1
+}
+
+/// One key, as a page can send it: a character's code point, or one of the controls
+/// a canvas knows about (8 backspace, 9 tab, 13 enter, 26 ctrl+z, 27 escape, 37/39
+/// the arrows).
+/// `1` means the picture changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_press(code: u32) -> i32 {
+    let cmd = match code {
+        8 => Some(Command::Backspace),
+        9 => Some(Command::Next),
+        13 => Some(Command::Commit),
+        26 => Some(Command::Undo),
+        27 => Some(Command::Cancel),
+        37 => Some(Command::PlayheadPrev),
+        39 => Some(Command::PlayheadNext),
+        _ => None,
+    };
+    DECK.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(deck) = d.as_mut() else {
+            return 0;
+        };
+        if let Some(cmd) = cmd {
+            return i32::from(deck.handle(cmd));
+        }
+        let Ok(c) = char::try_from(code) else {
+            return 0;
+        };
+        // The keys that only mean something when nothing is being typed; the rest is
+        // text, into whichever buffer is open.
+        if !deck.typing() {
+            let cmd = match c {
+                '/' => Some(Command::OpenSearch),
+                'r' => Some(Command::BeginRename),
+                'n' => Some(Command::BeginNewNode),
+                'e' => Some(Command::BeginNewEdge),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                return i32::from(deck.handle(cmd));
+            }
+        }
+        i32::from(deck.handle(Command::Char(c)))
+    })
+}
+
+/// Why the last `deck_open` failed, if it did.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_why() -> *const u8 {
+    WHY.with(|w| w.borrow().as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_why_len() -> usize {
+    WHY.with(|w| w.borrow().len())
+}

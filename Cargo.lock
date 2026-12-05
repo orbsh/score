@@ -2788,6 +2788,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "score-deck-wasm"
+version = "0.0.0"
+dependencies = [
+ "score-core",
+ "score-deck",
+]
+
+[[package]]
 name = "score-lang"
 version = "0.0.0"
 dependencies = [

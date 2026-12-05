@@ -19,6 +19,7 @@ fn ready(src: &str) -> (score_core::Graph, score_core::Run) {
 const FORK: &str = include_str!("../../../examples/fork.score");
 const RING: &str = include_str!("../../../examples/ring.score");
 const MERGE: &str = include_str!("../../../examples/merge.score");
+const SUM: &str = include_str!("../../../examples/sum.score");
 const BRANCH: &str = include_str!("../../../examples/branch.score");
 
 /// The name a node got. A node the text only mentions on the right of an edge is
@@ -161,29 +162,109 @@ fn a_rename_is_checked_and_undo_brings_the_old_value_back() {
 }
 
 #[test]
-fn an_edit_the_checker_refuses_leaves_the_graph_alone() {
+fn an_edit_that_leaves_the_graph_unchecked_still_lands() {
     let (g, r) = ready(FORK);
     let mut d = Deck::with_run(g, &r);
     let before = d.graph.clone();
 
-    // Two steps of the same graph cannot share a name: the checker says so, and
-    // its sentence is the message the host shows.
-    assert!(!d.rename_node("enrich", "v"));
-    assert!(d.message.is_some(), "the refusal is kept, not swallowed");
-    assert_eq!(d.graph, before, "a refused edit does not land");
-    assert!(!d.can_undo(), "nothing was pushed onto the history");
+    // Two nodes cannot share a name. The edit lands anyway — a graph under
+    // construction passes through states that do not check (ADR-0002 §6) — and
+    // what the checker says is kept, in its own words, as a note.
+    assert!(d.rename_node("enrich", "v"), "not refused at the door");
+    assert!(d.message.is_none(), "the deck itself did not speak");
+    let note = d.draft.clone().expect("the checker has something to say");
+    assert!(note.contains('v'), "{note}");
+    assert_ne!(d.graph, before);
 
-    // Wiring is checked too, and the sentence names the reason: `aa.out` already
-    // feeds `q` through a `[*]` arm, and a port takes one of them.
+    assert!(d.undo());
+    assert_eq!(d.graph, before, "undo is keeping the value");
+    assert!(d.draft.is_none(), "the old value checks");
+
+    // Wiring is noted the same way: `aa.out` already feeds `q` through a `[*]`
+    // arm, and a port takes one of them.
+    let (g, r) = ready(FORK);
+    let mut d = Deck::with_run(g, &r);
     let into_p = d
         .graph
         .edges
         .iter()
         .position(|e| e.to.0 == "p")
         .expect("the fork feeds p");
-    assert!(!d.retarget(into_p, End::From, "aa"));
-    let why = d.message.clone().unwrap_or_default();
+    assert!(d.retarget(into_p, End::From, "aa"));
+    let why = d.draft.clone().unwrap_or_default();
     assert!(why.contains("2 `[*]` arms"), "{why}");
+}
+
+#[test]
+fn a_node_is_built_from_the_line_you_type_and_wired_from_a_port_list() {
+    let (g, _r) = ready(SUM);
+    let mut d = Deck::new(g, vec![]);
+
+    // `n`: the language's own shape, as a line.
+    d.handle(Command::BeginNewNode);
+    for c in "t = add(b: 3)".chars() {
+        d.handle(Command::Char(c));
+    }
+    d.handle(Command::Commit);
+    let t = d
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.name == "t")
+        .expect("the node lands");
+    assert_eq!(t.op, "add");
+    assert!(matches!(t.args.get("b"), Some(score_core::Arg::Lit(_))));
+    assert!(d.new_node.is_none(), "the buffer closed");
+    let note = d.draft.clone().expect("nothing feeds `t.a` yet");
+    assert!(note.contains('a'), "{note}");
+
+    // `e`: the filter offers ports, not the nodes that own them (ADR-0002 §5).
+    d.selection = Some(score_deck::Selection::Node(named(&d.graph, "lit")));
+    d.handle(Command::BeginNewEdge);
+    let all: Vec<String> = d.ports.iter().map(|p| p.label()).collect();
+    assert!(all.iter().any(|l| l == "t.a"), "{all:?}");
+    for c in "t.".chars() {
+        d.handle(Command::Char(c));
+    }
+    assert!(d.ports.iter().all(|p| p.node == "t"), "{:?}", d.ports);
+    assert_eq!(d.highlighted_port().as_deref(), Some("t.a"));
+    d.handle(Command::Commit);
+
+    let from = named(&d.graph, "lit");
+    assert!(
+        d.graph
+            .edges
+            .iter()
+            .any(|e| e.from.0 == from && e.to == ("t".to_string(), "a".to_string())),
+        "{:?}",
+        d.graph.edges
+    );
+    assert!(d.draft.is_none(), "wired: {:?}", d.draft);
+}
+
+#[test]
+fn a_line_that_is_not_a_node_keeps_its_own_sentence() {
+    let (g, _r) = ready(SUM);
+    let mut d = Deck::new(g, vec![]);
+    let before = d.graph.clone();
+
+    assert!(!d.add_node("t add(b: 3)"), "no `=` in it");
+    assert!(
+        d.message.clone().unwrap_or_default().contains("name = op"),
+        "{:?}",
+        d.message
+    );
+    assert!(!d.can_undo(), "a sentence from the deck, not an edit");
+    assert_eq!(d.graph, before);
+
+    // No graph has two nodes with one name; this is the deck's rule, and saying it
+    // here is cheaper than letting the checker find it later.
+    assert!(!d.add_node("a = add(b: 1)"));
+    assert!(
+        d.message.clone().unwrap_or_default().contains("already a node"),
+        "{:?}",
+        d.message
+    );
     assert_eq!(d.graph, before);
 }
 
@@ -410,4 +491,47 @@ fn a_followed_firing_lands_at_the_end_and_leaves_a_scrubbed_reader_alone() {
         Some("run failed: boom"),
         "the refusal is shown as the engine worded it"
     );
+}
+
+/// The browser host is told the picture as bytes. What it is told must be the same
+/// primitives, in the same order, that the recorder sees — otherwise the two hosts
+/// are drawing two different programs ([ADR-0002] §1: one painter, four primitives).
+#[test]
+fn the_canvas_gets_the_same_shapes_the_recorder_sees() {
+    use score_deck::host_canvas::{self, Shape as Cmd};
+
+    let (g, r) = ready(RING);
+    let d = Deck::with_run(g, &r);
+    let bytes = host_canvas::picture(&d, "railroad");
+    let (w, h, mine) = host_canvas::decode(&bytes).expect("the buffer decodes");
+
+    let l = d.layout("railroad");
+    let (lw, lh) = l.size();
+    assert_eq!((w, h), (lw, lh), "the page is told the size the layout wants");
+
+    let mut rec = Record::new();
+    score_deck::draw::draw(&mut rec, &d, &*l);
+    assert_eq!(mine.len(), rec.shapes.len(), "{mine:?}");
+    for (a, b) in mine.iter().zip(rec.shapes.iter()) {
+        let same = match (a, b) {
+            // A rounded token is a look: the recorder's default rounds nothing, so
+            // the rectangle is what both of them carry.
+            (Cmd::Rect(r1, f1, s1), score_deck::Shape::Rect { r: r2, fill: f2, stroke: s2 })
+            | (Cmd::RoundRect(r1, _, f1, s1), score_deck::Shape::Rect { r: r2, fill: f2, stroke: s2 }) => {
+                r1 == r2 && f1 == f2 && s1 == s2
+            }
+            (Cmd::Line(a1, b1, c1, w1), score_deck::Shape::Line { a: a2, b: b2, color: c2, width: w2 }) => {
+                a1 == a2 && b1 == b2 && c1 == c2 && w1 == w2
+            }
+            (
+                Cmd::Arc(c1, r1, f1, t1, col1, w1),
+                score_deck::Shape::Arc { center, radius, from, to, color, width },
+            ) => c1 == center && r1 == radius && f1 == from && t1 == to && col1 == color && w1 == width,
+            (Cmd::Text(p1, s1, a1, c1, t1), score_deck::Shape::Text { at, size, align, color, text }) => {
+                p1 == at && s1 == size && a1 == align && c1 == color && t1 == text
+            }
+            _ => false,
+        };
+        assert!(same, "{a:?} is not {b:?}");
+    }
 }

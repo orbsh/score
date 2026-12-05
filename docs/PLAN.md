@@ -155,6 +155,7 @@
 - **惯用法目录**（裁决 [adr/0009](adr/0009-where-a-condition-lives.md)）：不靠语法限制换规范，靠示例换规范。五条结构各有一个 `examples/*.score`，由 `crates/score-lang/tests/idioms.rs` 六条测试钉住它们的**行为**（不是能不能解析）：`fork`（`-->` 回到组头，一个值给两个臂，`p.value` 与 `q.value` 都是 1）、`branch`（带守卫的两臂只发一支：`print_1` 发火、`print_2` 进 `skipped`）、`ring`（`acc` 连发五次 1..=5，每轮读上一轮写的，回边条件停下）、`merge`（扇入 `total = 3 + 4`，外加兜底臂：`y` 走第一支、`x` 无支可用时落 `[*]`）、`batch`（`collect(n: 2)` 发两次 `[1,2]` `[3,4]`，第五个留在槽上、`waiting` 说「`collect` has 1 of 2`」）、`containers`（`map` 与 `fold` 用同一个 `inc`/`plus` 体，出 `[1..5]` 与 `15`）。写这几条时读出来的三件事一并记下：`print` 自己的 entry 是 `Unit`（印的值在它的 `value` 端口）、同名节点会变成 `print_1`/`print_2`、**容器是一次发火**（元素不各占一条 entry——0014 把它定成终态）。变异验过：把 `branch.score` 的值改成 3，守卫那条立刻红（`print_2` 发火、`print_1` 被跳过）。
 
 - **deck 有了 lib 与三个画手**：`crates/score-deck` 只算位置与状态——布局是 trait（`railroad` 干线 + `force` 力场两个实现，`l` 键换）、几何借 vendored 的 `railroad`、纸色配色、两个游标（空间选中 / 时间 playhead）、命令序列（`/` 搜索 → `Tab` 切换 → 回车落定）、表视图、以及所有编辑过 `validate` 才落地（拒绝句原样返回）。画手三个：`Record`（测试数形状）、SVG（无显示环境也能看，`--svg`）、egui（`--features egui` 的窗口）。GUI 依赖是 optional，`cargo tree -p score-core -p score-cli | rg eframe` 为空。验收在 `crates/score-deck/tests/deck.rs` 十条。
+- **deck 有了两种编辑与两个宿主**（ADR-0002 §1、§5、§6）：`n` 打一行语言自身的形状（`t = add(b: 3)`，字面量走 `--in` 同一个读器，其余当节点引用），`e` 从选中节点的出口出发、过滤列表给的是端口而不是节点。编辑一律落地，检查器的原话进 `draft`、画在图上（`draft: line 8: input `t.a` has no source`）——图在搭到一半时必然不合法，把「检查通过」当落地的条件就建不出第二个节点。浏览器宿主是 `crates/score-deck-wasm`：`deck_in`/`deck_open`/`deck_render`/`deck_press` 几个导出，画面以一条扁平缓冲区过界（`host_canvas::picture`，原生可测），页面只画与转发按键；那个 crate 是工作区唯一不继承 lint 的，因为它必须写 `#[no_mangle]`。
 
 ## 已知缺口
 
@@ -194,7 +195,7 @@
 
 - **取消**：引擎没有生命周期（ADR-0012 §5：跑多久是调用方的事），所以「取消」在驱动侧——丢掉 `Instance` 就停了，journal 留住已经发生的。宿主想要的优雅停止（跑到阶段边界、先落盘再退）还没有 API，只有 `run_at_most` 这一个停点。
 - **挂起点的命令行面**：引擎与 journal 已经能等（ADR-0016；`Answer::Pending`、`Park`/`Answer`、`Run.suspended`、`Instance::answer`、`score run --resume <j> --answer <token>=<value>`），但命令行的栈里没有会等的方法，所以只有 Rust 宿主能产出一个挂起的日志。宿主侧（gravity / prism 的方法层）接上之后这条才算完。
-- **deck 的两件**（ADR-0002 §验收）：浏览器 canvas 宿主；`n`/`e` 建节点与建边（端口优先级那一半没做）。实时跟随已落（`--follow`：运行在自己的线程上，发火经通道进窗口）。
+
 - **okm 的源汇、查询层、压实**：文档写得清楚，先不做。
 - **ADR-0013 的判据实验**：有人提「把别的语言编译成图」时，先跑那个比例再谈实现。
 

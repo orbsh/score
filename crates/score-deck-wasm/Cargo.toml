@@ -1,0 +1,20 @@
+[package]
+name = "score-deck-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# No `[lints] workspace = true`. The workspace forbids `unsafe`, and a `#[no_mangle]`
+# export is unsafe by definition — this crate exists to be that one exception, so it
+# holds the ABI and nothing else. Every rule stays in `score-deck`
+# (ADR-0002 §1: one lib, two hosts, and this is the page's thin half).
+[lib]
+crate-type = ["cdylib"]
+
+# An empty table says "do not inherit", on purpose: `workspace = true` would bring
+# back `forbid(unsafe_code)`, which this file has to break for `#[no_mangle]`.
+[lints]
+
+[dependencies]
+score-core = { path = "../score-core" }
+score-deck = { path = "../score-deck" }

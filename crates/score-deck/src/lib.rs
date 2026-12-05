@@ -18,6 +18,7 @@
 pub mod deck;
 pub mod draw;
 pub mod follow;
+pub mod host_canvas;
 #[cfg(feature = "egui")]
 pub mod host_egui;
 pub mod layout;
@@ -27,7 +28,7 @@ pub mod rr;
 pub mod svg;
 pub mod table;
 
-pub use deck::{Command, Deck, End, Selection};
+pub use deck::{Command, Deck, End, Port, Selection};
 pub use layout::{Arm, Step, Tracks, tracks};
 pub use layouts::{DeckLayout, Place};
 pub use painter::{Align, Color, Painter, Point, Record, Rect, Shape};

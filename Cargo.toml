@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/score-core", "crates/score-lang", "crates/score-deck", "crates/score-cli"]
+members = [
+    "crates/score-core",
+    "crates/score-lang",
+    "crates/score-deck",
+    "crates/score-deck-wasm",
+    "crates/score-cli",
+]
 
 [workspace.package]
 version = "0.0.0"

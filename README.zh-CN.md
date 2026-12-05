@@ -93,7 +93,10 @@ cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg                # 窗口：泳道、时间轴、两个游标
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow       # 同一个窗口，跟着运行看
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/sum.svg   # 不开窗，同一张图画成文件
+cargo build -p score-deck-wasm --target wasm32-unknown-unknown --release   # 浏览器宿主；wasm 与 web/ 放在一起就能打开
 ```
+
+窗口里全键盘：`/` 找、`Tab` 落定、`r` 改名、`n` 建节点（打一行 `t = add(b: 3)`）、`e` 建边（过滤的是端口）、`l` 换布局、`←` `→` 拨播放头。编辑不拦检查：图在搭到一半时不合法是常态，检查器的话画在图上（`draft: …`），撤销是 `Ctrl+Z`。
 
 一次 run 对外说两种话：`print` 在发火时写一行；`yield` 把一条值交给起这个 run 的人，而这条值照常沿边往下走——第二个门不是第二个出口，`def` 的出口仍是一个。两种都进记录：宿主拿到的是 `Run.yields`，journal 里是 `Yield` 记录，`score run` 印 `yield: <value>`。容器仍是一件步，所以体里的 `yield` 不会一个元素一条地出去：它们攒成一批，随容器那唯一一次发火一起交出（`examples/yield.score` 印 `yield: [0, 1, 2]`）。
 

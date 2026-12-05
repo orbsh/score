@@ -7,10 +7,13 @@
 //! cannot hold both.
 //!
 //! Edits are values: a graph is `Clone` and carries a fingerprint, so undo is
-//! keeping the previous value, and every edit is checked by `validate` before it is
-//! kept — the refusal is the CLI's, word for word (§6).
+//! keeping the previous value. An edit lands without waiting for the checker: a
+//! graph under construction is half-wired by definition, so refusing a step because
+//! the rest is not there yet would make building impossible. What the checker says
+//! is kept in `draft` — its own sentence, word for word — and the host shows it as
+//! a note on the picture, not as a veto (ADR-0002 §6).
 
-use score_core::{Graph, Methods, validate::validate_with};
+use score_core::{Graph, Methods, ops, validate::validate_with, value};
 
 use crate::table::{Table, table};
 use score_core::Entry;
@@ -27,6 +30,20 @@ pub enum Selection {
 pub enum End {
     From,
     To,
+}
+
+/// One input port, as an edge's `to` end: a node and the port on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port {
+    pub node: String,
+    pub port: String,
+}
+
+impl Port {
+    /// The label the search box shows, and the one the filter matches: `a.in`.
+    pub fn label(&self) -> String {
+        format!("{}.{}", self.node, self.port)
+    }
 }
 
 /// A key, already translated by the host. The host's job ends here: it does not
@@ -48,6 +65,10 @@ pub enum Command {
     Cancel,
     /// `r`: rename the selected node.
     BeginRename,
+    /// `n`: type a line for a new node.
+    BeginNewNode,
+    /// `e`: type the port to wire the selected node's output to.
+    BeginNewEdge,
     Undo,
     /// Move the time cursor to an entry index.
     Playhead(usize),
@@ -70,6 +91,18 @@ pub struct Deck {
     pub cursor: usize,
     /// `Some` while a node is being renamed; the string is the new name so far.
     pub rename: Option<String>,
+    /// `Some` while a node is being typed: `name = op(a: 1, b: x)`.
+    pub new_node: Option<String>,
+    /// `Some` while an edge is being made: the node and port it starts from.
+    pub new_edge: Option<(String, String)>,
+    /// What has been typed to filter the ports of the edge being made.
+    pub typed: String,
+    /// Ports on offer for the edge being made, in the order the filter found them.
+    pub ports: Vec<Port>,
+    /// What the checker says about the graph as it stands; `None` means it checks.
+    /// Not a refusal: the edit that made it invalid is already in (see the module
+    /// doc). Cleared when an edit leaves the graph checking again.
+    pub draft: Option<String>,
     /// The last refusal, shown as-is. `None` means the last edit was accepted.
     pub message: Option<String>,
     history: Vec<Graph>,
@@ -86,6 +119,11 @@ impl Deck {
             hits: Vec::new(),
             cursor: 0,
             rename: None,
+            new_node: None,
+            new_edge: None,
+            typed: String::new(),
+            ports: Vec::new(),
+            draft: None,
             message: None,
             history: Vec::new(),
         }
@@ -142,6 +180,7 @@ impl Deck {
             Some(prev) => {
                 self.graph = prev;
                 self.message = None;
+                self.draft = check(&mut self.graph);
                 true
             }
             None => false,
@@ -164,9 +203,18 @@ impl Deck {
                 if let Some(buf) = self.rename.as_mut() {
                     buf.push(c);
                     true
+                } else if let Some(buf) = self.new_node.as_mut() {
+                    buf.push(c);
+                    true
                 } else if let Some(q) = self.query.as_mut() {
                     q.push(c);
                     self.refilter();
+                    true
+                } else if self.new_edge.is_some() {
+                    // An edge's buffer is its own filter: the thing being typed is
+                    // the port, not the node (ADR-0002 §5).
+                    self.typed.push(c);
+                    self.refilter_ports();
                     true
                 } else {
                     false
@@ -176,25 +224,42 @@ impl Deck {
                 if let Some(buf) = self.rename.as_mut() {
                     buf.pop();
                     true
+                } else if let Some(buf) = self.new_node.as_mut() {
+                    buf.pop();
+                    true
                 } else if let Some(q) = self.query.as_mut() {
                     q.pop();
                     self.refilter();
+                    true
+                } else if self.new_edge.is_some() {
+                    self.typed.pop();
+                    self.refilter_ports();
                     true
                 } else {
                     false
                 }
             }
             Command::Next => {
-                if !self.hits.is_empty() {
-                    self.cursor = (self.cursor + 1) % self.hits.len();
+                let n = if self.new_edge.is_some() {
+                    self.ports.len()
+                } else {
+                    self.hits.len()
+                };
+                if n > 0 {
+                    self.cursor = (self.cursor + 1) % n;
                     true
                 } else {
                     false
                 }
             }
             Command::Prev => {
-                if !self.hits.is_empty() {
-                    self.cursor = (self.cursor + self.hits.len() - 1) % self.hits.len();
+                let n = if self.new_edge.is_some() {
+                    self.ports.len()
+                } else {
+                    self.hits.len()
+                };
+                if n > 0 {
+                    self.cursor = (self.cursor + n - 1) % n;
                     true
                 } else {
                     false
@@ -202,9 +267,13 @@ impl Deck {
             }
             Command::Commit => self.commit(),
             Command::Cancel => {
-                let was = self.query.is_some() || self.rename.is_some();
+                let was = self.typing() || !self.ports.is_empty();
                 self.query = None;
                 self.rename = None;
+                self.new_node = None;
+                self.new_edge = None;
+                self.typed.clear();
+                self.ports.clear();
                 self.hits.clear();
                 self.cursor = 0;
                 was
@@ -219,6 +288,36 @@ impl Deck {
                     true
                 }
             },
+            Command::BeginNewNode => {
+                self.query = None;
+                self.rename = None;
+                self.new_edge = None;
+                self.typed.clear();
+                self.ports.clear();
+                self.cursor = 0;
+                self.new_node = Some(String::new());
+                self.message = None;
+                true
+            }
+            // An edge starts at a node's exit and ends at somebody's input, and
+            // what the filter offers is the second half — the ports, not the nodes
+            // that own them (ADR-0002 §5).
+            Command::BeginNewEdge => {
+                let Some(Selection::Node(n)) = self.selection.clone() else {
+                    self.message = Some("select a node to start an edge".to_string());
+                    return true;
+                };
+                let port = self.out_port_of(&n);
+                self.query = None;
+                self.rename = None;
+                self.new_node = None;
+                self.typed.clear();
+                self.cursor = 0;
+                self.new_edge = Some((n, port));
+                self.refilter_ports();
+                self.message = None;
+                true
+            }
             Command::Undo => self.undo(),
             Command::Playhead(i) => {
                 let i = i.min(self.entries.len());
@@ -249,6 +348,23 @@ impl Deck {
     }
 
     fn commit(&mut self) -> bool {
+        if let Some(line) = self.new_node.clone() {
+            self.new_node = None;
+            self.add_node(&line);
+            return true;
+        }
+        if let Some((node, port)) = self.new_edge.clone() {
+            self.new_edge = None;
+            self.typed.clear();
+            let picked = self.ports.get(self.cursor).cloned();
+            self.ports.clear();
+            self.cursor = 0;
+            if let Some(p) = picked {
+                let (to_node, to_port) = (p.node, p.port);
+                self.connect((&node, &port), (&to_node, &to_port));
+            }
+            return true;
+        }
         if self.rename.is_some() {
             let new = self.rename.clone().unwrap_or_default();
             match &self.selection {
@@ -339,7 +455,7 @@ impl Deck {
         if let Some(ty) = g.node_tys.remove(old) {
             g.node_tys.insert(new.to_string(), ty);
         }
-        self.accept(g, Some(Selection::Node(new.to_string())))
+        self.land(g, Some(Selection::Node(new.to_string())))
     }
 
     /// Move one end of an edge to another node. The port is kept: a retarget is
@@ -354,7 +470,125 @@ impl Deck {
             End::From => e.from.0 = node.to_string(),
             End::To => e.to.0 = node.to_string(),
         }
-        self.accept(g, Some(Selection::Edge(edge)))
+        self.land(g, Some(Selection::Edge(edge)))
+    }
+
+    /// The exit port a node writes on: its own if the parser said so, else the
+    /// method's default, else `out`.
+    fn out_port_of(&self, name: &str) -> String {
+        self.graph
+            .nodes
+            .iter()
+            .find(|n| n.name == name)
+            .map(|n| n.out_port.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "out".to_string())
+    }
+
+    /// A node from a line: `t = add(b: 3)` or `t = add`. Literals are read by the
+    /// same reader the CLI's `--in` uses; anything else is a reference to another
+    /// node, and whether that node exists is the checker's sentence, not ours.
+    pub fn add_node(&mut self, line: &str) -> bool {
+        let Some((name, rest)) = line.split_once('=') else {
+            self.message = Some(format!("write it as `name = op(a: 1)`, not `{line}`"));
+            return false;
+        };
+        let (name, rest) = (name.trim(), rest.trim());
+        if name.is_empty() || rest.is_empty() {
+            self.message = Some(format!("write it as `name = op(a: 1)`, not `{line}`"));
+            return false;
+        }
+        if self.graph.nodes.iter().any(|n| n.name == name) {
+            self.message = Some(format!("there is already a node named `{name}`"));
+            return false;
+        }
+        let (op, args_text) = match rest.split_once('(') {
+            Some((op, tail)) => (op.trim(), Some(tail.trim_end_matches(')'))),
+            None => (rest, None),
+        };
+        let mut args = std::collections::BTreeMap::new();
+        if let Some(text) = args_text {
+            for pair in text.split(',') {
+                let pair = pair.trim();
+                if pair.is_empty() {
+                    continue;
+                }
+                let Some((k, v)) = pair.split_once(':') else {
+                    self.message = Some(format!("`{pair}` is not `name: value`"));
+                    return false;
+                };
+                let v = v.trim();
+                let arg = match value::from_json(v) {
+                    Ok(lit) => score_core::Arg::Lit(lit),
+                    Err(_) => score_core::Arg::Ref(v.to_string()),
+                };
+                args.insert(k.trim().to_string(), arg);
+            }
+        }
+        let line = self.graph.nodes.iter().map(|n| n.line).max().unwrap_or(0) + 1;
+        let node = score_core::Node {
+            name: name.to_string(),
+            op: op.to_string(),
+            args,
+            out_port: out_port_for(op),
+            line,
+        };
+        let mut g = self.graph.clone();
+        g.nodes.push(node);
+        self.land(g, Some(Selection::Node(name.to_string())))
+    }
+
+    /// The ports an edge may land on: every input of every other node. Ordered by
+    /// the graph, then by the port's place in the signature — the same order twice.
+    fn refilter_ports(&mut self) {
+        let q = self.typed.to_lowercase();
+        self.ports.clear();
+        let Some((from, _)) = self.new_edge.clone() else {
+            return;
+        };
+        for n in &self.graph.nodes {
+            if n.name == from {
+                continue;
+            }
+            for port in inputs_of(&n.op) {
+                let p = Port {
+                    node: n.name.clone(),
+                    port,
+                };
+                if p.label().to_lowercase().contains(&q) {
+                    self.ports.push(p);
+                }
+            }
+        }
+        if self.cursor >= self.ports.len() {
+            self.cursor = 0;
+        }
+    }
+
+    /// What the one box shows while it is open: the line typed so far, and the
+    /// thing `Tab` would commit. One rule, so the window and the canvas agree.
+    pub fn box_line(&self) -> Option<(String, String)> {
+        if self.query.is_some() {
+            return Some((
+                self.query.clone().unwrap_or_default(),
+                self.highlighted().unwrap_or_default(),
+            ));
+        }
+        if let Some(buf) = &self.new_node {
+            return Some((buf.clone(), "name = op(a: 1)".to_string()));
+        }
+        if let Some((_, port)) = &self.new_edge {
+            return Some((
+                format!("{port} -> {}", self.typed),
+                self.highlighted_port().unwrap_or_default(),
+            ));
+        }
+        self.rename.clone().map(|buf| (buf, String::new()))
+    }
+
+    /// The port the edge being made would land on, as the host shows it.
+    pub fn highlighted_port(&self) -> Option<String> {
+        self.ports.get(self.cursor).map(Port::label)
     }
 
     /// A new edge, from one port to another.
@@ -368,24 +602,55 @@ impl Deck {
             guard: score_core::Guard::Always,
             line,
         });
-        self.accept(g, Some(Selection::Edge(last)))
+        self.land(g, Some(Selection::Edge(last)))
     }
 
-    /// Keep a candidate graph only if the checker agrees. The refusal sentence is
-    /// the checker's own, so the host prints it unchanged.
-    fn accept(&mut self, mut candidate: Graph, selection: Option<Selection>) -> bool {
-        match validate_with(&mut candidate, &Methods::std()) {
-            Ok(()) => {
-                self.history
-                    .push(std::mem::replace(&mut self.graph, candidate));
-                self.selection = selection;
-                self.message = None;
-                true
-            }
-            Err(why) => {
-                self.message = Some(why);
-                false
-            }
-        }
+    /// Keep a candidate graph and say what the checker thinks of it. Every edit
+    /// lands, because a graph being built passes through states that do not check
+    /// (a node with nothing wired to it); the sentence is a note the host shows,
+    /// not a veto (ADR-0002 §6).
+    fn land(&mut self, mut candidate: Graph, selection: Option<Selection>) -> bool {
+        let note = check(&mut candidate);
+        self.history
+            .push(std::mem::replace(&mut self.graph, candidate));
+        self.selection = selection;
+        self.draft = note;
+        self.message = None;
+        true
     }
+
+    /// Whether a buffer is open: the host types into the deck, not into whatever
+    /// it likes.
+    pub fn typing(&self) -> bool {
+        self.query.is_some()
+            || self.rename.is_some()
+            || self.new_node.is_some()
+            || self.new_edge.is_some()
+    }
+}
+
+/// What the checker says, in its own words; `None` means the graph checks.
+fn check(g: &mut Graph) -> Option<String> {
+    validate_with(g, &Methods::std()).err()
+}
+
+/// The input ports of a method: an operator's signature, or a host method's
+/// parameters. A name nobody described has no ports to offer.
+fn inputs_of(op: &str) -> Vec<String> {
+    if let Some(sig) = ops::signature(op) {
+        return sig.ins.iter().map(|(n, _)| (*n).to_string()).collect();
+    }
+    match Methods::std().interface(op) {
+        Some(i) => i.params.into_iter().map(|p| p.name).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The exit port a new node writes on, before any use site has said otherwise.
+fn out_port_for(op: &str) -> String {
+    ops::signature(op)
+        .and_then(ops::default_out)
+        .map(str::to_string)
+        .or_else(|| Methods::std().interface(op).and_then(|i| i.out_port))
+        .unwrap_or_else(|| "out".to_string())
 }
