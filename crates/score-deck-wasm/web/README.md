@@ -11,7 +11,12 @@ run.jrn                  score run x.score --journal run.jrn        (optional: n
 ```
 
 Then open `deck.html?graph=x.scg&journal=run.jrn` — the names default to `ring.scg`
-and `run.jrn`.
+and `run.jrn`. With `&follow=1&poll=250` the page re-reads the journal on a timer and
+redraws when firings land, so a run being written elsewhere (`score run … --journal
+run.jrn --budget N`, or a host that appends) fills the picture as it goes; only the
+entries past the ones already on screen are added, and a playhead you scrubbed back
+stays where you put it. Keys: `/` find, `Tab` commit, `r` rename, `n` node, `e` edge,
+`t` table, `l` layout, `←` `→` playhead, `Ctrl+Z` undo.
 
 Nothing here decides anything: the picture arrives as bytes from
 `score_deck::host_canvas` and the keys go back as codes to `deck_press`

@@ -145,11 +145,7 @@ impl Deck {
     pub fn watch(&mut self, event: crate::follow::Event) -> bool {
         match event {
             crate::follow::Event::Fired(entry) => {
-                let watching_end = self.playhead >= self.entries.len();
-                self.entries.push(entry);
-                if watching_end {
-                    self.playhead = self.entries.len();
-                }
+                self.extend(std::iter::once(entry));
                 false
             }
             crate::follow::Event::Done(end) => {
@@ -159,6 +155,35 @@ impl Deck {
                 true
             }
         }
+    }
+
+    /// Firings that arrived while the log was being written: they land at the end,
+    /// and the playhead follows them only if it was already watching the end. A
+    /// reader who scrubbed back stays where they put it — the cursor is theirs, and
+    /// a run finishing is not a reason to move it.
+    ///
+    /// One rule for every host that watches instead of replaying: a channel from a
+    /// thread, a file re-read by a page, a socket in somebody else's window.
+    pub fn extend(&mut self, entries: impl IntoIterator<Item = Entry>) -> bool {
+        let watching_end = self.playhead >= self.entries.len();
+        let before = self.entries.len();
+        self.entries.extend(entries);
+        if watching_end {
+            self.playhead = self.entries.len();
+        }
+        self.entries.len() != before
+    }
+
+    /// The log as it stands now: a page that re-read a journal being written hands
+    /// the whole file in, and only what is past the entries already here is new. A
+    /// journal only grows, so the prefix is the same log; a shorter file is one that
+    /// has not been written yet, and says nothing.
+    pub fn reload(&mut self, entries: Vec<Entry>) -> bool {
+        if entries.len() <= self.entries.len() {
+            return false;
+        }
+        let have = self.entries.len();
+        self.extend(entries.into_iter().skip(have))
     }
 
     /// The facts every layout reads: which steps ran, which arms did not, turns.

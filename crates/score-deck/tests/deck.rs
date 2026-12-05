@@ -535,3 +535,65 @@ fn the_canvas_gets_the_same_shapes_the_recorder_sees() {
         assert!(same, "{a:?} is not {b:?}");
     }
 }
+
+/// The table is the other question about the same log, and the page asks it the same
+/// way the window does — by name (ADR-0002 §8).
+#[test]
+fn the_page_can_show_the_table_too() {
+    use score_deck::host_canvas;
+
+    let (g, r) = ready(RING);
+    let d = Deck::with_run(g, &r);
+    let bytes = host_canvas::picture(&d, "table");
+    let (w, h, shapes) = host_canvas::decode(&bytes).expect("the buffer decodes");
+
+    let t = d.table();
+    assert_eq!((w, h), score_deck::draw::table_size(&t), "the page sizes to it");
+    let mut rec = Record::new();
+    score_deck::draw::draw_table(&mut rec, &t);
+    assert_eq!(shapes.len(), rec.shapes.len(), "{shapes:?}");
+    assert!(
+        !shapes
+            .iter()
+            .any(|s| matches!(s, host_canvas::Shape::Arc(..))),
+        "a table has no rails: {shapes:?}"
+    );
+}
+
+/// Watching a log that is being written: new firings land at the end, and a reader
+/// who scrubbed back is left where they put the playhead. One rule, used by the
+/// channel in the window and by the polling page.
+#[test]
+fn a_reader_who_scrubbed_back_is_not_dragged_to_the_end() {
+    let (g, r) = ready(RING);
+    let mut d = Deck::with_run(g, &r);
+    let n = d.entries.len();
+    assert!(n > 2, "the ring fires more than twice");
+
+    d.playhead = 1;
+    assert!(d.extend(r.entries.iter().cloned()), "the same entries are new again");
+    assert_eq!(d.playhead, 1, "the cursor is the reader's");
+
+    d.playhead = d.entries.len();
+    let grew = d.entries.len() + 1;
+    d.extend(r.entries.iter().take(1).cloned());
+    assert_eq!(d.entries.len(), grew);
+    assert_eq!(d.playhead, grew, "watching the end means following it");
+}
+
+/// A page re-reads the whole journal, so what it hands over is the file, not the
+/// delta: only the part past the entries already here is new.
+#[test]
+fn a_page_that_rereads_the_whole_journal_adds_only_the_tail() {
+    let (g, r) = ready(RING);
+    let mut d = Deck::with_run(g, &r);
+    let n = d.entries.len();
+
+    assert!(!d.reload(r.entries.clone()), "the same file says nothing new");
+    assert_eq!(d.entries.len(), n);
+
+    let mut longer = r.entries.clone();
+    longer.push(r.entries[0].clone());
+    assert!(d.reload(longer), "one more firing");
+    assert_eq!(d.entries.len(), n + 1, "one, not the whole file again");
+}

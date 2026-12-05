@@ -3,6 +3,11 @@
 // filters, what a key means — is in Rust (ADR-0002 §1, §不做 "不把布局写进 JS").
 //
 //     deck.html?graph=ring.scg&journal=run.jrn
+//     deck.html?graph=ring.scg&journal=run.jrn&follow=1&poll=250
+//
+// With `follow`, the journal is re-read on a timer and only the firings that are new
+// are appended (`Deck::extend`): the same rule the window uses when a run hands it
+// entries, so a reader who scrubbed back is not dragged to the end.
 //
 // The two files are the program and the log, in the same shapes `score compile` and
 // `score run --journal` write: nothing is parsed here, the wasm decode is the only
@@ -11,6 +16,8 @@
 const params = new URLSearchParams(location.search);
 const graphURL = params.get("graph") || "ring.scg";
 const journalURL = params.get("journal") || "run.jrn";
+const follow = params.has("follow");
+const poll = Number(params.get("poll") || 250);
 
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
@@ -46,6 +53,7 @@ async function start() {
   }
 
   window.addEventListener("keydown", onKey);
+  if (follow) watch();
   /** The same path a real key takes, for a probe with no keyboard. */
   window.__press = (code) => {
     const changed = ex.deck_press(code);
@@ -147,6 +155,11 @@ function draw() {
   }
   window.__commands = n;
   window.__texts = texts;
+  // A cheap fingerprint of the picture: two layouts that draw the same number of
+  // shapes are still different pictures, and a probe wants to know which.
+  let sum = 0;
+  for (let i = 0; i < bytes.length; i += 1) sum = (sum * 31 + bytes[i]) >>> 0;
+  window.__sum = sum;
   // A probe's eye: how much of the canvas is not paper. Off by default, because
   // reading a megapixel back every frame is not a thing a viewer should do.
   if (params.has("ink")) {
@@ -168,10 +181,29 @@ function onKey(e) {
   else if ([...e.key].length === 1) code = e.key.codePointAt(0);
   if (code === null) return;
   e.preventDefault();
-  // `l` cycles the layout: a call by name, because a layout is a host's switch and
-  // the deck has no key for it (ADR-0002 §3.1).
-  if (code === 108) { ex.deck_cycle_layout(); draw(); return; }
   if (ex.deck_press(code)) draw();
+}
+
+// Watching a journal that is still being written: fetch it again, hand the bytes to
+// wasm, and redraw if anything landed. Polling a file is the page's stand-in for the
+// channel a window gets from `--follow` — the deck cannot tell the difference,
+// because both arrive as entries at the end of the log.
+async function watch() {
+  try {
+    const r = await fetch(`${journalURL}?t=${Date.now()}`);
+    if (r.ok) {
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const at = ex.deck_in(bytes.byteLength);
+      mem().set(bytes, at);
+      if (ex.deck_reload(bytes.byteLength)) {
+        draw();
+        document.title = `deck ok: ${window.__commands}`;
+      }
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  setTimeout(watch, poll);
 }
 
 start().catch((e) => {

@@ -164,9 +164,19 @@ impl Painter for Out {
     }
 }
 
-/// The whole picture: the layout paints, then the one box a host puts on top.
-pub fn picture(deck: &Deck, layout: &str) -> Vec<u8> {
-    let l = deck.layout(layout);
+/// The whole picture: the view paints, then the one box a host puts on top.
+///
+/// `view` is a layout's name or `table` — the same two questions the window answers
+/// (ADR-0002 §8), because the switch is a fact about the log, not about a host.
+pub fn picture(deck: &Deck, view: &str) -> Vec<u8> {
+    if view == "table" {
+        let t = deck.table();
+        let (w, h) = crate::draw::table_size(&t);
+        let mut out = Out::new(w, h);
+        draw::draw_table(&mut out, &t);
+        return out.finish();
+    }
+    let l = deck.layout(view);
     let (w, h) = l.size();
     let mut out = Out::new(w, h);
     draw::draw(&mut out, deck, &*l);

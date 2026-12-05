@@ -23,10 +23,12 @@ thread_local! {
     static DECK: RefCell<Option<Deck>> = const { RefCell::new(None) };
     static PICTURE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static WHY: RefCell<String> = const { RefCell::new(String::new()) };
-    static LAYOUT: RefCell<usize> = const { RefCell::new(0) };
+    static VIEW: RefCell<(usize, bool)> = const { RefCell::new((0, false)) };
 }
 
-const LAYOUTS: [&str; 2] = ["railroad", "force"];
+/// The two layouts, cycled by `l`; the table is a switch of its own, `t` — the same
+/// two keys and the same split as the window (ADR-0002 §3.1, §8).
+const VIEWS: [&str; 2] = ["railroad", "force"];
 
 /// Room for the page to copy the files into. The buffer is reused, so the page
 /// writes `graph_len + journal_len` bytes and then calls `deck_open`.
@@ -75,14 +77,17 @@ pub extern "C" fn deck_open(graph_len: usize, journal_len: usize) -> i32 {
     }
 }
 
-/// The picture in the layout on screen; `deck_len` says how many bytes it is.
+/// The picture in the view on screen; `deck_len` says how many bytes it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn deck_render() -> *const u8 {
-    let layout = LAYOUT.with(|l| LAYOUTS[*l.borrow() % LAYOUTS.len()]);
+    let view = VIEW.with(|v| {
+        let (i, table) = *v.borrow();
+        if table { "table" } else { VIEWS[i % VIEWS.len()] }
+    });
     let bytes = DECK.with(|d| {
         d.borrow()
             .as_ref()
-            .map(|deck| score_deck::host_canvas::picture(deck, layout))
+            .map(|deck| score_deck::host_canvas::picture(deck, view))
             .unwrap_or_default()
     });
     PICTURE.with(|p| {
@@ -99,8 +104,49 @@ pub extern "C" fn deck_len() -> usize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn deck_cycle_layout() -> i32 {
-    LAYOUT.with(|l| *l.borrow_mut() = (*l.borrow() + 1) % LAYOUTS.len());
+    // Two statements, not one: `*v.borrow_mut() = (*v.borrow() + 1)` holds the
+    // mutable borrow while it reads, and a `RefCell` says so by panicking.
+    let (now, table) = VIEW.with(|v| *v.borrow());
+    VIEW.with(|v| *v.borrow_mut() = ((now + 1) % VIEWS.len(), table));
     1
+}
+
+/// `t`: the table is the other question about the same log, so it is a switch, not a
+/// third layout — turning it off comes back to the layout you were on.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_table() -> i32 {
+    let (now, table) = VIEW.with(|v| *v.borrow());
+    VIEW.with(|v| *v.borrow_mut() = (now, !table));
+    1
+}
+
+/// The log grew: the page re-read the journal and copies it in again. Only the
+/// entries matter — the graph is the one the deck was opened with — and the rule for
+/// where they land (and whether the playhead follows) is `Deck::extend`, the same
+/// one the window uses when a run hands it firings.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_reload(len: usize) -> i32 {
+    let fresh = INPUT.with(|i| {
+        let i = i.borrow();
+        let raw = &i[..len];
+        match score_core::journal::read(raw) {
+            Ok(j) => Some(j.fired()),
+            Err(e) => {
+                WHY.with(|w| *w.borrow_mut() = format!("the journal: {e}"));
+                None
+            }
+        }
+    });
+    let Some(fresh) = fresh else {
+        return 0;
+    };
+    DECK.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(deck) = d.as_mut() else {
+            return 0;
+        };
+        i32::from(deck.reload(fresh))
+    })
 }
 
 /// One key, as a page can send it: a character's code point, or one of the controls
@@ -142,6 +188,17 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
             };
             if let Some(cmd) = cmd {
                 return i32::from(deck.handle(cmd));
+            }
+            // `t` is the table: a fact about the log, not a key the deck owns
+            // (ADR-0002 §8), so the page's half answers it — but here, because a
+            // page has no way to say "and then redraw" on its own.
+            // The two switches a host owns: `l` the layout, `t` the table
+            // (ADR-0002 §3.1, §8). Both are the wasm host's state, not the deck's.
+            if c == 'l' {
+                return deck_cycle_layout();
+            }
+            if c == 't' {
+                return deck_table();
             }
         }
         i32::from(deck.handle(Command::Char(c)))

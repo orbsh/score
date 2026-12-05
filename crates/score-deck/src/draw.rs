@@ -48,13 +48,24 @@ pub fn draw(p: &mut dyn Painter, deck: &Deck, l: &dyn crate::layouts::DeckLayout
     }
 }
 
+/// The size the table is drawn at. A host needs it before it draws, the same way it
+/// needs a layout's `size()` before it can place a canvas.
+pub fn table_size(t: &Table) -> (f32, f32) {
+    let row_h = 22.0;
+    let col_w = 96.0;
+    let name_w = 140.0;
+    (
+        name_w + col_w * t.columns.len() as f32 + 24.0,
+        row_h * (t.rows.len() as f32 + 1.0) + 24.0,
+    )
+}
+
 /// The table view: rows are nodes, columns are firings.
 pub fn draw_table(p: &mut impl Painter, t: &Table) {
     let row_h = 22.0;
     let col_w = 96.0;
     let name_w = 140.0;
-    let width = name_w + col_w * t.columns.len() as f32 + 24.0;
-    let height = row_h * (t.rows.len() as f32 + 1.0) + 24.0;
+    let (width, height) = table_size(t);
 
     p.rect(Rect::new(0.0, 0.0, width, height), BG, None);
 

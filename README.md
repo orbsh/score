@@ -97,6 +97,8 @@ cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/su
 cargo build -p score-deck-wasm --target wasm32-unknown-unknown --release   # the browser host; put the wasm beside web/ and open it
 ```
 
+`deck.html?graph=x.scg&journal=run.jrn` opens a log; `&follow=1` re-reads it on a timer, so a run being written elsewhere fills the picture as it goes. The page takes the same keys, minus the ones about a window: `t` for the table, `l` for the next layout, `←` `→` for the playhead.
+
 All keyboard, in the window: `/` find, `Tab` commit, `r` rename, `n` a new node (type one line: `t = add(b: 3)`), `e` a new edge (the filter offers ports), `l` the next layout, `←` `→` the playhead. An edit does not wait for the checker: a graph being built is invalid halfway through, so the checker's sentence is painted on the picture (`draft: …`), and `Ctrl+Z` is the undo.
 
 A run talks outward in two ways. `print` writes a line as a step fires; `yield` hands one value to whoever started the run, and the same value still goes on down the graph — the second door is not a second exit, so a `def` still has one. Both are recorded: `Run.yields` is what a host gets, the journal keeps the `Yield` record, and `score run` prints `yield: <value>`. A container stays one step, so a `yield` inside its body does not leave one element at a time: the body's yields are collected and handed out as one batch with that single firing (`examples/yield.score` prints `yield: [0, 1, 2]`).
