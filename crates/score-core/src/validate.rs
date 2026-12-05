@@ -1,4 +1,5 @@
-//! Validation: ports, types, one edge per input, branch coverage.
+//! Validation: ports, types, one edge per input, branch coverage — and the
+//! inputs that have to be edges rather than values (`collect`'s `x`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -345,6 +346,18 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                         continue;
                     }
                     return Err(format!("input `{}.{port}` has no source", n.name));
+                }
+                // `collect` counts arrivals, so what feeds it has to be a series
+                // of them. A name (or a literal) is one value, read once: the
+                // count never comes, nothing is waiting, and the run reports
+                // success — the worst thing a program can do. The mistake is in
+                // the reading, so it is refused where it is read.
+                // Only `x`: `n` is a count, and a count is a value.
+                if has_arg && !has_edge && n.op == "collect" && port == "x" {
+                    let name = &n.name;
+                    return Err(format!(
+                        "`{name}.x` is given a value, but `collect` counts arrivals: a value arrives once, so the count never comes — feed it with an edge (`a -> {name}<x|>`)"
+                    ));
                 }
             }
             Ok(())

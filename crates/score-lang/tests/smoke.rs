@@ -1391,6 +1391,28 @@ fn a_run_can_be_given_a_step_budget_and_stops_at_it() {
     assert_eq!(e, "the run passed the 1000000 steps it was given");
 }
 
+/// `collect` counts arrivals, so what feeds it has to be an edge. A name reads
+/// once, the count never comes, nothing is waiting, and the run says `ok` — a
+/// program that cannot finish reporting success is the worst shape of a bug, so
+/// the reading itself is refused.
+#[test]
+fn collect_refuses_a_value_where_it_needs_a_series() {
+    let e = parser::parse("a = lit(value: 1)\nc = collect(n: 2, x: a)\n")
+        .and_then(|g| validate::validate(&g).map(|_| g))
+        .expect_err("a name is not a series");
+    assert!(
+        e.contains("`c.x` is given a value, but `collect` counts arrivals"),
+        "{e}"
+    );
+    assert!(e.contains("feed it with an edge"), "{e}");
+
+    // The same value, as an edge, is a batch of one: legal, and the count says
+    // how many it is still short of.
+    let g = build("a = lit(value: 1)\nc = collect(n: 2)\na -> c<x|>\n");
+    let run = exec::run(&g, false).expect("run");
+    assert_eq!(run.entries.len(), 1, "`a` fires, `c` does not");
+}
+
 #[test]
 fn a_recursion_stops_because_the_other_arm_never_fires() {
     let g = build(include_str!("../../../examples/recursion.score"));
@@ -3738,7 +3760,8 @@ fn a_failure_says_what_it_was_computing() {
     assert_eq!(e, "`q` (line 3): `div` by zero: 1 / 0");
 
     // The same for a container whose argument is unusable: which node, where.
-    let g = build("a = lit(value: 1)\nc = collect(x: a, n: 0)\nprint(value: c)\n");
+    // `x` comes in by edge — a name there is refused when the graph is read.
+    let g = build("a = lit(value: 1)\nc = collect(n: 0)\na -> c<x|>\nprint(value: c)\n");
     let e = exec::run_from(&g, false, &BTreeMap::new(), 0).expect_err("must refuse n");
     assert_eq!(e, "`c` (line 2): `collect` needs a positive `n`");
 }

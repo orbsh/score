@@ -28,6 +28,7 @@
 - **「不 panic」这条承诺也管到运行时**：`nonsense.rs` 的 `check` 原来只跑 parse 与 validate，现在凡是通过两道门、**且没有环**的变异体也跑一遍 `exec::run`（环的圈数由它自己的守卫决定，变异成恒真会跑不停，故跳过；其余由容器大小与这个检查自己给的帧上限兜住），整份文件仍 2 秒跑完。变异检查：把 `lit` 植入 `panic!` 后测试立刻红（`panicked on a hand-written case`），撤回后绿。另做过一次 1500 个随机变异程序走 CLI 的采样，退出码全在 0/1/2，无 `panicked`。
 - **算子表与 README 的那份清单对得上**：`ops::names()` 是表的全部名字，`the_operator_list_in_the_readme_is_the_table` 断「README 的清单 == 表去掉 `input`/`param`」（这两个是节点种类，不是算子的活），并断言词数 `fifty-seven` 与条数一致、中文孪生是同一份清单。加一个算子忘了改 README 会红。
 - **上限是调用方给的，不是引擎的**（2026-12-04 裁决后改写，ADR-0012 §5）：`exec::Limits { steps, frames, backlog }` 默认全 `None`，要上限的一方显式给；`run_limited` 与 `Instance::limits` 是入口。守卫恒真的环由 `steps` 收住，报文 `` the run passed the N steps it was given ``。测试是 `#[ignore]`（百万次发火，debug 16 秒），`cargo test -- --ignored` 才跑。驱动侧的停点是 `run_at_most` / `--budget`，那不是错误。
+- **`collect` 的 `x` 必须是一条边**：名字或字面量读的是一次值，攒的却是一串到达——那个数量永远凑不齐，`waiting:` 也不提它，整趟报 `ok`（一个结构上不可能完成的程序报告成功）。现在 `validate` 在读到它时就拒：`` `c.x` is given a value, but `collect` counts arrivals… ``，守它的是 `collect_refuses_a_value_where_it_needs_a_series`。选拒而不是改 `waiting:` 的措辞，理由是把静态错误留在读图阶段，不让它跑到运行时才被说出。
 - **`validate` 的两个数只数程序自己的图，文档没说**：`recursion.score` 顶上 3 个节点、两个体里还有 13 个（`fact` 10、`same` 3）、仅有的两条边都在体里，而 `validate` 说 `ok (3 nodes, 0 edges)`——一个绝大部分是 def 的程序看起来像在说谎。README 在 `graph` 那段补一句（体是另一张图，不折进这两个数里），`the_count_is_the_program_s_own_graph_not_its_bodies` 同时钉住这两个数与 `graph` 列出 `body of fact` 及体内两条 `[*]` 边，说明节点和边去哪了。
 - **`validate` 里那几条「文本走不到」的分支：不是死的，是给不经文本的图**：按上条的做法逐条构了一遍，结论分两半。**能走到、且这轮补进表里**的：`` `!` wants Bool, got Int ``、`` `&&` wants Bool, got Bool and Int ``、`` `||` wants Bool, got Bool and Int ``（守卫里的与或短路，类型仍要两边都读）。**文本走不到的**：`duplicate node`（parse 先拒 `` `n` is bound twice ``）、`only has the port` / `only has the port `out``（构造器与 struct 的出边只能写裸名，`c.out` 这种点号路径 parse 就拒）、`is a constructor; it takes no input edge` / `only takes `on``（这轮起 parse 自己先说清）、`{}.on must be a value`（parse 拒「实参里写调用」）、`edge from/to unknown node`（parse 先拒未知名字）。这些留着不动：文本只是前端，产物是图的二进制形式，从图库导出的子图就是程序——不经文本的图不会被 parse 先筛一遍，那几支就是库自己唯一的防线，删掉等于关掉那个入口。等二进制读取器落地，它们会是唯一说话的地方，所以只改句子、不删分支。
 - **值读器的三种「停下来」只得到 `expected `,` or `]``，还有一种给错建议**：`[1, 2`（缺 `]`）、`[1 2]`（缺逗号）、`[1,]`（多逗号）都报 `` expected `,` or `]` ``，没有一个说是哪一个；`{"a": }` 更糟——它落进 `int()` 报 `bad number`，被 `value_text` 的映射翻成「这不是一个值，文本要带引号（`` `"{"a": }"` ``）」：建议把一个刚刚读不动的 record 整个括起来，而那句建议自己还不是合法的 JSON（里面的引号没转义）。现在 `value()` 只把 `-` 与数字交给 `int()`，其余字符报 `` `}` starts no value ``；容器各说各的（`` a list is not closed: `]` is missing ``、`` a record does not end with `,`: remove it ``、`` an item ends with `,` or `]`, and this one has `2` ``）；`not a value` 那句只在源确实是一个裸词时出现，并把回显的源转义。守它的是 `a_value_that_stops_early_says_what_is_missing`（九条整句比对 + 转义那条）。
@@ -166,7 +167,6 @@
 - 没有 `from_json`，也没有能装下所有动态数据的统一类型（见「类型」），所以 JSON 只在边界进出。
 - 自定义装饰器没有注册机制；属性只有 `@doc` / `@tag`，字段上没有。
 - 条件永不失败的环（service run）已由外部控制解决（2026-12-04，[adr/0012](adr/0012-a-run-is-an-instance-of-phases.md) §5）：引擎不设上限，跑多远由调用方给；帧深、发火数、槽排队成了 `exec::Limits` 的三个可选项。
-- `collect` 的入口用名字给（`collect(n: 5, x: a)`）时它永远攒不满：名字读的是源槽的当前值，不是一次到达，所以 `x` 上没有排队可攒。而 `waiting:` 数的是槽位与队列，于是这个节点既不报「缺几个」、也不被 `waiting:` 提到，整趟只报 `ok`。两种修法：`validate` 拒（`collect` 的入口必须是一条边），或让 `waiting` 说出真原因（「`x` 由名字给，名字只读一次」）。
 
 ## 机制（已落地）
 
@@ -197,7 +197,6 @@
 - **deck 的两件**（ADR-0002 §验收）：浏览器 canvas 宿主；`n`/`e` 建节点与建边（端口优先级那一半没做）。实时跟随已落（`--follow`：运行在自己的线程上，发火经通道进窗口）。
 - **okm 的源汇、查询层、压实**：文档写得清楚，先不做。
 - **ADR-0013 的判据实验**：有人提「把别的语言编译成图」时，先跑那个比例再谈实现。
-- **`collect` 用名字给入口时永远攒不满**（见「已知缺口」）：`validate` 拒，或让 `waiting:` 说出真原因。两种都还没做。
 
 ## 验收总览
 
