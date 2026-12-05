@@ -68,6 +68,18 @@ pub trait Recorder {
 - 分段的验收两条：`a_segment_snapshot_is_a_run_that_can_carry_on`（跑到第 3 次发火 → 取快照 → 只写头部加一条 `From` → 续跑，条目与整跑同段尾部逐条相同、末态 values 相同），`a_segment_journal_is_resumable_from_its_last_segment`（`--rotate 60` 写出多段，最后一段的第一行是 `from`，`--resume` 它就能跑完）。
 - 后端可换的验收有一份让步版：同一个 run 写成二进制与 JSON Lines 两种形式，读回来逐条相同（`a_journal_as_json_lines_reads_back_as_the_same_run`）——JSON Lines 不是第二个后端，是同一份记录的第二种形态，但它把「entry 集合与顺序不依赖存法」钉住了。真正的第二个后端（okm-series）按 2026-12-04 的裁决先不接。
 
+## 语料扫查（2026-12-04）
+
+一份日志能不能替代它记录的那次运行，靠一个测试说不清——测试挑例子，而这里要的是「每个例子都验过」。`scripts/journal_sweep.py` 对 `examples/` 下每个程序做两件事：直跑一遍；再用 `--budget 1` 起头、反复 `--resume` 直到收尾，把题停顿之间拼起来。两次的 `print` 输出逐字节比。
+
+47 个例子里 43 个一致。四个不一致，各是各的原因：
+
+- `bound`：它本来就在演示一个被拒绝的调用（`no method \`recall\``），命令行的方法表里没有它，所以这个例子不进比对。
+- `roll`：取 `rand`，每次不同，差值不是回放的问题。
+- `literal_value` 与 `sundry`：打印的**顺序**变了，集合没变（`literal_value` 里 `a` 从第二个挪到最后一个；`sundry` 里 `High` 与 `7` 互换）。两处都发生在同一次提交内的多条打印之间，一次一步地停在相位中间再续跑，就把这批打印分到了两半，两半的顺序不再与直跑同序——这正是 ADR-0012 §3「相位内部的顺序不是承诺」在语料上的样子，不是回放丢了值。
+
+需要读的人因此不必再问「还有哪些例子是随机的」：`roll` 一个；顺序上会随切分改变的三个（`literal_value`、`sundry`，以及任何一次停在相位中间的运行）。
+
 ## 相关记录
 
 - [../PLAN.md](../PLAN.md) §日志与续跑、§计划。
