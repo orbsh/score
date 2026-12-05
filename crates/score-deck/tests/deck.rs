@@ -596,4 +596,47 @@ fn a_page_that_rereads_the_whole_journal_adds_only_the_tail() {
     longer.push(r.entries[0].clone());
     assert!(d.reload(longer), "one more firing");
     assert_eq!(d.entries.len(), n + 1, "one, not the whole file again");
+
+}
+
+/// A page is a page: nothing the layouts draw may fall outside the size they ask for.
+/// The failure this pins was real — a repeated node on the first row put its `x2` label
+/// above the top edge, where a canvas simply stops drawing it.
+#[test]
+fn nothing_is_drawn_outside_the_page() {
+    use score_deck::host_canvas::{self, Shape as Cmd};
+
+    let (g, r) = ready(RING);
+    let d = Deck::with_run(g, &r);
+    for view in ["railroad", "force"] {
+        let (w, h, shapes) = host_canvas::decode(&host_canvas::picture(&d, view))
+            .unwrap_or_else(|e| panic!("{view}: {e}"));
+        let inside = |x: f32, y: f32, what: &str| {
+            assert!(
+                (0.0..=w).contains(&x) && (0.0..=h).contains(&y),
+                "{view}: {what} at ({x:.1}, {y:.1}) is outside a {w:.0}x{h:.0} page"
+            );
+        };
+        for s in &shapes {
+            match s {
+                Cmd::Rect(rect, ..) | Cmd::RoundRect(rect, ..) => {
+                    inside(rect.x, rect.y, "a corner");
+                    inside(rect.x + rect.w, rect.y + rect.h, "a corner");
+                }
+                Cmd::Line(a, b, ..) => {
+                    inside(a.x, a.y, "a line end");
+                    inside(b.x, b.y, "a line end");
+                }
+                Cmd::Arc(c, radius, ..) => {
+                    inside(c.x - radius, c.y - radius, "an arc edge");
+                    inside(c.x + radius, c.y + radius, "an arc edge");
+                }
+                // Text sits ON its baseline, so its box starts one cap-height higher.
+                Cmd::Text(at, size, _, _, text) => {
+                    inside(at.x, at.y - size, text);
+                    inside(at.x, at.y, text);
+                }
+            }
+        }
+    }
 }

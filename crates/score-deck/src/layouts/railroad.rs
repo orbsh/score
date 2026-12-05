@@ -20,6 +20,11 @@ use crate::rr::{Choice, Empty, End, Node, Repeat, Sequence, Start, Terminal};
 /// a token the playhead has not reached is drawn in grey ink.
 const FAINT: Color = Color::rgb(0x8a, 0x86, 0x7c);
 const PAD: i64 = 10;
+/// Room above the first row. A node that fired more than once is labelled `x2` at
+/// `rect.y - 7`, and a token on the top row has only `PAD` above it: seven of those ten
+/// units are not a line of type, so that label was drawn off the top of the page. The
+/// whole picture therefore starts lower, and is taller by the difference.
+const TOP: i64 = 24;
 
 /// The tree: a spine of tokens, an alternative where the log shows a road not taken,
 /// and a repeat where a step ran more than once.
@@ -60,13 +65,13 @@ pub struct Railroad {
 impl Railroad {
     pub fn new(t: &Tracks) -> Self {
         let seq = tree(t);
-        let el = seq.draw(PAD, PAD, HDir::LTR);
+        let el = seq.draw(PAD, TOP, HDir::LTR);
         let skipped = t.skipped();
         let mut places = Vec::new();
         collect(&el, "", &skipped, &mut places);
         Self {
             w: (seq.width() + PAD * 2) as f32,
-            h: (seq.height() + PAD * 2) as f32,
+            h: (seq.height() + TOP + PAD) as f32,
             t: t.clone(),
             el,
             places,
