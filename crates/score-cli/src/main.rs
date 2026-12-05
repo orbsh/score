@@ -8,13 +8,13 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]
+usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
@@ -30,9 +30,10 @@ usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name
   --resume <path>    replay a journal and carry on from where it stopped
   --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)
   --budget <n>       stop after `n` firings and keep the journal; no number, no stop
+  --rotate <bytes>   keep the journal in segments of about `bytes`, each resumable alone
   --trace            print each firing as it happens
 
-those six belong to `run`: a command that does not run the program refuses them.
+those seven belong to `run`: a command that does not run the program refuses them.
 
 a file that begins with `SCRG` is already a graph; anything else is text to be read.
 
@@ -48,6 +49,7 @@ fn main() -> ExitCode {
     let mut resume: Option<String> = None;
     let mut answer: Option<String> = None;
     let mut budget: Option<usize> = None;
+    let mut rotate: Option<usize> = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
     // The flags that only mean something to a run. Collected as they are read so
@@ -116,6 +118,26 @@ fn main() -> ExitCode {
                     }
                     Err(_) => {
                         eprintln!("--budget wants a number of firings, not `{p}`");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => return ExitCode::from(2),
+            },
+            // A segment size: the journal is kept in parts, and each new part
+            // starts from the run's state, so any of them can be resumed on its
+            // own (ADR-0012 §5).
+            "--rotate" => match take_path(&args, &mut i, "--rotate", inline) {
+                Some(_) if rotate.is_some() => {
+                    eprintln!("--rotate is given twice");
+                    return ExitCode::from(2);
+                }
+                Some(p) => match p.parse::<usize>() {
+                    Ok(n) if n > 0 => {
+                        rotate = Some(n);
+                        run_flags.push("--rotate");
+                    }
+                    _ => {
+                        eprintln!("--rotate wants a size in bytes, not `{p}`");
                         return ExitCode::from(2);
                     }
                 },
@@ -426,10 +448,114 @@ fn main() -> ExitCode {
                 }
                 feed.record(r);
             };
-            // With a budget the run is driven by the caller's number, not to
-            // the end: a pause is not a failure, and the journal holds what
-            // happened so the rest can be resumed later (ADR-0012 §5).
-            let run = if let Some(n) = budget {
+            // A segmented journal is driven one phase at a time, because a
+            // segment boundary is where the state can be written down: when the
+            // file in hand passes the size the caller gave, the next one starts
+            // with `Instance::snapshot()` instead of with nothing (ADR-0012 §5).
+            let run = if let Some(limit) = rotate {
+                let prefix = match journal_out.as_deref() {
+                    Some(p) if p != "none" => p.to_string(),
+                    _ => {
+                        eprintln!("--rotate needs --journal <prefix>: the segments are its `.1`, `.2`, …");
+                        return ExitCode::from(2);
+                    }
+                };
+                if back.is_some() {
+                    eprintln!("--rotate starts a new journal: it has nothing to resume from");
+                    return ExitCode::from(2);
+                }
+                let built = match answer.as_deref() {
+                    Some(_) => {
+                        eprintln!("--answer needs --resume: there is no other place the wait could be");
+                        return ExitCode::from(2);
+                    }
+                    None => exec::Instance::new(
+                        std::sync::Arc::new(graph.clone()),
+                        &seed,
+                        std::sync::Arc::new(methods.clone()),
+                        seq_base,
+                    ),
+                };
+                let mut inst = match built {
+                    Ok(i) => i,
+                    Err(e) => {
+                        eprintln!("run failed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let mut segs = match journal::Segments::create(
+                    &prefix,
+                    limit,
+                    graph.fingerprint(),
+                    &inputs,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("cannot write {prefix}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                // The sink is the only thing the engine hands records to, so the
+                // batch it fills is behind a `RefCell`: the closure stays alive
+                // for the whole drive, the file is written between phases.
+                let batch: std::cell::RefCell<Vec<journal::Record>> =
+                    std::cell::RefCell::new(Vec::new());
+                let mut sink = |r: &journal::Record| {
+                    if let journal::Record::Yield(y) = r {
+                        println!("yield: {}", y.value);
+                    }
+                    batch.borrow_mut().push(r.clone());
+                };
+                let mut stopped = None;
+                loop {
+                    if let Some(n) = budget
+                        && inst.fires() >= n
+                    {
+                        stopped = Some(inst.fires());
+                        break;
+                    }
+                    let phase = match inst.claim(&mut sink) {
+                        Ok(Some(p)) => p,
+                        Ok(None) => break,
+                        Err(e) => {
+                            eprintln!("run failed: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    if let Err(e) = inst.submit(phase, trace, &mut sink) {
+                        eprintln!("run failed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    // One phase is one batch: the file gets the whole turn at
+                    // once, and the size is measured where it was written.
+                    let mut turn = batch.borrow_mut();
+                    if let Err(e) = segs.save(&turn) {
+                        eprintln!("cannot write {prefix}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    turn.clear();
+                    if segs.full()
+                        && let Ok(snap) = inst.snapshot()
+                        && let Err(e) = segs.next(graph.fingerprint(), &inputs, snap)
+                    {
+                        eprintln!("cannot write {prefix}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                let paths = segs.paths();
+                match stopped {
+                    Some(n) => {
+                        println!(
+                            "paused ({n} firings; {} segments of {prefix}, the last one resumable alone)",
+                            paths.len()
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    None if paths.len() == 1 => println!("journal: 1 segment -> {prefix}.1"),
+                    None => println!("journal: {} segments -> {prefix}.1 …", paths.len()),
+                }
+                inst.run(trace, None)
+            } else if let Some(n) = budget {
                 let built = match (&answer, &back) {
                     (Some(spec), Some(records)) => match answer_to(spec) {
                         Ok((token, value)) => match exec::resume_instance(
@@ -568,6 +694,9 @@ fn main() -> ExitCode {
             // file that happens to be called none.
             match journal_out.as_deref() {
                 Some("none") | None => {}
+                // A segmented journal already said how many segments it wrote;
+                // the name it was given is a prefix, not a file.
+                Some(_) if rotate.is_some() => {}
                 Some(path) => println!("journal: {} records -> {path}", all.len()),
             }
             ExitCode::SUCCESS

@@ -128,7 +128,7 @@ fn a_journal_can_be_read_as_json_lines() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 7, "a header and six firings:\n{text}");
     assert!(
-        lines[0].starts_with("{\"version\":3,\"graph\":\""),
+        lines[0].starts_with("{\"version\":4,\"graph\":\""),
         "the header names the format and the program: {}",
         lines[0]
     );
@@ -732,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -748,9 +748,10 @@ fn the_help_is_the_help() {
          \x20 --resume <path>    replay a journal and carry on from where it stopped\n\
          \x20 --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)\n\
          \x20 --budget <n>       stop after `n` firings and keep the journal; no number, no stop\n\
+         \x20 --rotate <bytes>   keep the journal in segments of about `bytes`, each resumable alone\n\
          \x20 --trace            print each firing as it happens\n\
          \n\
-         those six belong to `run`: a command that does not run the program refuses them.\n\
+         those seven belong to `run`: a command that does not run the program refuses them.\n\
          \n\
          a file that begins with `SCRG` is already a graph; anything else is text to be read.\n\
          \n\
@@ -1058,4 +1059,49 @@ fn a_run_may_keep_no_journal_at_all() {
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains("journal:"), "nothing was kept: {out}");
     assert!(!std::path::Path::new("none").exists(), "a file called `none`");
+}
+
+/// A journal kept in segments: each one begins with the run's state, so the last
+/// segment is a run in its own right — resume it and it carries on from there
+/// rather than from the beginning (ADR-0012 §5).
+#[test]
+fn a_segment_journal_is_resumable_from_its_last_segment() {
+    let program = tmp("segs.sc");
+    std::fs::write(
+        &program,
+        "zero = lit(value: 0)\none = lit(value: 1)\nacc = add(b: one)\n\
+         zero -> acc<a|>\nacc -[out < 40]-> acc<a|>\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let prefix = tmp("segs");
+    let prefix = prefix.to_str().expect("a path");
+    for i in 1..200 {
+        let _ = std::fs::remove_file(format!("{prefix}.{i}"));
+    }
+
+    let (code, out, err) = run(&["run", program, "--journal", prefix, "--rotate", "60"]);
+    assert_eq!(code, 0, "{err}");
+    let n: usize = out
+        .split("journal: ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the run says how many segments it wrote: {out}"));
+    assert!(n > 1, "one segment is not a rotation: {out}");
+
+    // The last one carries its own state, and says so on the first line.
+    let last = format!("{prefix}.{n}");
+    let (code, text, err) = run(&["journal", &last]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        text.lines().nth(1).unwrap_or("").contains("\"kind\":\"from\""),
+        "a segment begins with the state: {text}"
+    );
+
+    // Resuming it finishes the ring: no replay of what came before, no error.
+    let tail = format!("{prefix}.tail");
+    let (code, out, err) = run(&["run", program, "--resume", &last, "--journal", &tail]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("ok ("), "the segment ran to its end: {out}");
 }

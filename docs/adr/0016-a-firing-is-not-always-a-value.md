@@ -1,6 +1,6 @@
 # 0016 — 一次发火不总是一条值：四种记录，两种终态
 
-**状态**：在用（2026-12-04）。已落地：四种记录与版本 3（写、读、JSON Lines）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝（等）。`yield` 已落：算子、`Yield` 记录、`scope`（根 / 调用的父链），以及容器体里的一批（体的 `yield` 攒成一条 `Yield`，值是 list，随容器的唯一一次发火出去——见 ADR-0012 §1）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
+**状态**：在用（2026-12-04）。已落地：这一份定的四种记录（写、读、JSON Lines；版本 4 又加了第五种 `From`，那是分段日志的起点，归 [0006](0006-the-journal-store-is-an-interface.md) §4）、`Answer::Pending`、`Park`/`Answer` 的记录与重放、`Done`/`Suspended` 两种终态、容器体里的拒绝（等）。`yield` 已落：算子、`Yield` 记录、`scope`（根 / 调用的父链），以及容器体里的一批（体的 `yield` 攒成一条 `Yield`，值是 list，随容器的唯一一次发火出去——见 ADR-0012 §1）。**日期**：2026-12-04。 **前置**：[0001](0001-a-name-is-a-method.md) §5（挂起点）、[0006](0006-the-journal-store-is-an-interface.md)（journal 是接口）、[0012](0012-a-run-is-an-instance-of-phases.md) §1（`yield` 是算子，两条通道）、[0013](0013-the-graph-is-not-a-vm-replacement.md)（挂起是日志不是栈快照）、[0015](0015-a-frame-waits-it-does-not-block.md)（帧之间并行）。
 
 ## 背景
 
@@ -14,7 +14,7 @@
 
 ## 裁决
 
-**journal 写「记录」，不写「条目」；记录四种；版本 3。run 的终态从一种变成两种。**
+**journal 写「记录」，不写「条目」；一次发火不止一种记录（这一份定的四种）；run 的终态从一种变成两种。**
 
 ### 1. 四种记录
 
@@ -25,7 +25,7 @@
 | `Answer` | `seq, token, value` | 答案到了，或答案是被拒绝的（§4） |
 | `Yield` | `seq, frame, scope, value` | 一次发火交出去的一条值（[0012](0012-a-run-is-an-instance-of-phases.md) §1） |
 
-`seq` 是四种记录共用一个计数：它是写下来的顺序，也是续跑的依据。
+`seq` 是所有记录共用一个计数：它是写下来的顺序，也是续跑的依据。版本 4 的 `From` 也在这个计数里——它的 `seq` 是那段之前最后用过的号，续跑就把它当基数。
 
 `marks` 是这次发火**读了哪些戳**（`Action::Fire { marks }`，`exec.rs:1493`），跟着 `Park` 一起冻住。答案是晚到的：它到手之前，这一帧的别的节点照发，输入槽上的戳会动；如果在 `Answer` 到达时才重算，重放算出来的就是另一组戳，`fired` 记错一次，续跑的 run 就会多发或少发一次火。发火时读了什么，是发火时的事实，不是收答案时的事实。
 
@@ -77,7 +77,7 @@
 
 ## 后果
 
-- **版本 3，不读 2**。v2 的 `Fired` 与 v3 的 `Fired` 字节不同（多了记录种类），读端留两条路径就是两个读端；本仓没有需要养的历史文件。读到 2 的话说「this journal is version 2, and this tool reads version 3」。
+- **只在当前版本读，不读旧的**。v2 的 `Fired` 与 v3 的字节不同（多了记录种类），v3 与 v4 也不同（第五种记录与它带的字段），读端留多条路径就是多个读端；本仓没有需要养的历史文件。读到旧版本的话说「this journal is version N, and this tool reads version 4」。
 - **JSON Lines 形态每条多一个 `kind`**，`op` 仍在（那是算子的名字）。
 - **三个消费者要改**：`replay` 吃记录而不是条目、`--trace` 的 sink、deck 的 `Deck::entries`（它要的是 `Fired` 那一条，别的记录各有各的去处）。
 - **46 例的 journal 字节会全变**（版本号与 `kind`）；这是格式变更的预期，不是缺陷。下次拿字节对照当回归时要记得这一点。

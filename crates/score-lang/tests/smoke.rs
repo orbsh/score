@@ -1391,6 +1391,67 @@ fn a_run_can_be_given_a_step_budget_and_stops_at_it() {
     assert_eq!(e, "the run passed the 1000000 steps it was given");
 }
 
+/// A segment of a rotating journal starts with the state, not with the story: a
+/// journal holding one `From` record resumes on its own and carries the run on
+/// exactly where the segment began (ADR-0012 §5).
+#[test]
+fn a_segment_snapshot_is_a_run_that_can_carry_on() {
+    let src = concat!(
+        "zero = lit(value: 0)\n",
+        "one = lit(value: 1)\n",
+        "acc = add(b: one)\n",
+        "zero -> acc<a|>\n",
+        "acc -[out < 5]-> acc<a|>\n",
+        "c = collect(n: 2)\n",
+        "acc -[out < 5]-> c<x|>\n",
+        "print(value: c)\n",
+    );
+    let g = build(src);
+    let methods = score_core::Methods::std();
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(methods.clone()),
+        0,
+    )
+    .expect("an instance");
+    let at_three = inst
+        .run_at_most(Some(3), false, &mut |_| {})
+        .expect("three firings");
+    assert!(!at_three.finished, "three firings are not the end");
+    let snap = inst.snapshot().expect("the frame is the whole state");
+    assert!(!snap.values.is_empty(), "there is state to carry");
+    let seq = snap.seq;
+
+    // The segment: a header, one record, nothing else.
+    let fp = g.content_fingerprint();
+    let bytes = score_core::journal::write_with(fp, &BTreeMap::new(), &[journal::Record::From(snap)]);
+    let j = score_core::journal::read(&bytes).expect("a segment");
+    assert_eq!(j.records.len(), 1, "one record is the whole segment");
+    let carried = exec::resume_instance(&g, &j.records, &BTreeMap::new(), seq, &methods)
+        .expect("a segment resumes");
+    let from_segment = carried.run(false, None).expect("run on");
+
+    // The same run, driven straight through from the start.
+    let whole = inst.run(false, None).expect("run on");
+    // `seq` is the last one used, which is what a resume is given as its base:
+    // the segment starts numbering after it.
+    let tail: Vec<_> = whole
+        .entries
+        .iter()
+        .filter(|e| e.seq > seq)
+        .cloned()
+        .collect();
+    assert_eq!(
+        from_segment.entries, tail,
+        "the segment carried on where the run was, not somewhere else"
+    );
+    assert_eq!(
+        from_segment.values, whole.values,
+        "same state at the end, whichever way it got there"
+    );
+}
+
 /// `collect` counts arrivals, so what feeds it has to be an edge. A name reads
 /// once, the count never comes, nothing is waiting, and the run says `ok` — a
 /// program that cannot finish reporting success is the worst shape of a bug, so

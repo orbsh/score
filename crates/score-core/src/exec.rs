@@ -978,6 +978,61 @@ fn replay(
 ) -> Result<(), String> {
     match r {
         Record::Fired(e) => replay_fired(g, f, e),
+        // A segment's first record: the frame it describes takes the place of the
+        // one replay had built, so the segment stands on its own (ADR-0012 §5).
+        // Nothing before it is consulted, which is the whole point of writing it.
+        Record::From(snap) => {
+            f.values.clear();
+            f.stamps.clear();
+            f.backlog.clear();
+            f.consumed.clear();
+            f.fired.clear();
+            f.seeded.clear();
+            f.parked.clear();
+            f.order.clear();
+            for ((node, port), v, stamp) in &snap.values {
+                let slot = (node.clone(), port.clone());
+                f.values.insert(slot.clone(), v.clone());
+                f.stamps.insert(slot, *stamp);
+            }
+            for ((node, port), q) in &snap.backlog {
+                let slot = (node.clone(), port.clone());
+                f.backlog.insert(slot, q.iter().cloned().collect());
+            }
+            for ((node, port), stamp) in &snap.consumed {
+                f.consumed.insert((node.clone(), port.clone()), *stamp);
+            }
+            for (node, marks) in &snap.fired {
+                f.fired.insert(node.clone(), marks.clone());
+            }
+            for node in &snap.seeded {
+                f.seeded.insert(node.clone());
+            }
+            for ((node, port), v) in &snap.parked {
+                f.parked.push(((node.clone(), port.clone()), v.clone()));
+            }
+            f.cursor = snap.cursor;
+            f.fired_in_pass = snap.fired_in_pass;
+            // `order` is not restored: it is what *this* run fired, which is what
+            // `ok (N steps)` counts. A segment carries the state, not the report.
+            held.clear();
+            for h in &snap.held {
+                held.insert(
+                    h.token,
+                    Held {
+                        frame: f.id,
+                        node: h.node.clone(),
+                        key: h.key.clone(),
+                        marks: h.marks.clone(),
+                        drain: h
+                            .drain
+                            .as_ref()
+                            .map(|(node, port, n)| ((node.clone(), port.clone()), *n)),
+                    },
+                );
+            }
+            Ok(())
+        }
         // A step that fired and waited: put the wait back, and leave the node
         // unfired — the answer will be the firing that delivers a value.
         Record::Park(q) => {
@@ -1537,6 +1592,63 @@ impl Instance {
             suspended,
             yields: self.yields,
         })
+    }
+
+    /// The root frame as a record: what a segment of a rotating journal starts
+    /// with (ADR-0012 §5). It is written only when the frame is the whole state —
+    /// no phase out in a host's hands, no call still open — because a segment
+    /// that began inside a call could not be resumed on its own.
+    pub fn snapshot(&self) -> Result<crate::journal::Snapshot, String> {
+        if !self.claimed.is_empty() {
+            return Err("a phase is still out in a host's hands".to_string());
+        }
+        if self.frames.len() > 1 {
+            return Err("a call is still open: the root frame is not the whole state".to_string());
+        }
+        let f = self
+            .frames
+            .get(&0)
+            .ok_or_else(|| "there is no root frame to write down".to_string())?;
+        if !f.awaiting.is_empty() {
+            return Err("a call is still owed a value".to_string());
+        }
+        Ok(crate::journal::Snapshot {
+            seq: self.seq,
+            values: f
+                .values
+                .iter()
+                .map(|(slot, v)| (slot.clone(), v.clone(), *f.stamps.get(slot).unwrap_or(&0)))
+                .collect(),
+            backlog: f
+                .backlog
+                .iter()
+                .filter(|(_, q)| !q.is_empty())
+                .map(|(slot, q)| (slot.clone(), q.iter().cloned().collect()))
+                .collect(),
+            consumed: f.consumed.clone().into_iter().collect(),
+            fired: f.fired.clone().into_iter().collect(),
+            seeded: f.seeded.iter().cloned().collect(),
+            parked: f.parked.clone(),
+            cursor: f.cursor,
+            fired_in_pass: f.fired_in_pass,
+            held: self
+                .held
+                .iter()
+                .map(|(token, h)| crate::journal::HeldIn {
+                    token: *token,
+                    node: h.node.clone(),
+                    key: h.key.clone(),
+                    marks: h.marks.clone(),
+                    drain: h.drain.as_ref().map(|(slot, n)| (slot.0.clone(), slot.1.clone(), *n)),
+                })
+                .collect(),
+        })
+    }
+
+    /// How many steps this instance has fired: what a driver's budget is counted
+    /// against when it drives phase by phase.
+    pub fn fires(&self) -> usize {
+        self.fires
     }
 
     /// Ask for limits. The engine has none of its own (ADR-0012 §5): a caller

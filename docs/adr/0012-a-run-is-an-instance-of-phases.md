@@ -97,7 +97,7 @@ Instance  { 帧栈、values/stamps/backlog/consumed/fired/parked、seq、sink、
 - **控制面是步的交接口**：`Instance::claim(&mut sink)` 交出一个 `Phase`，`submit(phase)` 合并；宿主自己决定 next 几次。`run_at_most(budget, …)` 是它的薄壳——按调用方的发火数停下，把实例留在手里（接着跑、丢掉、或让 journal 带走），返回 `Progress { fires, finished, suspended }`。停下来不是失败：`finished` 才是。
 - **`loop` 在驱动侧**：它是宿主手里的那个迭代器，不是语言里的词。「一直跑」就是预算给 `None`；选它的人知道它可能不返回。语言里的循环仍是回边加条件（`ring`），那里没有新信息可加。
 - **三条旧护栏变成调用方的选择**：发火数、帧深、槽排队（`exec::Limits`，默认全 `None`）。宿主想要「宁可报错也不要挂住」就自己给数，`run_limited` 与 `Instance::limits` 就是这么用的；不给就是不给。CLI 的 `--budget N` 是驱动侧的预算，不是错误：跑到 N 次发火就停，journal 留着。
-- **日志策略是构造参数**：`Recorder` 接口（ADR-0006）——`File` 写文件，`Silent` 什么都不写（CLI 的 `--journal none`），别的存储目标就是换一个实现。「轮换」也是它的一种实现，但跨段怎么续（段界写值快照还是链式重放）还没定，所以没做。
+- **日志策略是构造参数**：`Recorder` 接口（ADR-0006）——`File` 写文件，`Silent` 什么都不写（CLI 的 `--journal none`），别的存储目标就是换一个实现。轮换也在这里，只是它不是 `Recorder`：`journal::Segments` 写 `<prefix>.1`、`.2`…，满了就把 `Instance::snapshot()` 写进下一段的开头，跨段续跑读最后一段就够（ADR-0006 §4，CLI 的 `--rotate <bytes>`）。写成快照而不是链式重放，是因为轮换的理由本来就是历史太长——让续跑再把历史读一遍等于没轮换。
 - **暂停只在阶段边界**：一个步是原子的。能拆的拆成步（容器就是这件事），拆不了的单个算子（`sort` 一百万的单次发火）就是一个原子步。
 - **崩溃的语义由 journal 给**：一批记录一次 flush、最多每 50ms 一次 fsync（ADR-0006）；进程被杀留下的是可续的前缀，崩溃 = 从最后一条记录重放，不是整个阶段重做。
 

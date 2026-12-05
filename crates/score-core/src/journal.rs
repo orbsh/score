@@ -8,7 +8,7 @@ use crate::exec::Entry;
 use crate::value::{Value, json_string};
 
 pub const MAGIC: &[u8; 4] = b"SCRJ";
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 /// One thing a run leaves behind (ADR-0016). `Fired` is the ordinary case; the
 /// other three are why the item is not just an entry: a step can wait for an
@@ -19,6 +19,8 @@ pub enum Record {
     Park(Park),
     Answer(Answer),
     Yield(Yield),
+    /// A state to start from: a segment's first record (ADR-0012 §5).
+    From(Snapshot),
 }
 
 impl Record {
@@ -30,6 +32,7 @@ impl Record {
             Record::Park(p) => p.seq,
             Record::Answer(a) => a.seq,
             Record::Yield(y) => y.seq,
+            Record::From(s) => s.seq,
         }
     }
 }
@@ -66,6 +69,44 @@ pub struct Yield {
     pub frame: usize,
     pub scope: Scope,
     pub value: Value,
+}
+
+/// A run starting from a state rather than from the beginning: what a segment of
+/// a rotating journal begins with, so that segment can be resumed on its own
+/// (ADR-0012 §5). It is the root frame's state as replay would have left it —
+/// values and their stamps, the queues, what has been consumed, what fired, and
+/// the steps still waiting for answers.
+///
+/// It is only written at a phase boundary with no call in flight, so the state it
+/// describes is a whole frame and nothing is owed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Snapshot {
+    pub seq: usize,
+    /// `(node, port)`, the value it holds, and the turn that value arrived in.
+    pub values: Vec<((String, String), Value, u64)>,
+    /// Arrivals that have not had their turn yet.
+    pub backlog: Vec<((String, String), Vec<Value>)>,
+    pub consumed: Vec<((String, String), u64)>,
+    pub fired: Vec<(String, Vec<u64>)>,
+    pub seeded: Vec<String>,
+    /// Arrivals waiting on a decision that could not be made yet.
+    pub parked: Vec<((String, String), Value)>,
+    pub cursor: usize,
+    pub fired_in_pass: bool,
+    /// Steps waiting for an answer, with the token the host would use.
+    pub held: Vec<HeldIn>,
+}
+
+/// One step a resumed run is still waiting for.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HeldIn {
+    pub token: u64,
+    pub node: String,
+    pub key: String,
+    pub marks: Vec<u64>,
+    /// Where a `collect` was draining from, and how much was taken: the batch it
+    /// had already lifted out of the queue.
+    pub drain: Option<(String, String, usize)>,
 }
 
 /// Where a yielded value came from: the root program, or a path into a container
@@ -212,6 +253,71 @@ impl Out {
                     }
                 }
                 put_value(&mut body, &mut self.names, &y.value);
+            }
+            Record::From(f) => {
+                body.push(4);
+                put_varint(&mut body, f.seq as u64);
+                put_varint(&mut body, f.values.len() as u64);
+                for ((node, port), v, stamp) in &f.values {
+                    put_name(&mut body, &mut self.names, node);
+                    put_name(&mut body, &mut self.names, port);
+                    put_value(&mut body, &mut self.names, v);
+                    put_varint(&mut body, *stamp);
+                }
+                put_varint(&mut body, f.backlog.len() as u64);
+                for ((node, port), q) in &f.backlog {
+                    put_name(&mut body, &mut self.names, node);
+                    put_name(&mut body, &mut self.names, port);
+                    put_varint(&mut body, q.len() as u64);
+                    for v in q {
+                        put_value(&mut body, &mut self.names, v);
+                    }
+                }
+                put_varint(&mut body, f.consumed.len() as u64);
+                for ((node, port), stamp) in &f.consumed {
+                    put_name(&mut body, &mut self.names, node);
+                    put_name(&mut body, &mut self.names, port);
+                    put_varint(&mut body, *stamp);
+                }
+                put_varint(&mut body, f.fired.len() as u64);
+                for (node, marks) in &f.fired {
+                    put_name(&mut body, &mut self.names, node);
+                    put_varint(&mut body, marks.len() as u64);
+                    for m in marks {
+                        put_varint(&mut body, *m);
+                    }
+                }
+                put_varint(&mut body, f.seeded.len() as u64);
+                for node in &f.seeded {
+                    put_name(&mut body, &mut self.names, node);
+                }
+                put_varint(&mut body, f.parked.len() as u64);
+                for ((node, port), v) in &f.parked {
+                    put_name(&mut body, &mut self.names, node);
+                    put_name(&mut body, &mut self.names, port);
+                    put_value(&mut body, &mut self.names, v);
+                }
+                put_varint(&mut body, f.cursor as u64);
+                body.push(u8::from(f.fired_in_pass));
+                put_varint(&mut body, f.held.len() as u64);
+                for h in &f.held {
+                    put_varint(&mut body, h.token);
+                    put_name(&mut body, &mut self.names, &h.node);
+                    put_raw(&mut body, &h.key);
+                    put_varint(&mut body, h.marks.len() as u64);
+                    for m in &h.marks {
+                        put_varint(&mut body, *m);
+                    }
+                    match &h.drain {
+                        None => body.push(0),
+                        Some((node, port, n)) => {
+                            body.push(1);
+                            put_name(&mut body, &mut self.names, node);
+                            put_name(&mut body, &mut self.names, port);
+                            put_varint(&mut body, *n as u64);
+                        }
+                    }
+                }
             }
         }
         put_varint(&mut self.buf, body.len() as u64);
@@ -613,6 +719,100 @@ impl<'a> In<'a> {
                     value,
                 }))
             }
+            4 => {
+                let seq = self.varint()? as usize;
+                let n = self.varint()? as usize;
+                let mut values = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let node = self.name()?;
+                    let port = self.name()?;
+                    let v = self.value(0)?;
+                    let stamp = self.varint()?;
+                    values.push(((node, port), v, stamp));
+                }
+                let n = self.varint()? as usize;
+                let mut backlog = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let node = self.name()?;
+                    let port = self.name()?;
+                    let k = self.varint()? as usize;
+                    let mut q = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        q.push(self.value(0)?);
+                    }
+                    backlog.push(((node, port), q));
+                }
+                let n = self.varint()? as usize;
+                let mut consumed = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let node = self.name()?;
+                    let port = self.name()?;
+                    consumed.push(((node, port), self.varint()?));
+                }
+                let n = self.varint()? as usize;
+                let mut fired = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let node = self.name()?;
+                    let k = self.varint()? as usize;
+                    let mut marks = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        marks.push(self.varint()?);
+                    }
+                    fired.push((node, marks));
+                }
+                let n = self.varint()? as usize;
+                let mut seeded = Vec::with_capacity(n);
+                for _ in 0..n {
+                    seeded.push(self.name()?);
+                }
+                let n = self.varint()? as usize;
+                let mut parked = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let node = self.name()?;
+                    let port = self.name()?;
+                    parked.push(((node, port), self.value(0)?));
+                }
+                let cursor = self.varint()? as usize;
+                let fired_in_pass = self.byte()? != 0;
+                let n = self.varint()? as usize;
+                let mut held = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let token = self.varint()?;
+                    let node = self.name()?;
+                    let key = self.raw_text()?;
+                    let k = self.varint()? as usize;
+                    let mut marks = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        marks.push(self.varint()?);
+                    }
+                    let drain = if self.byte()? == 0 {
+                        None
+                    } else {
+                        let node = self.name()?;
+                        let port = self.name()?;
+                        Some((node, port, self.varint()? as usize))
+                    };
+                    held.push(HeldIn {
+                        token,
+                        node,
+                        key,
+                        marks,
+                        drain,
+                    });
+                }
+                Ok(Record::From(Snapshot {
+                    seq,
+                    values,
+                    backlog,
+                    consumed,
+                    fired,
+                    seeded,
+                    parked,
+                    cursor,
+                    fired_in_pass,
+                    held,
+                }))
+            }
             tag => Err(format!("a record starts with a kind, and this one starts with {tag}")),
         }
     }
@@ -994,6 +1194,15 @@ pub fn jsonl(graph: u64, inputs: &BTreeMap<String, Value>, records: &[Record]) -
                 json_string(&e.port),
                 e.value.to_json()
             )),
+            // A state to start a segment from: counts, since the state itself is
+            // for a run, not for reading. `score journal` is for the story.
+            Record::From(f) => out.push_str(&format!(
+                "{{\"kind\":\"from\",\"seq\":{},\"values\":{},\"queues\":{},\"waiting\":{}}}\n",
+                f.seq,
+                f.values.len(),
+                f.backlog.len(),
+                f.held.len()
+            )),
             Record::Park(q) => {
                 let marks: Vec<String> = q.marks.iter().map(|m| m.to_string()).collect();
                 out.push_str(&format!(
@@ -1224,6 +1433,9 @@ const SYNC_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 pub struct File {
     path: std::path::PathBuf,
     out: Option<std::fs::File>,
+    /// Bytes handed to the file since it was opened: what a segment is measured
+    /// in.
+    written: usize,
     /// When the file was last forced to disk, for `SYNC_EVERY`.
     since_sync: Option<std::time::Instant>,
     /// The interning table, kept across saves: a name is written once per run,
@@ -1244,6 +1456,7 @@ impl File {
         Ok(File {
             path: std::path::PathBuf::from(path),
             out: Some(out),
+            written: 0,
             since_sync: None,
             state: Out::new(),
         })
@@ -1256,6 +1469,7 @@ impl File {
         File {
             path: std::path::PathBuf::from(path),
             out: None,
+            written: 0,
             since_sync: None,
             state: Out::new(),
         }
@@ -1270,6 +1484,7 @@ impl File {
         out.write_all(bytes)
             .and_then(|_| out.flush())
             .map_err(|e| e.to_string())?;
+        self.written += bytes.len();
         if self.since_sync.is_none_or(|t| t.elapsed() >= SYNC_EVERY) {
             out.sync_all().map_err(|e| e.to_string())?;
             self.since_sync = Some(std::time::Instant::now());
@@ -1315,6 +1530,78 @@ impl Recorder for File {
 
 /// A host that keeps nothing: saving is a no-op and there is nothing to load.
 pub struct Silent;
+
+/// A journal kept in segments. When the file in hand passes a size, the next one
+/// begins with a snapshot of the run (`Record::From`), so every segment can be
+/// resumed on its own — that is what makes rotation more than a byte limit
+/// (ADR-0012 §5).
+///
+/// It is not a `Recorder`: cutting a segment takes the state, and only whoever
+/// drives the run has that. The host writes a segment through it, asks whether
+/// it is full, and hands over `Instance::snapshot()` when it is.
+pub struct Segments {
+    /// `<prefix>.1`, `<prefix>.2`, …
+    prefix: String,
+    limit: usize,
+    count: usize,
+    bytes: usize,
+    file: File,
+}
+
+impl Segments {
+    /// The first segment is written at once, so a path that cannot be written is
+    /// found before anything runs.
+    pub fn create(
+        prefix: &str,
+        limit: usize,
+        graph: u64,
+        inputs: &BTreeMap<String, Value>,
+    ) -> Result<Self, String> {
+        let mut file = File::create(&format!("{prefix}.1"))?;
+        file.begin(graph, inputs)?;
+        let mut seg = Segments {
+            prefix: prefix.to_string(),
+            limit,
+            count: 1,
+            bytes: 0,
+            file,
+        };
+        seg.bytes = seg.file.written;
+        Ok(seg)
+    }
+
+    /// One batch, as `Recorder::save` would have written it.
+    pub fn save(&mut self, records: &[Record]) -> Result<(), String> {
+        self.file.save(records)?;
+        self.bytes = self.file.written;
+        Ok(())
+    }
+
+    /// Whether the segment in hand has reached the size the caller asked for.
+    pub fn full(&self) -> bool {
+        self.bytes >= self.limit
+    }
+
+    /// Start the next segment from the state given: a header, then the snapshot,
+    /// then whatever fires after it. The file in hand is finished (its last batch
+    /// was flushed when it was written).
+    pub fn next(&mut self, graph: u64, inputs: &BTreeMap<String, Value>, snap: Snapshot) -> Result<(), String> {
+        self.count += 1;
+        let mut file = File::create(&format!("{}.{}", self.prefix, self.count))?;
+        file.begin(graph, inputs)?;
+        file.save(&[Record::From(snap)])?;
+        self.file = file;
+        self.bytes = self.file.written;
+        Ok(())
+    }
+
+    /// The segments written so far, oldest first.
+    pub fn paths(&self) -> Vec<String> {
+        (1..=self.count)
+            .map(|i| format!("{}.{i}", self.prefix))
+            .collect()
+    }
+}
 
 impl Recorder for Silent {
     fn begin(&mut self, _graph: u64, _inputs: &BTreeMap<String, Value>) -> Result<(), String> {

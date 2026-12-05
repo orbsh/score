@@ -1,10 +1,10 @@
 # 0006 — journal 的存储接口：先定读写语义，后选后端
 
-**状态**：在用（2026-12-02；2026-12-03 接口落地：`Recorder` + `File` + `Silent`；2026-12-04 读侧也走接口、`fsync` 落成 50ms 时间窗、JSON Lines 作为可读形态；okm-series 后端按裁决不接）。**日期**：2026-12-02
+**状态**：在用（2026-12-02；2026-12-03 接口落地：`Recorder` + `File` + `Silent`；2026-12-04 读侧也走接口、`fsync` 落成 50ms 时间窗、JSON Lines 作为可读形态、分段日志与启动快照落成版本 4；okm-series 后端按裁决不接）。**日期**：2026-12-02
 
 ## 背景
 
-journal 今天的形态是一份二进制记录（`SCRJ` + 版本号 + 指纹 + 入口值，之后一次发火一条记录），续跑读它、重放它。一条记录是什么，由 [0016](0016-a-firing-is-not-always-a-value.md) 定：现在写的是版本 3，四种记录（`Fired`/`Park`/`Answer`/`Yield`），前三种已经有人产。候选后端是 okm-series 这类时序存储——问题在于：一条 journal 的读法是**从头重放到 seq**，是全序前缀，不是按时间窗口查询；它要存的是结构化 `Value`，不是数值列。
+journal 今天的形态是一份二进制记录（`SCRJ` + 版本号 + 指纹 + 入口值，之后一次发火一条记录），续跑读它、重放它。一条记录是什么，由 [0016](0016-a-firing-is-not-always-a-value.md) 定：现在写的是版本 4，五种记录（`Fired`/`Park`/`Answer`/`Yield`/`From`）：前三种已经有人产，`Yield` 是 `yield` 走的值，`From` 是一段的开头（见 §4）。候选后端是 okm-series 这类时序存储——问题在于：一条 journal 的读法是**从头重放到 seq**，是全序前缀，不是按时间窗口查询；它要存的是结构化 `Value`，不是数值列。
 
 ## 裁决
 
@@ -35,11 +35,22 @@ pub trait Recorder {
 
 今天的文件实现是 `journal::File`——`Recorder` 的一个实现：二进制（字段固定、名字按编号、记录自带长度），开跑时截断，逐批 flush。不记的宿主用 `journal::Silent`（`save` 空操作，`load` 交回 `None`），这是没有 `--journal` 时的默认。`journal::Feed` 是引擎 sink 与记录器之间的那三行胶水（把第一个失败记下来，因为 sink 不能报错）；`Journal::check(fingerprint)` 把「这份日志是不是这个程序」收在一处，命令行与宿主共用。文件与任何后端是同一层，`resume` 不认后端。
 
+### 4. 分段：一段的起点是一种记录（2026-12-04）
+
+日志会变长，而「从头重放」的成本随它涨。轮换要成立，新的一段就不能只带自己的条目——它得带**起点**，否则续跑还是得回去读全部历史，轮换等于没做。
+
+所以起点是一种记录：`Record::From(Snapshot)`，版本 4 加的这一种。它写的是根帧此刻的状态——各槽的值与戳、队列、已消耗的戳、哪些节点发过火与发火时的戳、seeded、等条件决定的到达、游标、顺序，以及还等着答案的 step（token、key、戳）。`rebuild` 见到它就把帧换成它描述的样子，**之前的一条都不看**：这就是「一段能独立续」的判据，也是它存在的理由。
+
+写它的前提是根帧就是全部状态，所以 `Instance::snapshot()` 在三件事上拒绝：有 phase 在宿主手里、有调用还开着（`frames.len() > 1`）、有调用欠着值。切段只在阶段边界发生，这三条在那里本来成立。
+
+`journal::Segments` 因此**不是** `Recorder`：切段要状态，而状态不在记录器的输入里（它只收记录）。宿主驱动 run、`Instance::snapshot()` 给状态、`Segments::next` 开下一段——`Recorder::load` 也没有意义（读哪一段？），所以它不进那个 trait。
+
 ## 后果
 
 - 时序库的强项（时间窗口、聚合、压缩）在这里大多用不上；它若同时满足全序前缀读，可以接，但不会因为「是时序库」而接。
 - 「逐条落盘」与「崩溃可救」是同一个改动，已落地：`claim`/`submit` 把每条 entry 直接交给 sink，记录器当场追加。读侧同样走接口——命令行的 `--resume` 用 `journal::File::read`（只读，不建不截断）调 `Recorder::load`，不再绕过它直接读字节。
 - `fsync` 按时间窗而不是按批发：`sync_all` 在这块盘上约 375µs，对「一个阶段只发一次 `lit`」的运行等于把 run 的成本翻倍（21 条的 `sundry`：2.8ms → 11.3ms）。取 50ms 的窗口——写过的批先进页缓存（进程被杀一条不丢），最多每 50ms 强制落盘一次（`SYNC_EVERY`），实测回到 3.2ms。整机掉电最多丢最后 50ms 的发火，这是明写的取舍。
+- 分段与快照把「日志能有多长」从一次 run 里拿掉了：`--rotate <bytes>` 每段独立可续，续跑读最后一段就够。代价是每个段界多写一份状态，而状态里最贵的是队列——一个 `collect` 压着半批值时，那半批会跟着快照走。
 - 后端的差异只体现在追加与整份读回的成本上；语义（顺序、指纹、版本）由接口与测试钉住。判据里原有一条「按 seq 读回任一前缀」删了：`resume` 必须重放全部条目，没有任何消费方要前缀读，留着是空承诺（`load` 交回整份，`File` 也是整份 `fs::read`）。
 
 ## 不做
@@ -52,6 +63,7 @@ pub trait Recorder {
 
 - 现在：文件实现全部测试（续跑、截断、版本号、指纹不符、`collect` 半批）继续绿。
 - 接口已落地，三条测试在 `crates/score-core/tests/engine.rs`：`a_silent_recorder_keeps_nothing`（同样的 run，entry 一条不少，记录器交回 `None`）、`a_file_recorder_keeps_the_run_and_gives_it_back`（头带指纹、逐条相同、换一个指纹被 `check` 拒）、`a_file_opened_for_reading_gives_the_journal_back_and_nothing_else`（只读打开不建文件、不截断、写进去被拒，路径不存在时拒绝而不是当空日志）。
+- 分段的验收两条：`a_segment_snapshot_is_a_run_that_can_carry_on`（跑到第 3 次发火 → 取快照 → 只写头部加一条 `From` → 续跑，条目与整跑同段尾部逐条相同、末态 values 相同），`a_segment_journal_is_resumable_from_its_last_segment`（`--rotate 60` 写出多段，最后一段的第一行是 `from`，`--resume` 它就能跑完）。
 - 后端可换的验收有一份让步版：同一个 run 写成二进制与 JSON Lines 两种形式，读回来逐条相同（`a_journal_as_json_lines_reads_back_as_the_same_run`）——JSON Lines 不是第二个后端，是同一份记录的第二种形态，但它把「entry 集合与顺序不依赖存法」钉住了。真正的第二个后端（okm-series）按 2026-12-04 的裁决先不接。
 
 ## 相关记录
