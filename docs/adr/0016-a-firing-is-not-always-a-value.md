@@ -102,6 +102,10 @@
 
 `在([(调用节点, 元素下标)])` 里的元素下标因此恒为 0：容器的体不成帧（ADR-0014 不动），一批就够了。
 
+## 边界：宿主自己的等待不在本文
+
+一个跑 score 图的宿主用这里的 park（token、`Answer`、journal）。宿主若有自己的等待模型，那是它的事：gravity 的 run/step 停在等人的表单上，地址是 `(run, step, pass, attempt)`，答案从它自己的 `answer` 入口回来——它不跑 score 的图，也就不经过这里的 token。两种模型在一个宿主里相遇时不合并：引擎只认识自己那一种。
+
 ## 相关
 
 - [0001](0001-a-name-is-a-method.md) §5：挂起点的语言面（`Answer::{Value, Pending}`、`resume_value`）。
