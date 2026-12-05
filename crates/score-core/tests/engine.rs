@@ -567,3 +567,52 @@ fn two_waits_in_one_phase_are_answered_in_the_order_the_answers_come() {
         .count();
     assert_eq!(parks, 2, "each wait is its own record");
 }
+
+/// A segment cut while a step is waiting keeps the wait: the token survives the
+/// snapshot, and the answer given after resuming is the firing the park stood in
+/// for. A snapshot is refused when a call is open or owed a value — a parked step
+/// is neither: nothing is in flight, the wait is in the state.
+#[test]
+fn a_snapshot_keeps_a_step_that_is_waiting() {
+    let g = a_graph_that_asks();
+    let table = score_core::Methods::std().layer(Asks::default());
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(table.clone()),
+        0,
+    )
+    .expect("an instance");
+    while let Some(phase) = inst.claim(&mut |_| {}).expect("claim") {
+        inst.submit(phase, false, &mut |_| {}).expect("submit");
+    }
+    let snap = inst
+        .snapshot()
+        .expect("a parked step is state, not an open call");
+    assert_eq!(snap.held.len(), 1, "the wait is in the snapshot");
+    assert_eq!(snap.held[0].key, "req-1", "with the host's own name for it");
+
+    // A segment is a header and this one record: nothing before it is read.
+    let mut again = exec::resume_instance(
+        &g,
+        &[journal::Record::From(snap)],
+        &BTreeMap::new(),
+        0,
+        &table,
+    )
+    .expect("a run can start from a state");
+    let waiting = again.suspended();
+    assert_eq!(waiting.len(), 1, "the wait came back with the state");
+    assert_eq!(waiting[0].key, "req-1");
+
+    again
+        .answer(waiting[0].token, Value::Int(9), false, &mut |_| {})
+        .expect("answer");
+    let run = again.run(false, None).expect("run");
+    assert_eq!(
+        run.values.get(&("hits".to_string(), "out".to_string())),
+        Some(&Value::Int(9)),
+        "the answer lands on the slot the parked step would have filled"
+    );
+    assert!(run.suspended.is_empty());
+}

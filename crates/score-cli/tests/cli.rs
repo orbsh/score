@@ -732,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -741,6 +741,7 @@ fn the_help_is_the_help() {
          \x20 run       run it; nothing is printed unless the program prints\n\
          \x20 compile   write the graph as bytes, which is what the engine reads\n\
          \x20 journal   a journal as JSON Lines, one object a firing, for reading or for `jq`\n\
+         \x20 compact   a journal as one record: its state, and nothing that led to it\n\
          \n\
          \x20 --in name=value    the value the entry takes, written the way a value is written:\n\
          \x20                    \"text\", 5, [1, 2], {\"a\": 1}\n\
@@ -760,13 +761,14 @@ fn the_help_is_the_help() {
          the surface a program is written in is README.md, \"Running the slice\".\n"
     );
 
-    // The one-line usage a bare command line gets is the help's first line, so the
-    // two descriptions cannot drift apart.
-    let first = out.lines().next().expect("a usage line");
+    // What a bare command line gets is the help's first paragraph — the usage
+    // block, now two lines because `compact` names two files — so the two
+    // descriptions cannot drift apart.
+    let usage = out.split("\n\n").next().expect("a usage block");
     let (code, printed, err) = run(&[]);
     assert_eq!(code, 2);
     assert!(printed.is_empty(), "{printed}");
-    assert_eq!(err, format!("{first}\n"));
+    assert_eq!(err, format!("{usage}\n"));
 }
 
 #[test]
@@ -1104,4 +1106,113 @@ fn a_segment_journal_is_resumable_from_its_last_segment() {
     let (code, out, err) = run(&["run", program, "--resume", &last, "--journal", &tail]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("ok ("), "the segment ran to its end: {out}");
+}
+
+/// A rotation and a budget together: the run stops where the caller said, and what
+/// it wrote is still a set of segments — the last one resumes and goes on from
+/// there, with the firing count starting where the caller's did not.
+#[test]
+fn a_rotated_journal_stops_at_the_budget_and_carries_on() {
+    let program = tmp("segsbudget.sc");
+    std::fs::write(
+        &program,
+        "zero = lit(value: 0)\none = lit(value: 1)\nacc = add(b: one)\n\
+         zero -> acc<a|>\nacc -[out < 40]-> acc<a|>\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let prefix = tmp("segsbudget");
+    let prefix = prefix.to_str().expect("a path");
+    for i in 1..200 {
+        let _ = std::fs::remove_file(format!("{prefix}.{i}"));
+    }
+
+    let (code, out, err) = run(&[
+        "run", program, "--journal", prefix, "--rotate", "40", "--budget", "7",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("paused (7 firings; "), "{out}");
+    assert!(out.contains("segments of "), "it says what it wrote: {out}");
+
+    let mut n = 0;
+    for i in 1..200 {
+        if !std::path::Path::new(&format!("{prefix}.{i}")).exists() {
+            break;
+        }
+        n = i;
+    }
+    assert!(n > 1, "one segment is not a rotation: {n}");
+
+    // The tail carries on: three more firings, into a journal of its own.
+    let last = format!("{prefix}.{n}");
+    let tail = format!("{prefix}.tail");
+    let (code, out, err) = run(&[
+        "run", program, "--resume", &last, "--budget", "3", "--journal", &tail,
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("paused (3 firings; "), "{out}");
+    assert_eq!(
+        score_core::journal::read(&std::fs::read(&tail).expect("read the tail"))
+            .expect("the tail")
+            .records
+            .len(),
+        4,
+        "a header and three firings, not a replay of seven"
+    );
+}
+
+/// A journal is history; a compacted journal is the state and nothing that led to
+/// it. Resuming one is the same run the long one would have carried on as, and the
+/// file is a header plus one record no matter how many firings came before.
+#[test]
+fn a_journal_can_be_compacted_to_its_state_alone() {
+    let program = tmp("pack.sc");
+    std::fs::write(
+        &program,
+        "zero = lit(value: 0)\none = lit(value: 1)\nacc = add(b: one)\n\
+         zero -> acc<a|>\nacc -[out < 40]-> acc<a|>\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let long = tmp("pack-long");
+    let long = long.to_str().expect("a path");
+    let packed = tmp("pack-packed");
+    let packed = packed.to_str().expect("a path");
+    let _ = std::fs::remove_file(long);
+    let _ = std::fs::remove_file(packed);
+
+    let (code, out, err) = run(&["run", program, "--journal", long, "--budget", "5"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("paused (5 firings"), "{out}");
+
+    let (code, out, err) = run(&["compact", program, long, "--out", packed]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("compacted 5 records"), "{out}");
+
+    let raw = std::fs::read(packed).expect("the compacted journal");
+    let loaded = score_core::journal::read(&raw).expect("it is a journal");
+    assert_eq!(loaded.records.len(), 1, "the state, and nothing else");
+    assert!(
+        matches!(loaded.records[0], score_core::journal::Record::From(_)),
+        "one record: the segment's start"
+    );
+
+    // It carries on where the long journal stopped: three more firings.
+    let tail = tmp("pack-tail");
+    let tail = tail.to_str().expect("a path");
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--resume",
+        packed,
+        "--budget",
+        "3",
+        "--journal",
+        tail,
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("paused (3 firings"), "{out}");
+    let tailed = score_core::journal::read(&std::fs::read(tail).expect("the tail"))
+        .expect("a journal");
+    assert_eq!(tailed.records.len(), 4, "a header and three firings");
 }

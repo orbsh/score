@@ -45,6 +45,8 @@ pub trait Recorder {
 
 `journal::Segments` 因此**不是** `Recorder`：切段要状态，而状态不在记录器的输入里（它只收记录）。宿主驱动 run、`Instance::snapshot()` 给状态、`Segments::next` 开下一段——`Recorder::load` 也没有意义（读哪一段？），所以它不进那个 trait。
 
+**压实是同一件事的一点特例**：一段的最小形状是「头部 + 一条 `From`」，所以「把一个长日志换成它的状态」不需要新机制——重放它、取 `Instance::snapshot()`、把这一条写进新文件（`score compact <program> <journal> [--out <path>]`）。压过之后续跑与没压过一样：`resume: 1 records already done`，然后从那个状态往下走。代价也写在这里：压实之后没有再压实的意义，而没压实的那条历史此后不存在了——这不是日志的归档，是日志的替代。
+
 ## 后果
 
 - 时序库的强项（时间窗口、聚合、压缩）在这里大多用不上；它若同时满足全序前缀读，可以接，但不会因为「是时序库」而接。

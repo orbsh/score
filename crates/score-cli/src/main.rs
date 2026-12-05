@@ -8,13 +8,14 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
 usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]
+       score compact <file> <journal> [--out <path>]
 
   validate  read the file and check it, then say how many nodes and edges it has
   graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them
@@ -23,6 +24,7 @@ usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name
   run       run it; nothing is printed unless the program prints
   compile   write the graph as bytes, which is what the engine reads
   journal   a journal as JSON Lines, one object a firing, for reading or for `jq`
+  compact   a journal as one record: its state, and nothing that led to it
 
   --in name=value    the value the entry takes, written the way a value is written:
                      \"text\", 5, [1, 2], {\"a\": 1}
@@ -57,6 +59,9 @@ fn main() -> ExitCode {
     // flag accepted where it does nothing is a run that looks like it did what
     // was asked.
     let mut run_flags: Vec<&'static str> = Vec::new();
+    // Where a compacted journal goes. Its own list, because it belongs to
+    // `compact`, not to a run.
+    let mut pack_out: Option<String> = None;
     let mut i = 0usize;
     while i < args.len() {
         // `--flag=value` and `--flag value` both work. Anything else that looks
@@ -165,6 +170,16 @@ fn main() -> ExitCode {
                     None => return ExitCode::from(2),
                 }
             }
+            // `compact`: where the one-record journal goes. Defaults to the file
+            // being compacted plus `.packed`.
+            "--out" => match take_path(&args, &mut i, "--out", inline) {
+                Some(_) if pack_out.is_some() => {
+                    eprintln!("--out is given twice");
+                    return ExitCode::from(2);
+                }
+                Some(p) => pack_out = Some(p),
+                None => return ExitCode::from(2),
+            },
             // The program's entry, one value: `--in total=42`.
             "--in" => match take_path(&args, &mut i, "--in", inline) {
                 Some(kv) => {
@@ -203,11 +218,13 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    if positional.len() > 2 {
-        eprintln!("unexpected argument `{}`", positional[2]);
+    let cmd = &positional[0];
+    // `compact` names two files — the program and the journal it compacts.
+    let room = if cmd == "compact" { 3 } else { 2 };
+    if positional.len() > room {
+        eprintln!("unexpected argument `{}`", positional[room]);
         return ExitCode::from(2);
     }
-    let cmd = &positional[0];
     let path = &positional[1];
     // The command line is judged before the file is opened: a mistyped command
     // used to be reported after parsing — or, with a file that could not be
@@ -215,7 +232,7 @@ fn main() -> ExitCode {
     // program the reader never asked to run.
     if !matches!(
         cmd.as_str(),
-        "validate" | "graph" | "needs" | "source" | "run" | "compile" | "journal"
+        "validate" | "graph" | "needs" | "source" | "run" | "compile" | "journal" | "compact"
     ) {
         eprintln!("unknown command `{cmd}`");
         return ExitCode::from(2);
@@ -224,6 +241,10 @@ fn main() -> ExitCode {
         && let Some(flag) = run_flags.first()
     {
         eprintln!("`{cmd}` takes no `{flag}`: it does not run the program");
+        return ExitCode::from(2);
+    }
+    if cmd != "compact" && pack_out.is_some() {
+        eprintln!("`{cmd}` takes no `--out`");
         return ExitCode::from(2);
     }
 
@@ -296,6 +317,90 @@ fn main() -> ExitCode {
     }
 
     match cmd.as_str() {
+        // A long history is a long file, and nothing in this repository needs it
+        // afterwards: what a later run needs is the state. So the journal is
+        // replayed into an instance, the instance is asked for its state, and the
+        // state is written as a one-record journal (ADR-0006 §4) — a segment of
+        // length one, resumable and nothing else.
+        "compact" => {
+            let Some(journal_path) = positional.get(2) else {
+                eprintln!("compact wants a journal: `score compact <program> <journal> [--out <path>]`");
+                return ExitCode::from(2);
+            };
+            let raw = match std::fs::read(journal_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("cannot read {journal_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let loaded = match journal::read(&raw) {
+                Ok(j) => j,
+                Err(e) => {
+                    eprintln!("bad journal {journal_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = loaded.check(graph.fingerprint()) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+            // The same two things a `--resume` run needs: the values the journal
+            // was started with, and the last number it used.
+            let mut seed: BTreeMap<(String, String), Value> = BTreeMap::new();
+            match exec::input_seed(&graph, &loaded.inputs) {
+                Ok(given) => seed.extend(given),
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let seq_base = loaded
+                .records
+                .iter()
+                .filter_map(|r| match r {
+                    journal::Record::Fired(f) => Some(f.seq),
+                    journal::Record::From(s) => Some(s.seq),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let inst =
+                match exec::resume_instance(&graph, &loaded.records, &seed, seq_base, &methods) {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("cannot replay {journal_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let snap = match inst.snapshot() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("cannot compact {journal_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let out = pack_out.unwrap_or_else(|| format!("{journal_path}.packed"));
+            let written = (|| -> Result<usize, String> {
+                let mut file = journal::File::create(&out)?;
+                file.begin(graph.fingerprint(), &loaded.inputs)?;
+                file.save(&[journal::Record::From(snap)])?;
+                Ok(std::fs::metadata(&out)
+                    .map(|m| m.len() as usize)
+                    .unwrap_or(0))
+            })();
+            match written {
+                Ok(bytes) => println!(
+                    "compacted {} records into {out} ({bytes} bytes)",
+                    loaded.records.len()
+                ),
+                Err(e) => {
+                    eprintln!("cannot write {out}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
         "validate" => {
             println!(
                 "ok ({} nodes, {} edges)",

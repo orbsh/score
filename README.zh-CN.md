@@ -88,6 +88,7 @@ cargo run -p score-cli -- needs examples/bound.score  # 程序要宿主提供什
 cargo run -p score-cli -- source examples/sum.score   # 图导出成能再解析回来的源码
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写成字节
 cargo run -p score-cli -- journal /tmp/run.scj        # 日志写成 JSON Lines，一条记录一行
+cargo run -p score-cli -- compact examples/ring.score /tmp/ring.jrn --out /tmp/ring.packed   # 日志换成它的状态：一条记录
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.scj --answer 7=42   # 回答 token 7 那个等待
 cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg                # 窗口：泳道、时间轴、两个游标

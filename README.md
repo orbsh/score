@@ -88,6 +88,7 @@ cargo run -p score-cli -- needs examples/bound.score  # what the program asks th
 cargo run -p score-cli -- source examples/sum.score   # the graph as source that parses back
 cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the graph as bytes
 cargo run -p score-cli -- journal /tmp/run.scj        # the journal as JSON Lines, one object a record
+cargo run -p score-cli -- compact examples/ring.score /tmp/ring.jrn --out /tmp/ring.packed   # the journal as its state alone
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.scj --answer 7=42   # answer the wait token 7
 cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg            # a window: lanes, time axis, two cursors
