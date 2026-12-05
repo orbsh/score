@@ -1216,3 +1216,43 @@ fn a_journal_can_be_compacted_to_its_state_alone() {
         .expect("a journal");
     assert_eq!(tailed.records.len(), 4, "a header and three firings");
 }
+
+/// The command line can now produce a run that stops to wait, because its stack has
+/// a method that never answers on the spot (`ask`). That is the差 between "the engine
+/// can wait" and "somebody uses it": the park, the token in the printout, the answer
+/// that finishes the run, one round trip through the journal.
+#[test]
+fn a_run_can_stop_to_wait_and_the_answer_finishes_it() {
+    let program = tmp("askwait.sc");
+    std::fs::write(&program, "a = ask(q: \"who?\")\nprint(value: a)\n").expect("write");
+    let program = program.to_str().expect("a path");
+    let journal = tmp("askwait.jrn");
+    let journal = journal.to_str().expect("a path");
+    let _ = std::fs::remove_file(journal);
+
+    let (code, out, err) = run(&["run", program, "--journal", journal]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("stopped ("), "not `ok`: it did not finish\n{out}");
+    assert!(out.contains("suspended: 1"), "{out}");
+    assert!(out.contains("key `who?`"), "the wait says what it waits for: {out}");
+    assert!(out.contains("journal: 1 records"), "the park is in the file: {out}");
+
+    let token = out
+        .split("token ")
+        .nth(1)
+        .and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|t| t.parse::<usize>().ok())
+        .expect("a token in the printout");
+
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--resume",
+        journal,
+        "--answer",
+        &format!("{token}=42"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("print: 42"), "{out}");
+    assert!(out.contains("ok ("), "answered: {out}");
+}

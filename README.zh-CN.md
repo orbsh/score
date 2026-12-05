@@ -90,6 +90,7 @@ cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # 图写�
 cargo run -p score-cli -- journal /tmp/run.scj        # 日志写成 JSON Lines，一条记录一行
 cargo run -p score-cli -- compact examples/ring.score /tmp/ring.jrn --out /tmp/ring.packed   # 日志换成它的状态：一条记录
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.scj --answer 7=42   # 回答 token 7 那个等待
+命令行的栈里还有 `ask`——唯一一个不当场回答的方法：它让这一步挂起，`score run` 印 `suspended … (token N, key …)`，`--answer N=<value>` 把它收尾。
 cargo run -p score-cli -- run /tmp/sum.scg            # 同一个程序，按图读
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg                # 窗口：泳道、时间轴、两个游标
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow       # 同一个窗口，跟着运行看

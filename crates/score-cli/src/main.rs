@@ -8,6 +8,8 @@ use score_core::{
 use score_core::journal::Recorder;
 use score_lang::{parser, render};
 
+mod wait;
+
 const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
@@ -272,10 +274,12 @@ fn main() -> ExitCode {
     }
 
     // The stack the command line runs with: the language's operators plus the
-    // `rand` collection. A host composes its own the same way, which is why
-    // nothing here is special — the flags and the commands are the same whatever
-    // the stack holds.
-    let methods = score_core::Methods::std().layer(collections::Rand::new());
+    // `rand` collection and `ask` — the method that parks. A host composes its own
+    // the same way, which is why nothing here is special — the flags and the
+    // commands are the same whatever the stack holds.
+    let methods = score_core::Methods::std()
+        .layer(collections::Rand::new())
+        .layer(wait::Ask);
 
     // One reader for both faces: the engine's input is the graph, so a file that
     // begins with the magic is decoded and anything else is read as text. The
@@ -547,10 +551,15 @@ fn main() -> ExitCode {
             // A yielded value is the run talking to whoever started it, and the
             // command line is that party: it is printed here, and it is a record
             // too, so a journal keeps it.
+            // What the file holds is every record, not just the firings: a run
+            // that parks before anything fires has a journal too, and saying
+            // `0 records` about a file with a `park` in it is a lie.
+            let written = std::cell::Cell::new(0usize);
             let mut keep = |r: &journal::Record| {
                 if let journal::Record::Yield(y) = r {
                     println!("yield: {}", y.value);
                 }
+                written.set(written.get() + 1);
                 feed.record(r);
             };
             // A segmented journal is driven one phase at a time, because a
@@ -764,8 +773,11 @@ fn main() -> ExitCode {
             let mut all = done;
             all.extend(run.entries.iter().cloned().map(journal::Record::Fired));
 
+            // `ok` is the word for a run that got to the end. One that stopped to
+            // wait did not — the `suspended:` line below says where it stopped.
             println!(
-                "ok ({} steps, {} skipped)",
+                "{} ({} steps, {} skipped)",
+                if run.suspended.is_empty() { "ok" } else { "stopped" },
                 run.order.len(),
                 run.skipped.len()
             );
@@ -802,7 +814,7 @@ fn main() -> ExitCode {
                 // A segmented journal already said how many segments it wrote;
                 // the name it was given is a prefix, not a file.
                 Some(_) if rotate.is_some() => {}
-                Some(path) => println!("journal: {} records -> {path}", all.len()),
+                Some(path) => println!("journal: {} records -> {path}", written.get()),
             }
             ExitCode::SUCCESS
         }

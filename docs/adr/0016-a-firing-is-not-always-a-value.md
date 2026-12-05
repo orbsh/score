@@ -45,6 +45,7 @@
 第三条是重放幂等的全部依据：一次带副作用的等待（发过一个请求、占过一个名额）在重放时不能再发一次。
 
 ### 4. 答案只有两种
+5. `a_run_can_stop_to_wait_and_the_answer_finishes_it`：命令行的栈里有一个永远不当场回答的方法（`ask`，`crates/score-cli/src/wait.rs`），所以 `score run` 自己就能产出一份挂起的日志：它印 `stopped (…)` 而不是 `ok`、印 token 与 key、`--answer <token>=<value>` 收尾。
 
 `Answer` 的值要么是一个值，要么是一次拒绝（文案进 `Run` 的错误）。**不引入第三种「超时」**：时间是宿主的政策，不是引擎的知识——宿主决定不再 resume，就是它自己的决定，引擎不需要知道墙上的钟。
 
@@ -87,7 +88,7 @@
 
 ## 验收
 
-已落地的四条，测试名在 `crates/score-core/tests/engine.rs` 与 `crates/score-lang/tests/smoke.rs`：
+已落地的七条，前六条在 `crates/score-core/tests/engine.rs` 与 `crates/score-lang/tests/smoke.rs`，第七条在 `crates/score-cli/tests/cli.rs`：
 
 1. `a_run_that_has_to_wait_stops_instead_of_finishing`：`Run.suspended` 上看得见 token、节点与宿主的 key，值没有落地——不是「0 steps」。
 2. `an_answer_is_the_firing_the_park_stood_in_for`：答案就是那次发火，值落在节点自己的槽上，run 走完，`Park` 与 `Answer` 都在记录里。
@@ -95,6 +96,7 @@
 4. `answering_a_token_nothing_waits_for_is_refused`：没人等的 token 被拒，文案点名那个数。
 5. `a_step_inside_a_container_body_cannot_wait`：体里的等待被拒，理由说在话里。
 6. `two_waits_in_one_phase_are_answered_in_the_order_the_answers_come`：一相里两个节点同时挂起，答案倒着到，两个都对、互不影响。
+7. `a_run_can_stop_to_wait_and_the_answer_finishes_it`：命令行的栈里有一个永远不当场回答的方法（`ask`，`crates/score-cli/src/wait.rs`），所以 `score run` 自己就能产出一份挂起的日志：它印 `stopped (…)` 而不是 `ok`、印 token 与 key、`--answer <token>=<value>` 收尾。
 
 `yield` 那半边（`a_yield_leaves_the_run_and_the_value_still_flows`、`a_yield_inside_a_def_names_the_call_it_came_from`、`a_yielded_value_is_a_record_and_a_replay_puts_it_back`、`a_container_hands_its_bodys_yields_out_as_one_batch`、`a_container_that_yields_nothing_hands_nothing_out`）：值既交出去又照常往下走；`scope` 是父链；记录写读回、重放不重发；容器体里的一批是一条记录、值是 list；没 yield 过就一条也没有。
 
