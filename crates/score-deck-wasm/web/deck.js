@@ -81,8 +81,13 @@ function draw() {
   const rgba = (o) => `rgba(${bytes[o]},${bytes[o + 1]},${bytes[o + 2]},${bytes[o + 3] / 255})`;
   const stroke = (o) => [u8(o) === 1, u8(o) === 1 ? rgba(o + 1) : null, u8(o) === 1 ? f(o + 5) : 0];
 
-  canvas.width = Math.max(320, Math.ceil(f(0)));
-  canvas.height = Math.max(240, Math.ceil(f(4)));
+  // The page is exactly as big as the layout says. A floor (320x240) used to leave the
+  // picture sitting in the corner of empty paper — a 360x79 railroad in a 360x240 canvas
+  // reads as "drawn small" when it is drawn right, the paper is what was wrong. The
+  // aspect is the layout's business; the stylesheet's `max-width: 100%` is what keeps a
+  // wide page on a narrow screen.
+  canvas.width = Math.max(1, Math.ceil(f(0)));
+  canvas.height = Math.max(1, Math.ceil(f(4)));
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#f4f1ec";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
