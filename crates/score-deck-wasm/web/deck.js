@@ -53,6 +53,32 @@ async function start() {
   }
 
   window.addEventListener("keydown", onKey);
+  // The window is the frame: tell wasm how big it is, and again whenever it changes.
+  // 1:1 is the ceiling (score ADR-0002 §7.6), so a small page is centred and a large
+  // one is shown shrunk — readable as an outline before you zoom into it.
+  const fit = () => {
+    ex.deck_fit(window.innerWidth, window.innerHeight);
+    draw();
+  };
+  window.addEventListener("resize", fit);
+  window.__fit = fit;
+  /** The same path the wheel takes, for a probe with no pointer. */
+  window.__zoom = (factor, x, y) => {
+    if (ex.deck_zoom_at(factor, x, y)) draw();
+  };
+  // A wheel is a zoom about the pointer, and the camera keeps the picture under the
+  // pointer still; `0` puts it back. Both go straight to wasm: the page does not own
+  // the camera any more than it owns the layout.
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY / 400);
+      if (ex.deck_zoom_at(factor, e.offsetX, e.offsetY)) draw();
+    },
+    { passive: false },
+  );
+  fit();
   if (follow) watch();
   /** The same path a real key takes, for a probe with no keyboard. */
   window.__press = (code) => {
@@ -186,6 +212,8 @@ function onKey(e) {
   else if ([...e.key].length === 1) code = e.key.codePointAt(0);
   if (code === null) return;
   e.preventDefault();
+  // `0` is the camera's own key: fit the page to the window again.
+  if (e.key === "0") return window.__fit();
   if (ex.deck_press(code)) draw();
 }
 

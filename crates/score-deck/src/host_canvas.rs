@@ -177,7 +177,9 @@ pub fn picture(deck: &Deck, view: &str) -> Vec<u8> {
         return out.finish();
     }
     let l = deck.layout(view);
-    let (w, h) = l.size();
+    // A window shows the window; a page with no window shows itself. The camera maps
+    // what is drawn either way, so this only decides the edges of the sheet.
+    let (w, h) = deck.viewport.unwrap_or_else(|| l.size());
     let mut out = Out::new(w, h);
     draw::draw(&mut out, deck, &*l);
     if let Some((typed, hint)) = deck.box_line() {
@@ -194,8 +196,6 @@ pub fn picture(deck: &Deck, view: &str) -> Vec<u8> {
     out.finish()
 }
 
-/// Read a buffer back into shapes. Only the test and a curious reader need this;
-/// the page walks the bytes itself.
 pub fn decode(bytes: &[u8]) -> Result<(f32, f32, Vec<Shape>), String> {
     let mut rd = Reader { at: 0, bytes };
     let w = rd.float()?;

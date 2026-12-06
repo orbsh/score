@@ -102,6 +102,57 @@ pub extern "C" fn deck_len() -> usize {
     PICTURE.with(|p| p.borrow().len())
 }
 
+/// Which layout the page is showing, as the name `score_deck::layouts::build` takes.
+fn view_name() -> &'static str {
+    VIEW.with(|v| {
+        let (i, table) = *v.borrow();
+        if table {
+            "table"
+        } else {
+            VIEWS[i % VIEWS.len()]
+        }
+    })
+}
+
+/// The window told the page how big it is. Fit the drawing into it, never enlarging it:
+/// 1:1 is the ceiling, and a small page is centred in whatever room there is.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_fit(width: f32, height: f32) -> i32 {
+    let name = view_name();
+    DECK.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(deck) = d.as_mut() else {
+            return 0;
+        };
+        deck.viewport = Some((width, height));
+        let (w, h) = deck.layout(name).size();
+        let inside = score_deck::painter::Rect::new(0.0, 0.0, w, h);
+        deck.view = score_deck::view::View::fit(inside, (width, height));
+        1
+    })
+}
+
+/// Zoom about a point of the screen: whatever was under the pointer stays under it,
+/// which is what makes a wheel feel like the picture grows rather than slides. The
+/// camera clamps the result itself, so a host cannot zoom past 1:1 by asking.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_zoom_at(factor: f32, x: f32, y: f32) -> i32 {
+    use score_deck::painter::Point;
+    DECK.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(deck) = d.as_mut() else {
+            return 0;
+        };
+        let under = deck.view.to_page(Point::new(x, y));
+        let scale = (deck.view.scale * factor).clamp(0.02, 1.0);
+        deck.view.scale = scale;
+        deck.view.origin = Point::new(under.x - x / scale, under.y - y / scale);
+        1
+    })
+}
+
+/// The canvas the page should be: the window it was told about, or the page itself when
+/// nobody said. Read after `deck_fit`; the same two numbers the picture buffer starts with.
 #[unsafe(no_mangle)]
 pub extern "C" fn deck_cycle_layout() -> i32 {
     // Two statements, not one: `*v.borrow_mut() = (*v.borrow() + 1)` holds the

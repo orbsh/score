@@ -87,6 +87,9 @@ pub struct Deck {
     /// top-left, which is what every test and every headless host wants; a window
     /// sets it with `View::fit` when it knows how big it is.
     pub view: crate::view::View,
+    /// How big the window is, when there is one. `None` (tests, SVG, a probe with no
+    /// window) means the page's own size — the picture is then exactly the layout.
+    pub viewport: Option<(f32, f32)>,
     /// `Some` while the search box is open; the string is what has been typed.
     pub query: Option<String>,
     /// Matches for the current query, in graph order (nodes first, then edges).
@@ -120,6 +123,7 @@ impl Deck {
             selection: None,
             playhead: 0,
             view: crate::view::View::default(),
+            viewport: None,
             query: None,
             hits: Vec::new(),
             cursor: 0,

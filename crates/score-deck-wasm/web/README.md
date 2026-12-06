@@ -16,7 +16,14 @@ redraws when firings land, so a run being written elsewhere (`score run … --jo
 run.jrn --budget N`, or a host that appends) fills the picture as it goes; only the
 entries past the ones already on screen are added, and a playhead you scrubbed back
 stays where you put it. Keys: `/` find, `Tab` commit, `r` rename, `n` node, `e` edge,
-`t` table, `l` layout, `←` `→` playhead, `Ctrl+Z` undo.
+`t` table, `l` layout, `←` `→` playhead, `Ctrl+Z` undo, `0` fit, wheel zoom.
+
+The window is the frame. On open — and on every resize — the page tells wasm how big
+it is, and the camera fits the drawing into it: 1:1 is the ceiling, so a small page is
+centred and a large one is shown shrunk, readable as an outline first. The wheel zooms
+about the pointer (whatever was under it stays under it); `0` fits again. Nothing
+above 1:1 is offered on purpose — window pixels and page units share no unit, and
+enlarging would only make type big.
 
 Nothing here decides anything: the picture arrives as bytes from
 `score_deck::host_canvas` and the keys go back as codes to `deck_press`
