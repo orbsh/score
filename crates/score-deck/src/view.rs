@@ -48,7 +48,7 @@ impl View {
     pub fn fit(inside: Rect, viewport: (f32, f32)) -> Self {
         let sx = viewport.0 / inside.w.max(1.0);
         let sy = viewport.1 / inside.h.max(1.0);
-        let scale = sx.min(sy).min(1.0).max(0.02);
+        let scale = sx.min(sy).clamp(0.02, 1.0);
         let mid = inside.center();
         Self {
             scale,
