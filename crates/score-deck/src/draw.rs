@@ -31,6 +31,14 @@ const FONT: f32 = 13.0;
 /// layout's business ([`crate::layouts::DeckLayout`]); this only adds the one line
 /// every layout shows the same way: the checker's refusal.
 pub fn draw(p: &mut dyn Painter, deck: &Deck, l: &dyn crate::layouts::DeckLayout) {
+    // The camera is applied here, once: a layout thinks in page coordinates and every
+    // host then receives screen ones, so a window, an SVG and the canvas cannot
+    // disagree about where a token is.
+    let mut scaled = crate::view::Scaled {
+        view: deck.view,
+        inner: p,
+    };
+    let p = &mut scaled;
     l.paint(p, deck);
     let (_, h) = l.size();
     if let Some(m) = &deck.message {

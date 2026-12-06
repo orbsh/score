@@ -27,6 +27,7 @@ pub mod painter;
 pub mod rr;
 pub mod svg;
 pub mod table;
+pub mod view;
 
 pub use deck::{Command, Deck, End, Port, Selection};
 pub use layout::{Arm, Step, Tracks, tracks};

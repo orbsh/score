@@ -640,3 +640,43 @@ fn nothing_is_drawn_outside_the_page() {
         }
     }
 }
+
+/// The camera is the only thing between a page and a window, so it has to be the same
+/// thing in both directions: a click where a token was painted must select that token.
+#[test]
+fn a_click_lands_where_the_camera_painted_the_token() {
+    use score_deck::painter::Point;
+    use score_deck::view::View;
+
+    let (g, r) = ready(RING);
+    let mut d = Deck::with_run(g, &r);
+    let places = d.layout("railroad").places().to_vec();
+    assert!(!places.is_empty(), "the example draws something to click");
+
+    d.view = View {
+        scale: 0.5,
+        origin: Point::new(11.0, 7.0),
+    };
+    for place in &places {
+        let on_screen = d.view.to_screen(place.rect.center());
+        let hit = score_deck::layouts::hit_in(&places, d.view, on_screen)
+            .unwrap_or_else(|| panic!("nothing under {:?}", place.node));
+        assert_eq!(hit.node, place.node, "the camera put the click elsewhere");
+    }
+}
+
+/// Zooming in is not offered: a page at 1:1 is as large as this tool draws, and a small
+/// page in a big window is centred rather than enlarged. Shrinking is the useful half.
+#[test]
+fn the_camera_shrinks_a_large_page_and_never_enlarges_a_small_one() {
+    use score_deck::painter::Rect;
+    use score_deck::view::View;
+
+    let small = View::fit(Rect::new(0.0, 0.0, 300.0, 80.0), (1200.0, 800.0));
+    assert_eq!(small.scale, 1.0, "a page that fits is not enlarged");
+    assert_eq!(small.origin, score_deck::painter::Point::new(-450.0, -360.0), "and it is centred");
+
+    let large = View::fit(Rect::new(0.0, 0.0, 3000.0, 1000.0), (1200.0, 800.0));
+    assert!(large.scale < 1.0, "a page wider than the window is shrunk");
+    assert_eq!(large.scale, 0.4, "by the tighter of the two sides");
+}

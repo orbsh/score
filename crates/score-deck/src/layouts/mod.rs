@@ -61,3 +61,10 @@ pub fn next(name: &str) -> &'static str {
 pub fn hit(places: &[Place], at: Point) -> Option<&Place> {
     places.iter().find(|p| p.rect.contains(at))
 }
+
+/// What is under a point on SCREEN. The places are in page coordinates, so the click
+/// goes through the camera first — the same camera `draw` painted through, which is
+/// what keeps "what I point at" and "what gets selected" the same token.
+pub fn hit_in(places: &[Place], view: crate::view::View, at: Point) -> Option<&Place> {
+    hit(places, view.to_page(at))
+}

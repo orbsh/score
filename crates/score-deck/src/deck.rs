@@ -83,6 +83,10 @@ pub struct Deck {
     pub selection: Option<Selection>,
     /// Index of the entry the time cursor stops at; `entries.len()` is "past the end".
     pub playhead: usize,
+    /// What part of the page is on screen, and at what scale. Default 1:1 from the
+    /// top-left, which is what every test and every headless host wants; a window
+    /// sets it with `View::fit` when it knows how big it is.
+    pub view: crate::view::View,
     /// `Some` while the search box is open; the string is what has been typed.
     pub query: Option<String>,
     /// Matches for the current query, in graph order (nodes first, then edges).
@@ -115,6 +119,7 @@ impl Deck {
             entries,
             selection: None,
             playhead: 0,
+            view: crate::view::View::default(),
             query: None,
             hits: Vec::new(),
             cursor: 0,
