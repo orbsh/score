@@ -13,6 +13,7 @@ use crate::deck::{Command, Deck};
 use crate::draw::{self, search_box};
 use crate::follow::Event;
 use crate::painter::{Align, Color, Painter, Point, Rect};
+use crate::view::View;
 
 /// The window's state: one deck, one view switch, and — when the log is still
 /// being written — the channel it arrives on.
@@ -148,6 +149,15 @@ impl eframe::App for DeckApp {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let origin = response.rect.min;
+        // The window is the frame here too, or a narrow one squeezes the diagram instead
+        // of wrapping it. A resize re-fits: the zoom the reader picked was for the size
+        // that window had when they picked it.
+        let viewport = (response.rect.width(), response.rect.height());
+        if self.deck.viewport != Some(viewport) {
+            self.deck.viewport = Some(viewport);
+            let (w, h) = self.deck.layout(self.layout).size();
+            self.deck.view = View::fit(Rect::new(0.0, 0.0, w, h), viewport);
+        }
         let mut p = EguiPainter { p: painter, origin };
         if self.table_view {
             draw::draw_table(&mut p, &self.deck.table());
