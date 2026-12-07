@@ -25,6 +25,12 @@ about the pointer (whatever was under it stays under it); `0` fits again. Nothin
 above 1:1 is offered on purpose — window pixels and page units share no unit, and
 enlarging would only make type big.
 
+A probe with no hands can drive the page from the URL: `?try=wheel|out|search|fit` runs
+the same events a person would and puts the outcome in the title — ink before and after,
+plus `deck_scale`/`deck_origin`, which exist so a headless run can say whether the camera
+moved. What a fit does depends on the page: at 1:1 it only pans (enlarging is not
+offered), and a page that had to be shrunk to fit the window zooms back in to 1:1.
+
 Nothing here decides anything: the picture arrives as bytes from
 `score_deck::host_canvas` and the keys go back as codes to `deck_press`
 ([ADR-0002](../../../docs/adr/0002-deck-one-crate-two-hosts.md) §1). `?ink=1` makes

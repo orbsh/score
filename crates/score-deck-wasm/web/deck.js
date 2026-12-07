@@ -96,7 +96,10 @@ async function start() {
 
   if (attempt) {
     const ink = () => window.__ink ?? -1;
+    const cam = () =>
+      `${ex.deck_scale().toFixed(3)}@${ex.deck_origin(0).toFixed(0)},${ex.deck_origin(1).toFixed(0)}`;
     const before = ink();
+    const camBefore = cam();
     if (attempt === "wheel") {
       // The same event the wheel listener takes; a synthetic one has no pointer, so it
       // zooms about the top-left, which is still the camera's path.
@@ -111,7 +114,7 @@ async function start() {
     } else if (attempt === "fit") {
       window.__fit();
     }
-    document.title = `try ${attempt}: ink ${before} -> ${ink()}, commands ${window.__commands}`;
+    document.title = `try ${attempt}: ink ${before} -> ${ink()}, camera ${camBefore} -> ${cam()}, commands ${window.__commands}`;
   }
 }
 

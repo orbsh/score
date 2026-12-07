@@ -274,6 +274,24 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
 }
 
 /// Why the last `deck_open` failed, if it did.
+/// The camera's scale, for a probe: the page has no other way to see whether a wheel or
+/// a search moved the view.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_scale() -> f32 {
+    DECK.with(|d| d.borrow().as_ref().map(|d| d.view.scale).unwrap_or(-1.0))
+}
+
+/// The camera's origin, x then y, for the same reason.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_origin(which: i32) -> f32 {
+    DECK.with(|d| {
+        d.borrow()
+            .as_ref()
+            .map(|d| if which == 0 { d.view.origin.x } else { d.view.origin.y })
+            .unwrap_or(f32::NAN)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn deck_why() -> *const u8 {
     WHY.with(|w| w.borrow().as_ptr())
