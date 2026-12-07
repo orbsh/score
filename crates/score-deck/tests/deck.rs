@@ -680,3 +680,35 @@ fn the_camera_shrinks_a_large_page_and_never_enlarges_a_small_one() {
     assert!(large.scale < 1.0, "a page wider than the window is shrunk");
     assert_eq!(large.scale, 0.4, "by the tighter of the two sides");
 }
+
+/// A spine wider than the window wraps into rows rather than being squeezed: 1:1 is the
+/// smallest type this tool draws, so a narrow window is a reason to be taller, not a
+/// reason to be illegible.
+#[test]
+fn a_narrow_window_wraps_the_spine_instead_of_squeezing_it() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    let tokens = d.layout("railroad").places().len();
+    let natural = d.layout("railroad").size();
+    assert!(natural.0 > 300.0, "the example is wider than the window used here");
+
+    d.viewport = Some((300.0, 700.0));
+    let wrapped = d.layout("railroad").size();
+    // 306, not 300: a token wider than the window cannot be split, so the page is as
+    // wide as that token. What matters is that it came down from 494 and did not get
+    // squeezed into unreadable type.
+    assert!(
+        wrapped.0 < natural.0 && wrapped.0 <= 320.0,
+        "the wrap brought the page near the window: {wrapped:?} vs {natural:?}"
+    );
+    assert!(wrapped.1 > natural.1, "the page is taller: {wrapped:?} vs {natural:?}");
+    assert_eq!(
+        d.layout("railroad").places().len(),
+        tokens,
+        "wrapping moves tokens, it does not lose them"
+    );
+
+    // And a window wide enough keeps the old picture exactly.
+    d.viewport = Some((4000.0, 700.0));
+    assert_eq!(d.layout("railroad").size(), natural, "a wide window wraps nothing");
+}

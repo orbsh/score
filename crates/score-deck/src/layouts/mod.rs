@@ -44,10 +44,19 @@ pub trait DeckLayout {
 /// The names, in the order a key cycles them.
 pub const NAMES: [&str; 2] = ["railroad", "force"];
 
+/// A layout with no window: the page decides its own size, which is what a test, an SVG
+/// and every headless host want.
 pub fn build(name: &str, t: &Tracks) -> Box<dyn DeckLayout> {
+    build_in(name, t, None)
+}
+
+/// A layout that knows how much room it has. Only the railroad uses it today: a spine
+/// wider than the window wraps into rows instead of being squeezed (1:1 is the smallest
+/// type this tool draws, so shrinking a tall wide page is not a way out).
+pub fn build_in(name: &str, t: &Tracks, viewport: Option<(f32, f32)>) -> Box<dyn DeckLayout> {
     match name {
         "force" => Box::new(force::Force::new(t)),
-        _ => Box::new(railroad::Railroad::new(t)),
+        _ => Box::new(railroad::Railroad::new(t, viewport)),
     }
 }
 

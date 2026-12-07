@@ -202,7 +202,7 @@ impl Deck {
 
     /// A layout by name, built against this deck's log.
     pub fn layout(&self, name: &str) -> Box<dyn crate::layouts::DeckLayout> {
-        crate::layouts::build(name, &self.tracks())
+        crate::layouts::build_in(name, &self.tracks(), self.viewport)
     }
 
     pub fn table(&self) -> Table {

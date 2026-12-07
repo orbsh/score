@@ -14,7 +14,7 @@ use crate::layout::Tracks;
 use crate::layouts::{DeckLayout, Place};
 use crate::painter::{Align, Color, Painter, Point, Rect};
 use crate::rr::svg::{Element, HDir};
-use crate::rr::{Choice, Empty, End, Node, Repeat, Sequence, Start, Terminal};
+use crate::rr::{Choice, Empty, End, Node, Repeat, Sequence, Stack, Start, Terminal};
 
 /// Paper has no glow: a token that did not run is a lighter box with a grey edge, and
 /// a token the playhead has not reached is drawn in grey ink.
@@ -28,7 +28,48 @@ const TOP: i64 = 24;
 
 /// The tree: a spine of tokens, an alternative where the log shows a road not taken,
 /// and a repeat where a step ran more than once.
-fn tree(t: &Tracks) -> Sequence<Box<dyn Node>> {
+/// The spine, wrapped: a rail wider than the window is broken into rows at token
+/// boundaries (never through a token) and stacked. One row is the old diagram, so a
+/// window wide enough to show it gets exactly what it always got; a narrow one gets a
+/// tall readable page instead of a shrunk illegible one — which is the whole point of
+/// not scaling up, and of not squeezing down either.
+fn wrap(rows: Vec<Vec<Box<dyn Node>>>) -> Box<dyn Node> {
+    let mut rows = rows;
+    if rows.len() <= 1 {
+        return Box::new(Sequence::new(rows.pop().unwrap_or_default()));
+    }
+    Box::new(Stack::new(
+        rows.into_iter()
+            .map(|r| Box::new(Sequence::new(r)) as Box<dyn Node>)
+            .collect(),
+    ))
+}
+
+/// Cut `items` into rows no wider than `max`, keeping order and never splitting one.
+fn rows_of(items: Vec<Box<dyn Node>>, max: i64) -> Vec<Vec<Box<dyn Node>>> {
+    // A row is not the sum of its children: the sequence puts space between them, and
+    // that space is what pushes a "fits" row over the window. The gap is counted here,
+    // per child, so the row that is cut is cut before it overflows rather than after.
+    const GAP: i64 = 16;
+    let mut rows: Vec<Vec<Box<dyn Node>>> = Vec::new();
+    let mut row: Vec<Box<dyn Node>> = Vec::new();
+    let mut wide = 0;
+    for item in items {
+        let w = item.width() + GAP;
+        if !row.is_empty() && wide + w > max {
+            rows.push(std::mem::take(&mut row));
+            wide = 0;
+        }
+        wide += w;
+        row.push(item);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+fn tree(t: &Tracks, max_width: i64) -> Box<dyn Node> {
     let mut items: Vec<Box<dyn Node>> = vec![Box::new(Start)];
 
     for s in &t.steps {
@@ -51,7 +92,10 @@ fn tree(t: &Tracks) -> Sequence<Box<dyn Node>> {
     }
 
     items.push(Box::new(End));
-    Sequence::new(items)
+    if max_width <= 0 {
+        return Box::new(Sequence::new(items));
+    }
+    wrap(rows_of(items, max_width))
 }
 
 pub struct Railroad {
@@ -63,8 +107,18 @@ pub struct Railroad {
 }
 
 impl Railroad {
-    pub fn new(t: &Tracks) -> Self {
-        let seq = tree(t);
+    pub fn new(t: &Tracks, viewport: Option<(f32, f32)>) -> Self {
+        // The room a row has: the window's width, less the page's own margins. A window
+        // narrower than that is not a reason to squeeze the type — it is a reason to
+        // wrap, which is why the number is used for rows and not for a scale.
+        // A page can never be narrower than the widest single token: a terminal is one
+        // node and wrapping does not cut it. So the window is a target for rows, and the
+        // page that comes out is `max(window, widest token)` wide, not the window.
+        let max_width = match viewport {
+            Some((w, _)) => w as i64 - PAD * 2,
+            None => 0,
+        };
+        let seq = tree(t, max_width);
         let el = seq.draw(PAD, TOP, HDir::LTR);
         let skipped = t.skipped();
         let mut places = Vec::new();
