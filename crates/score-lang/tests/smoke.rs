@@ -6468,3 +6468,54 @@ fn a_run_stops_where_the_driver_says_and_carries_on_from_there() {
         .collect();
     assert_eq!(mine, theirs, "two drives, one journal");
 }
+
+/// A budget is an upper bound on firings, not a way to cut a phase in half: the driver
+/// stops between phases, so whatever it stopped in is a prefix of the run it would have
+/// had. This is what lets a host hand the journal on — a half-phase would be a log of
+/// something that never happened.
+#[test]
+fn a_budget_stops_between_phases_never_inside_one() {
+    let src = [
+        "zero = lit(value: 0)\n",
+        "one = lit(value: 1)\n",
+        "acc = add(b: one)\n",
+        "zero -> acc<a|>\n",
+        "acc -[out < 5]-> acc<a|>\n",
+        "print(value: acc)\n",
+    ]
+    .join("");
+    let g = std::sync::Arc::new(build(&src));
+    let methods = score_core::Methods::std();
+
+    // The whole run, for comparison.
+    let mut all = Vec::new();
+    let whole = exec::Instance::new(g.clone(), &BTreeMap::new(), std::sync::Arc::new(methods.clone()), 0)
+        .expect("an instance");
+    whole.run(false, Some(&mut |r: &journal::Record| all.push(r.clone()))).expect("the run");
+
+    // The same run, one firing of budget at a time.
+    let mut got: Vec<journal::Record> = Vec::new();
+    let mut inst = exec::Instance::new(g.clone(), &BTreeMap::new(), std::sync::Arc::new(methods.clone()), 0)
+        .expect("an instance");
+    let mut first = 0;
+    for _ in 0..64 {
+        let before = got.len();
+        let p = inst
+            .run_at_most(Some(got.len() + 1), false, &mut |r| got.push(r.clone()))
+            .expect("a step");
+        if first == 0 {
+            first = p.fires;
+        }
+        assert!(
+            all.starts_with(&got),
+            "after {} records the log is still a prefix of the run",
+            got.len()
+        );
+        if p.finished {
+            break;
+        }
+        assert!(got.len() > before, "each call makes progress: {p:?}");
+    }
+    assert_eq!(got.len(), all.len(), "driving by budget reaches the same end");
+    assert!(first > 1, "the first phase fired {first} steps on a budget of 1");
+}
