@@ -873,3 +873,53 @@ fn a_tail_reads_only_what_arrived() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A host may answer a phase's steps itself: `op()` says which step is whose and
+/// `inputs()` says what it was given. That is the pair a host with a door of its own
+/// needs — gravity's door is not `Send + Sync`, so it cannot sit in a `Methods` layer,
+/// and its ops (`call`, `send`) are not methods of this language at all.
+#[test]
+fn a_host_answers_a_step_with_the_op_and_ports_the_step_names() {
+    let mut g = Graph::default();
+    g.nodes.push(Node {
+        name: "row".to_string(),
+        op: "call".to_string(),
+        args: BTreeMap::from([("code".to_string(), Arg::Lit(Value::Int(7)))]),
+        out_port: "out".to_string(),
+        line: 0,
+    });
+    g.nodes.push(step("show", "print", "out"));
+    wire(&mut g, "row", "show", "value");
+
+    let mut inst = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(score_core::Methods::std()),
+        0,
+    )
+    .expect("an instance");
+
+    let mut answered = 0;
+    while let Some(phase) = inst.claim(&mut |_| {}).expect("claim") {
+        let mut values = Vec::new();
+        for s in phase.steps() {
+            if s.op() == "call" {
+                // The host's own answer: it read the port the program wrote.
+                assert_eq!(s.inputs().get("code"), Some(&Value::Int(7)), "the code row is an argument");
+                assert_eq!(s.node(), "row");
+                answered += 1;
+                values.push(Some(score_core::methods::Answer::Value(Value::Int(42))));
+            } else {
+                values.push(None);
+            }
+        }
+        inst.submit_values(phase, values, false, &mut |_| {}).expect("submit");
+    }
+    let run = inst.run(false, None).expect("run");
+    assert_eq!(answered, 1, "the host answered its own step");
+    assert_eq!(
+        run.values.get(&("row".to_string(), "out".to_string())),
+        Some(&Value::Int(42)),
+        "and the value it answered with is the one the run carries"
+    );
+}

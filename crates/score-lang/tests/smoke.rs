@@ -6519,3 +6519,19 @@ fn a_budget_stops_between_phases_never_inside_one() {
     assert_eq!(got.len(), all.len(), "driving by budget reaches the same end");
     assert!(first > 1, "the first phase fired {first} steps on a budget of 1");
 }
+
+/// A host op takes its ports from the program: the language does not ask whether
+/// the name exists, so an edge into such a node must be able to name its port —
+/// `a -> b<n|>` — and the run must wait for it like any other input.
+#[test]
+fn a_host_op_takes_the_port_an_edge_names() {
+    let g = parser::parse("a = lit(value: 1)\nb = call(code: 7)\na -> b<n|>\n").expect("a host op takes a port");
+    assert_eq!(g.edges.len(), 1, "the edge survives the reader");
+    assert_eq!(g.edges[0].to, ("b".to_string(), "n".to_string()));
+
+    // An edge with NO port still says nothing about where it lands, and that is
+    // still a mistake (the reader named neither a port nor a def to fall back on).
+    let why = parser::parse("a = lit(value: 1)\nb = call(code: 7)\na -> b\n")
+        .expect_err("no port to deliver on");
+    assert!(why.contains("not an operator"), "{why}");
+}

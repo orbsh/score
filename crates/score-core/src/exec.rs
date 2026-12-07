@@ -531,6 +531,15 @@ fn next_action(f: &Frame, root: &Graph, from: usize) -> Result<Option<(usize, Ac
                 ports.push(k.clone());
             }
         }
+        // An operation the language does not own (a host method) declares nothing,
+        // so an EDGE into it names its port: `a -> b<n|>` makes `n` an input `b`
+        // waits for. For an operator this adds nothing — `validate` refuses an edge
+        // into a port the node does not have.
+        for edge in &f.g.edges {
+            if edge.to.0 == node.name && !ports.contains(&edge.to.1) {
+                ports.push(edge.to.1.clone());
+            }
+        }
         let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
         let mut subs: BTreeMap<String, SubGraph> = BTreeMap::new();
         let mut marks: Vec<u64> = Vec::new();
@@ -1164,6 +1173,15 @@ fn ports_of(g: &Graph, node: &Node, methods: &Methods) -> Vec<String> {
             ports.push(k.clone());
         }
     }
+    // An operation the language does not own (a host method) declares no ports, so
+    // the ones an EDGE names are its ports too: `a -> b<n|>` says `b` receives on `n`.
+    // For an operator this adds nothing — an edge into a port it does not have is
+    // refused by `validate` long before a run exists.
+    for edge in &g.edges {
+        if edge.to.0 == node.name && !ports.contains(&edge.to.1) {
+            ports.push(edge.to.1.clone());
+        }
+    }
     ports
 }
 
@@ -1412,6 +1430,26 @@ impl Step {
 
     pub fn node(&self) -> &str {
         self.action.node()
+    }
+
+    /// The op the node names — what a host reads to decide whether this step is its
+    /// own to answer (`call`, `send`) or the language's.
+    pub fn op(&self) -> &str {
+        match &self.action {
+            Action::Fire { op, .. } | Action::Call { op, .. } => op,
+        }
+    }
+
+    /// The values this step was handed, port by port, as the run gathered them.
+    ///
+    /// A host that answers a step itself needs this: answering IS producing the
+    /// step's value, and a value is a function of what it was given. `value()` is the
+    /// same reading with the method stack on top — a host step has no method here, so
+    /// the host takes the ports and answers them its own way.
+    pub fn inputs(&self) -> &BTreeMap<String, Value> {
+        match &self.action {
+            Action::Fire { inputs, .. } | Action::Call { inputs, .. } => inputs,
+        }
     }
 }
 

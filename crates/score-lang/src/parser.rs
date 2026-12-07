@@ -1347,6 +1347,23 @@ fn parse_step(
                         _ => None,
                     }),
                     None => {
+                        // An EXPLICIT entry port is the host's answer: the language
+                        // does not ask whether an operation exists (a method table
+                        // answers names it has never seen), so `a -> b<n|>` says
+                        // which port `b` receives and there is nothing here to
+                        // check. The errors below are for the case where the
+                        // reader named no port and there is nothing to go on.
+                        if spec_in.is_some() {
+                            return Ok((
+                                Step {
+                                    name: op,
+                                    out_port,
+                                    in_port: spec_in,
+                                    inlined: false,
+                                },
+                                i,
+                            ));
+                        }
                         // An edge into a node whose op is not an operator is a
                         // mistake about that node, not about the operator table:
                         // a constructor and a struct are built from their fields,
