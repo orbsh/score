@@ -843,3 +843,51 @@ fn a_zoom_holds_the_point_under_the_pointer_still() {
     v.zoom_about(anchor, 4.0);
     assert_eq!(v, held, "asking for more than 1:1 changes nothing when already there");
 }
+
+/// Wires go around tokens, never through them. Reading a screenshot made me report the
+/// return rail as crossing the spine; the coordinates say otherwise — it leaves the row at
+/// x 217, runs below it at y 64 where no token is, and comes back at x 173, with every
+/// horizontal at the row's own y lying in a gap. This pins that.
+#[test]
+fn no_wire_is_drawn_through_a_token() {
+    use score_deck::host_canvas::{self, Shape as Cmd};
+
+    let (g, r) = ready(RING);
+    let d = Deck::with_run(g, &r);
+    let places = d.layout("railroad").places().to_vec();
+    let (_, _, shapes) = host_canvas::decode(&host_canvas::picture(&d, "railroad"))
+        .expect("the page decodes");
+
+    let through = |places: &[score_deck::layouts::Place], shapes: &[Cmd]| -> Vec<String> {
+        let mut hits = Vec::new();
+        for s in shapes {
+            let Cmd::Line(a, b, _, weight) = s else { continue };
+            if *weight < 3.0 || (a.y - b.y).abs() > 0.5 {
+                continue;
+            }
+            let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+            for p in places {
+                let inside_row = a.y > p.rect.y && a.y < p.rect.y + p.rect.h;
+                let overlaps = lo < p.rect.x + p.rect.w && hi > p.rect.x;
+                if inside_row && overlaps {
+                    hits.push(format!("`{}` at y {}", p.node, a.y));
+                }
+            }
+        }
+        hits
+    };
+    assert_eq!(
+        through(&places, &shapes),
+        Vec::<String>::new(),
+        "a wire runs through a token"
+    );
+
+    // The check is worth something: a wire drawn through the middle of `acc` is caught.
+    let fake = vec![Cmd::Line(
+        score_deck::painter::Point::new(180.0, 40.0),
+        score_deck::painter::Point::new(210.0, 40.0),
+        score_deck::painter::Color::rgba(0, 0, 0, 255),
+        3.0,
+    )];
+    assert_eq!(through(&places, &fake), vec!["`acc` at y 40".to_string()]);
+}
