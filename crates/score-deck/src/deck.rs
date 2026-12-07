@@ -218,7 +218,7 @@ impl Deck {
         let l = self.layout(name);
         let mut box_: Option<crate::painter::Rect> = None;
         for place in l.places() {
-            if nodes.iter().any(|n| *n == place.node) {
+            if nodes.contains(&place.node) {
                 box_ = Some(match box_ {
                     Some(b) => b.union(place.rect),
                     None => place.rect,
@@ -247,10 +247,10 @@ impl Deck {
                 _ => None,
             })
             .collect();
-        if nodes.is_empty() {
-            if let Some(Selection::Node(n)) = &self.selection {
-                nodes.push(n.clone());
-            }
+        if nodes.is_empty()
+            && let Some(Selection::Node(n)) = &self.selection
+        {
+            nodes.push(n.clone());
         }
         self.fit_to_nodes(name, &nodes)
     }
