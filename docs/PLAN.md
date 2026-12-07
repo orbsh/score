@@ -201,6 +201,7 @@
 - [x] 提交搜索后镜头落到命中处（`fit_to_nodes`；提交会清空 `hits`，所以先取快照，`94b9560`）。
 - [x] 预算停在相位之间、日志是完整运行的前缀（`a772a18`）。
 - [x] 语料扫查：47 例中 43 例逐相拼回与直跑逐字节一致，四个差异记在 ADR-0006「语料扫查」。
+- [x] 挂起与回答的三条规则钉住（`score-cli/tests/cli.rs`）：答错类型按端口拒绝且**不落地**（同一份日志随后能再答对，`an_answer_of_the_wrong_type_is_refused_and_leaves_the_wait_answerable`）；两个挂起只答一个，另一个仍被点名（`answering_one_of_two_waits_finishes_only_that_one`）；答不存在的 token 说清是哪一个且不写日志（`an_answer_to_a_wait_that_is_not_there_says_which_token`）。
 - [x] 增量读取：`journal::Tail` 记住读到的位置与名字表，一次轮询只解析新字节（半条记录是等待不是错误；文件变短 = 被压实换过，从头顶重读并报 `Replaced`）；页面 `&follow=1` 与窗口 `deck <graph> --journal FILE --follow` 都走它，开页时把 tail 定位到 `deck_open` 读完的地方。
 - [x] 记录级 checksum：格式进版本 5，每条记录末尾一个 32 位 FNV-1a；坏掉的记录报「record N …… checksum」，不是「读不动」。
 - [x] 文件后端自动压实：`save` 越过 `COMPACT_AT`（1 MiB）就按最新快照重写（临时文件 + rename），没有快照则只记账；记录器没有状态，所以它丢的只是快照之前那段，「换成一条状态」仍归 `score compact` 与分段。

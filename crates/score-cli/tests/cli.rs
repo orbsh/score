@@ -1258,6 +1258,137 @@ fn a_run_can_stop_to_wait_and_the_answer_finishes_it() {
     assert!(out.contains("ok ("), "answered: {out}");
 }
 
+/// An answer the step cannot use is refused **before** anything is written down, so the
+/// wait is still there to be answered again. That is the property a host in another process
+/// depends on: a bad answer is a mistake, not a lost run.
+#[test]
+fn an_answer_of_the_wrong_type_is_refused_and_leaves_the_wait_answerable() {
+    let program = tmp("asknum.sc");
+    std::fs::write(
+        &program,
+        "a = ask(q: \"n?\")\ns = add(a: a, b: 1)\nprint(value: s)\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let journal = tmp("asknum.jrn");
+    let journal = journal.to_str().expect("a path");
+    let _ = std::fs::remove_file(journal);
+
+    let (code, out, err) = run(&["run", program, "--journal", journal]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("suspended: 1"), "{out}");
+    let token = out
+        .split("token ")
+        .nth(1)
+        .and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|t| t.parse::<usize>().ok())
+        .expect("a token in the printout");
+
+    let before = std::fs::read(journal).expect("the journal").len();
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--resume",
+        journal,
+        "--answer",
+        &format!("{token}=\"hello\""),
+    ]);
+    assert_ne!(code, 0, "a text where a number is used is a refusal: {out}");
+    assert!(err.contains("add.a"), "it names the port: {err}");
+    assert!(err.contains("Int") && err.contains("Text"), "{err}");
+    assert_eq!(
+        std::fs::read(journal).expect("the journal").len(),
+        before,
+        "a refused answer is not written down"
+    );
+
+    // And the same wait takes the right answer afterwards.
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--resume",
+        journal,
+        "--answer",
+        &format!("{token}=41"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("print: 42"), "{out}");
+    assert!(out.contains("ok ("), "finished:\n{out}");
+}
+
+/// Two waits, one answer: the step that was answered finishes, the other is still waiting
+/// and is still named — a host resumes one turn at a time, not all of them at once.
+#[test]
+fn answering_one_of_two_waits_finishes_only_that_one() {
+    let program = tmp("asktwo.sc");
+    std::fs::write(
+        &program,
+        "a = ask(q: \"first?\")\nb = ask(q: \"second?\")\nprint(value: a)\nprint(value: b)\n",
+    )
+    .expect("write");
+    let program = program.to_str().expect("a path");
+    let journal = tmp("asktwo.jrn");
+    let journal = journal.to_str().expect("a path");
+    let _ = std::fs::remove_file(journal);
+
+    let (code, out, err) = run(&["run", program, "--journal", journal]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("suspended: 2"), "both are waiting:\n{out}");
+
+    let tokens: Vec<u64> = out
+        .match_indices("token ")
+        .filter_map(|(i, _)| {
+            out[i + 6..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|t| t.parse().ok())
+        })
+        .collect();
+    assert_eq!(tokens.len(), 2, "two tokens: {out}");
+
+    let (code, out, err) = run(&[
+        "run",
+        program,
+        "--resume",
+        journal,
+        "--answer",
+        &format!("{}={}", tokens[1], 7),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("print: 7"), "the answered one ran:\n{out}");
+    assert!(
+        !out.contains("print: 1"),
+        "the unanswered one did not:\n{out}"
+    );
+    assert!(out.contains("suspended: 1"), "one is still waiting:\n{out}");
+    assert!(out.contains("first?"), "and it is the first:\n{out}");
+}
+
+/// An answer for a wait that is not there says so, and says which token — the number came
+/// from somewhere else, and a run that quietly ignored it would hide the mistake.
+#[test]
+fn an_answer_to_a_wait_that_is_not_there_says_which_token() {
+    let program = tmp("askone.sc");
+    std::fs::write(&program, "a = ask(q: \"who?\")\nprint(value: a)\n").expect("write");
+    let program = program.to_str().expect("a path");
+    let journal = tmp("askone.jrn");
+    let journal = journal.to_str().expect("a path");
+    let _ = std::fs::remove_file(journal);
+
+    let (code, _, err) = run(&["run", program, "--journal", journal]);
+    assert_eq!(code, 0, "{err}");
+    let before = std::fs::read(journal).expect("the journal").len();
+
+    let (code, out, err) = run(&["run", program, "--resume", journal, "--answer", "9=5"]);
+    assert_ne!(code, 0, "there is no such wait: {out}");
+    assert!(err.contains("no step is waiting for token 9"), "{err}");
+    assert_eq!(
+        std::fs::read(journal).expect("the journal").len(),
+        before,
+        "and nothing was written"
+    );
+}
+
 /// A run that uses `rand` can be repeated when the driver says where the sequence starts.
 /// Without a seed two runs differ — that is the collection's business, not a defect — so
 /// the promise worth pinning is the one `--seed` makes: same seed, same numbers.

@@ -90,7 +90,7 @@ cargo run -p score-cli -- compile examples/sum.score > /tmp/sum.scg   # the grap
 cargo run -p score-cli -- journal /tmp/run.scj        # the journal as JSON Lines, one object a record
 cargo run -p score-cli -- compact examples/ring.score /tmp/ring.jrn --out /tmp/ring.packed   # the journal as its state alone
 cargo run -p score-cli -- run examples/sum.score --resume /tmp/run.scj --answer 7=42   # answer the wait token 7
-The command line's stack also has `ask`, the one method that does not answer on the spot: it parks the step, `score run` prints `suspended … (token N, key …)`, and `--answer N=<value>` finishes the run.
+The command line's stack also has `ask`, the one method that does not answer on the spot: it parks the step, `score run` prints `suspended … (token N, key …)`, and `--answer N=<value>` finishes the run. An answer the step cannot use is refused with the node and the port named, and nothing is written down — the same journal takes the right answer afterwards, which is what a host in another process needs.
 cargo run -p score-cli -- run /tmp/sum.scg            # the same program, read as a graph
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg            # a window: lanes, time axis, two cursors
 cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --follow   # the same window, watching the run happen
