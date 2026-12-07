@@ -52,6 +52,25 @@ pub fn validate(g: &Graph) -> Result<(), String> {
 /// ports are the ones the text names, and the types are `Dyn`. Nothing here asks
 /// whether anybody answers a name; that question belongs to the caller
 /// (score ADR-0001 §3).
+/// The ports a node is checked against: the operator's, or — for an operation the
+/// language does not own — the ones its ARGUMENTS name plus the ones an EDGE names.
+///
+/// The second half is the rule the reader and the run already follow: this language
+/// does not ask whether an operation exists, so `a -> b<n|>` says which port `b`
+/// receives and there is nothing here to check it against.
+fn open_ports(g: &Graph, n: &Node) -> Ports {
+    let Some((ins, outs)) = ports(g, &n.op) else {
+        let (mut ins, outs) = bound_ports(n);
+        for edge in &g.edges {
+            if edge.to.0 == n.name && !ins.iter().any(|(port, _)| *port == edge.to.1) {
+                ins.push((edge.to.1.clone(), Ty::Dyn));
+            }
+        }
+        return (ins, outs);
+    };
+    (ins, outs)
+}
+
 pub fn validate_with(g: &mut Graph, methods: &Methods) -> Result<(), String> {
     crate::interface::bind(g, &methods.interfaces());
     let mut seen: BTreeSet<u64> = BTreeSet::new();
@@ -125,7 +144,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                 // declared parameter list says a step takes exactly these ports.
                 match methods.interface(&n.op) {
                     Some(i) if !i.params.is_empty() => interface_ports(n, &i),
-                    _ => bound_ports(n),
+                    _ => open_ports(g, n),
                 }
             };
             if !outs.iter().any(|(p, _)| *p == n.out_port) && n.op != "param" {
@@ -247,7 +266,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
                     tn.op
                 ));
             }
-            let (ins, _) = tports.unwrap_or_else(|| bound_ports(tn));
+            let (ins, _) = tports.unwrap_or_else(|| open_ports(g, tn));
             let tty: Ty = ins
                 .iter()
                 .find(|(p, _)| *p == e.to.1)
@@ -329,7 +348,7 @@ fn validate_at(g: &Graph, seen: &mut BTreeSet<u64>, methods: &Methods) -> Result
             if g.ctors.contains_key(&n.op) || g.structs.contains_key(&n.op) {
                 return Ok(());
             }
-            let (ins, _) = ports(g, &n.op).unwrap_or_else(|| bound_ports(n));
+            let (ins, _) = open_ports(g, n);
             for (port, _) in &ins {
                 let has_arg = n.args.contains_key(port);
                 let has_edge = g.edges.iter().any(|e| e.to.0 == n.name && e.to.1 == *port);
