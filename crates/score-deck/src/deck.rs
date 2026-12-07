@@ -201,6 +201,23 @@ impl Deck {
     }
 
     /// A layout by name, built against this deck's log.
+    /// Tell the deck how big the canvas is, and fit the page into it. The window is the
+    /// frame: a layout that knows its room wraps instead of squeezing, and the camera has
+    /// nothing to scale when the page fits.
+    ///
+    /// A size *change* re-fits — the zoom the reader picked was for the size that window
+    /// had when they picked it. The same size costs nothing and says so, so a host can
+    /// call this every frame.
+    pub fn sized(&mut self, name: &str, viewport: (f32, f32)) -> bool {
+        if self.viewport == Some(viewport) {
+            return false;
+        }
+        self.viewport = Some(viewport);
+        let (w, h) = self.layout(name).size();
+        self.view = crate::view::View::fit(crate::painter::Rect::new(0.0, 0.0, w, h), viewport);
+        true
+    }
+
     /// Put the camera on the nodes a search found. A filter that leaves four nodes
     /// scattered over a wide page has done half a job if you still have to hunt for
     /// them, and this is the half the camera can do: fit their box, no larger than 1:1,

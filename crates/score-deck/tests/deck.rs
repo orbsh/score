@@ -891,3 +891,36 @@ fn no_wire_is_drawn_through_a_token() {
     )];
     assert_eq!(through(&places, &fake), vec!["`acc` at y 40".to_string()]);
 }
+
+/// What a host does every frame: hand the deck its canvas size. The rule is small and was
+/// in the egui host, where nothing could reach it — a size change re-fits, the same size
+/// costs nothing, and a narrow window wraps rather than squeezing.
+#[test]
+fn the_window_tells_the_deck_its_room_and_a_change_refits() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    assert!(d.viewport.is_none(), "nothing has said how big the canvas is");
+
+    assert!(d.sized("railroad", (900.0, 600.0)), "the first size is a change");
+    assert_eq!(d.viewport, Some((900.0, 600.0)));
+    let wide = d.layout("railroad").size();
+    assert_eq!(d.view.scale, 1.0, "the page fits at 1:1: {:?}", wide);
+
+    let held = d.view;
+    assert!(!d.sized("railroad", (900.0, 600.0)), "the same size changes nothing");
+    assert_eq!(d.view, held);
+
+    assert!(d.sized("railroad", (300.0, 700.0)), "a narrower window is a change");
+    let narrow = d.layout("railroad").size();
+    assert!(
+        narrow.0 < wide.0 && narrow.1 > wide.1,
+        "narrower and taller, not squeezed: {narrow:?} vs {wide:?}"
+    );
+    // 0.98, not 1.0: the page is 6 units wider than the window because a token wider than
+    // the window cannot be split. That is the only thing the camera has to take up.
+    assert!(
+        d.view.scale > 0.95,
+        "near 1:1, the overflow being the unsplittable token: {}",
+        d.view.scale
+    );
+}
