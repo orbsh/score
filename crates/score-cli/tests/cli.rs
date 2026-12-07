@@ -128,7 +128,7 @@ fn a_journal_can_be_read_as_json_lines() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 7, "a header and six firings:\n{text}");
     assert!(
-        lines[0].starts_with("{\"version\":4,\"graph\":\""),
+        lines[0].starts_with("{\"version\":5,\"graph\":\""),
         "the header names the format and the program: {}",
         lines[0]
     );

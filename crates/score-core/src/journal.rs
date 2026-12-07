@@ -8,7 +8,7 @@ use crate::exec::Entry;
 use crate::value::{Value, json_string};
 
 pub const MAGIC: &[u8; 4] = b"SCRJ";
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 
 /// One thing a run leaves behind (ADR-0016). `Fired` is the ordinary case; the
 /// other three are why the item is not just an entry: a step can wait for an
@@ -126,6 +126,18 @@ pub fn header(graph: u64, inputs: &BTreeMap<String, Value>) -> Vec<u8> {
     let mut out = Out::new();
     out.start(graph, inputs);
     out.buf
+}
+
+/// FNV-1a, 32 bits: what a record is checked against when it is read back. Not a
+/// cryptographic hash — the question is "did these bytes change after they were written",
+/// which is a disk's question, not an attacker's.
+fn digest(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in bytes {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
 }
 
 /// A journal of firings: the shape a run that never waited leaves behind.
@@ -320,8 +332,12 @@ impl Out {
                 }
             }
         }
-        put_varint(&mut self.buf, body.len() as u64);
+        // The length counts the checksum too, so a record cut short is still a cut
+        // record and not a record whose last four bytes happen to be missing.
+        let sum = digest(&body);
+        put_varint(&mut self.buf, body.len() as u64 + 4);
         self.buf.extend_from_slice(&body);
+        self.buf.extend_from_slice(&sum.to_le_bytes());
     }
 }
 
@@ -508,7 +524,7 @@ impl Journal {
 /// that starts with `{` is the JSON Lines form instead: same header, same
 /// entries, one object a line.
 ///
-/// This tool writes version 3 and reads version 3. Anything else is refused
+/// This tool writes version 5 and reads version 5. Anything else is refused
 /// rather than replayed field by field as if the format had not moved.
 pub fn read(bytes: &[u8]) -> Result<Journal, String> {
     if bytes.first() == Some(&b'{') {
@@ -536,7 +552,19 @@ pub fn read(bytes: &[u8]) -> Result<Journal, String> {
                 r.buf.len() - r.at
             ));
         }
-        let mut b = In::with_names(&r.buf[r.at..end], std::mem::take(&mut names));
+        if len < 4 {
+            return Err(format!(
+                "record {at_record}: the length says {len} bytes, which cannot hold its checksum — the file is not what this tool wrote"
+            ));
+        }
+        let (body, sum) = r.buf[r.at..end].split_at(len - 4);
+        let stored = u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]);
+        if digest(body) != stored {
+            return Err(format!(
+                "record {at_record}: the record's bytes do not match the checksum written with them — something changed them after the run",
+            ));
+        }
+        let mut b = In::with_names(body, std::mem::take(&mut names));
         let parsed = b.record();
         names = b.names;
         r.at = end;
@@ -1465,6 +1493,12 @@ pub trait Recorder {
 /// bounds both the loss and the price.
 const SYNC_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// How much a journal may grow past its last compaction before it is rewritten. The
+/// rewrite keeps everything after the newest snapshot and drops the prefix the snapshot
+/// supersedes; at a megabyte that is a read, a write and a rename, against a run that has
+/// been going long enough to write a megabyte in the first place.
+const COMPACT_AT: usize = 1 << 20;
+
 pub struct File {
     path: std::path::PathBuf,
     out: Option<std::fs::File>,
@@ -1476,6 +1510,11 @@ pub struct File {
     /// The interning table, kept across saves: a name is written once per run,
     /// not once per batch.
     state: Out,
+    /// Bytes the file had at its last compaction, and how much growth triggers the
+    /// next one. A journal only grows and a run that parks keeps growing it, but a
+    /// snapshot makes everything before it unobservable — so that prefix can go.
+    compacted: usize,
+    compact_at: usize,
 }
 
 impl File {
@@ -1494,6 +1533,8 @@ impl File {
             written: 0,
             since_sync: None,
             state: Out::new(),
+            compacted: 0,
+            compact_at: COMPACT_AT,
         })
     }
 
@@ -1507,6 +1548,8 @@ impl File {
             written: 0,
             since_sync: None,
             state: Out::new(),
+            compacted: 0,
+            compact_at: COMPACT_AT,
         }
     }
 
@@ -1527,6 +1570,54 @@ impl File {
         Ok(())
     }
 
+    /// Rewrite the file as the newest snapshot and what follows it. Atomic: the new file
+    /// is written beside this one and renamed over it, so a process that dies here leaves
+    /// the old journal whole rather than half a new one.
+    ///
+    /// Nothing to shed (no snapshot yet) costs a read and changes nothing.
+    fn compact(&mut self) -> Result<(), String> {
+        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let whole = read(&bytes).map_err(|e| format!("bad journal {}: {e}", self.path.display()))?;
+        let kept = whole.from_seq(usize::MAX);
+        if kept.records.len() == whole.records.len() {
+            // No snapshot: every record is still observable, so there is nothing to drop.
+            self.compacted = self.written;
+            return Ok(());
+        }
+        let mut state = Out::new();
+        state.start(whole.graph.unwrap_or(0), &whole.inputs);
+        for r in &kept.records {
+            state.record(r);
+        }
+        let next = std::mem::take(&mut state.buf);
+        let beside = self.path.with_extension("compacting");
+        std::fs::write(&beside, &next).map_err(|e| e.to_string())?;
+        std::fs::rename(&beside, &self.path).map_err(|e| e.to_string())?;
+
+        // Carry the interning table the rewritten file ends with: a record appended after
+        // this one must agree with it about what name 3 means.
+        self.state = state;
+        self.state.buf.clear();
+        self.out = Some(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&self.path)
+                .map_err(|e| e.to_string())?,
+        );
+        self.written = next.len();
+        self.compacted = next.len();
+        Ok(())
+    }
+
+    /// Where the next compaction is due. A host that writes a lot sets this once; the
+    /// default is [`COMPACT_AT`].
+    pub fn compact_at(&mut self, bytes: usize) {
+        self.compact_at = bytes;
+    }
+
     /// Whatever the encoder has ready, on its way to the file in one write.
     fn drain(&mut self) -> Result<(), String> {
         let bytes = std::mem::take(&mut self.state.buf);
@@ -1545,7 +1636,11 @@ impl Recorder for File {
         for r in records {
             self.state.record(r);
         }
-        self.drain()
+        self.drain()?;
+        if self.compact_at > 0 && self.written >= self.compacted + self.compact_at {
+            self.compact()?;
+        }
+        Ok(())
     }
 
     fn load(&mut self) -> Result<Option<Journal>, String> {

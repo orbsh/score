@@ -683,3 +683,121 @@ fn a_snapshot_supersedes_the_records_before_it() {
     assert_eq!(loaded.records, trimmed.records, "load_from trims the same way");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A record carries a checksum of its own bytes, so a file damaged after the fact says
+/// which record it is — not "this journal does not parse".
+#[test]
+fn a_record_whose_bytes_changed_is_named() {
+    let g = sum();
+    let whole = exec::run(&g, true).expect("run");
+    let mut bytes = journal::write(0, &whole.entries);
+    let len = bytes.len();
+    // The last byte of the first record is part of its checksum: changing it changes
+    // nothing a reader would otherwise notice.
+    let first_record_end = {
+        // MAGIC(4) + version(1) + fingerprint(8) + one varint for zero inputs = 14.
+        let mut at = 14;
+        let mut len: u64 = 0;
+        let mut shift = 0;
+        while at < bytes.len() {
+            let b = bytes[at];
+            at += 1;
+            len |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        at + len as usize
+    };
+    bytes[first_record_end - 1] ^= 0xff;
+    assert_eq!(bytes.len(), len);
+
+    let why = match journal::read(&bytes) {
+        Ok(_) => panic!("the bytes were changed, so the record must not read back"),
+        Err(e) => e,
+    };
+    assert!(why.contains("record 1"), "{why}");
+    assert!(
+        why.contains("checksum"),
+        "it says what is wrong, not just that something is: {why}"
+    );
+}
+
+/// A run that parks keeps a journal growing, and a snapshot lets the file shed everything
+/// before it — by itself, on the write that crosses the line, and without breaking what is
+/// appended afterwards.
+#[test]
+fn a_journal_compacts_itself_once_a_snapshot_lets_it() {
+    let g = sum();
+    let mut whole = Vec::new();
+    let run = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(score_core::Methods::std()),
+        0,
+    )
+    .expect("an instance");
+    run.run(false, Some(&mut |r: &journal::Record| whole.push(r.clone())))
+        .expect("the run");
+    assert!(whole.len() >= 3, "records to cut between: {}", whole.len());
+
+    let mut part = exec::Instance::new(
+        std::sync::Arc::new(g),
+        &BTreeMap::new(),
+        std::sync::Arc::new(score_core::Methods::std()),
+        0,
+    )
+    .expect("an instance");
+    part.run_at_most(Some(2), false, &mut |_| {}).expect("two firings");
+    let snap = part.snapshot().expect("the frame is the whole state");
+
+    let dir = std::env::temp_dir().join(format!("compact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a dir");
+    let path = dir.join("grow.scj");
+    let path = path.to_str().expect("a path");
+
+    let mut w = journal::File::create(path).expect("a file");
+    w.compact_at(120);
+    w.begin(0, &BTreeMap::new()).expect("a header");
+    w.save(&whole[..1]).expect("one record");
+    w.save(&[journal::Record::From(snap)]).expect("a snapshot");
+    for r in &whole[1..] {
+        w.save(std::slice::from_ref(r)).expect("a record");
+    }
+
+    let mut rd = journal::File::read(path);
+    let after = rd.load().expect("read").expect("a journal");
+    assert!(
+        matches!(after.records[0], journal::Record::From(_)),
+        "the file starts at the snapshot now: {:?}",
+        after.records[0]
+    );
+    assert_eq!(
+        after.records.len(),
+        whole.len(),
+        "one record went: the one before the snapshot"
+    );
+    assert_eq!(
+        after.records.last().expect("a last record").seq(),
+        whole.last().expect("a last record").seq(),
+        "and nothing after the snapshot was touched"
+    );
+
+    // A record appended after the rewrite must still read back: the interning table
+    // carried over, so name ids agree with what the file already said.
+    let later = score_core::exec::Entry {
+        seq: 99,
+        frame: 0,
+        node: "x".to_string(),
+        op: "add".to_string(),
+        port: "out".to_string(),
+        value: Value::Int(7),
+    };
+    w.save(&[journal::Record::Fired(later)]).expect("a record after the rewrite");
+
+    let mut rd = journal::File::read(path);
+    let final_journal = rd.load().expect("read").expect("a journal");
+    assert_eq!(final_journal.records.last().expect("a last record").seq(), 99);
+    std::fs::remove_dir_all(&dir).ok();
+}
