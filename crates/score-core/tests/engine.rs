@@ -801,3 +801,75 @@ fn a_journal_compacts_itself_once_a_snapshot_lets_it() {
     assert_eq!(final_journal.records.last().expect("a last record").seq(), 99);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A journal someone else is still writing: the tail parses the bytes that arrived, keeps
+/// its place, and does not mistake a half-written record for a bad file.
+#[test]
+fn a_tail_reads_only_what_arrived() {
+    let g = sum();
+    let mut whole = Vec::new();
+    let run = exec::Instance::new(
+        std::sync::Arc::new(g),
+        &BTreeMap::new(),
+        std::sync::Arc::new(score_core::Methods::std()),
+        0,
+    )
+    .expect("an instance");
+    run.run(false, Some(&mut |r: &journal::Record| whole.push(r.clone())))
+        .expect("the run");
+    assert!(whole.len() >= 3, "records to arrive in two batches: {}", whole.len());
+
+    let dir = std::env::temp_dir().join(format!("tail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a dir");
+    let path = dir.join("live.scj");
+    let path = path.to_str().expect("a path");
+
+    let mut w = journal::File::create(path).expect("a file");
+    w.begin(0, &BTreeMap::new()).expect("a header");
+    w.save(&whole[..2]).expect("the first two");
+
+    let mut tail = journal::Tail::new();
+    let bytes = std::fs::read(path).expect("read");
+    match tail.feed(&bytes).expect("feed") {
+        journal::Step::More(new) => assert_eq!(new, whole[..2].to_vec()),
+        other => panic!("the first poll hands back what is there: {other:?}"),
+    }
+    assert!(
+        matches!(tail.feed(&bytes).expect("feed"), journal::Step::Nothing),
+        "the same bytes again are nothing new"
+    );
+
+    w.save(&whole[2..]).expect("the rest");
+    let bytes = std::fs::read(path).expect("read");
+    match tail.feed(&bytes).expect("feed") {
+        journal::Step::More(new) => assert_eq!(new, whole[2..].to_vec()),
+        other => panic!("the second poll hands back only what arrived: {other:?}"),
+    }
+    assert_eq!(
+        tail.journal().records,
+        whole,
+        "and the reader holds the whole run"
+    );
+
+    // A record still being written is a wait, not a refusal: the tail keeps its place and
+    // says nothing, then reads that record when its last byte arrives.
+    let mut early = journal::Tail::new();
+    let cut = bytes.len() - 1;
+    match early.feed(&bytes[..cut]).expect("feed") {
+        journal::Step::More(new) => assert_eq!(new, whole[..whole.len() - 1].to_vec()),
+        other => panic!("all but the last record: {other:?}"),
+    }
+    match early.feed(&bytes).expect("feed") {
+        journal::Step::More(new) => assert_eq!(new, whole[whole.len() - 1..].to_vec()),
+        other => panic!("the last record, once it is whole: {other:?}"),
+    }
+
+    // A file that got shorter was rewritten: the tail starts again and says so, rather
+    // than reading the shorter file as if it continued the longer one.
+    let short = journal::write_with(0, &BTreeMap::new(), &whole[..1]);
+    match tail.feed(&short).expect("feed") {
+        journal::Step::Replaced(all) => assert_eq!(all, whole[..1].to_vec()),
+        other => panic!("a shorter file is a replaced file: {other:?}"),
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

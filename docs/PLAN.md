@@ -155,7 +155,7 @@
 - **惯用法目录**（裁决 [adr/0009](adr/0009-where-a-condition-lives.md)）：不靠语法限制换规范，靠示例换规范。五条结构各有一个 `examples/*.score`，由 `crates/score-lang/tests/idioms.rs` 六条测试钉住它们的**行为**（不是能不能解析）：`fork`（`-->` 回到组头，一个值给两个臂，`p.value` 与 `q.value` 都是 1）、`branch`（带守卫的两臂只发一支：`print_1` 发火、`print_2` 进 `skipped`）、`ring`（`acc` 连发五次 1..=5，每轮读上一轮写的，回边条件停下）、`merge`（扇入 `total = 3 + 4`，外加兜底臂：`y` 走第一支、`x` 无支可用时落 `[*]`）、`batch`（`collect(n: 2)` 发两次 `[1,2]` `[3,4]`，第五个留在槽上、`waiting` 说「`collect` has 1 of 2`」）、`containers`（`map` 与 `fold` 用同一个 `inc`/`plus` 体，出 `[1..5]` 与 `15`）。写这几条时读出来的三件事一并记下：`print` 自己的 entry 是 `Unit`（印的值在它的 `value` 端口）、同名节点会变成 `print_1`/`print_2`、**容器是一次发火**（元素不各占一条 entry——0014 把它定成终态）。变异验过：把 `branch.score` 的值改成 3，守卫那条立刻红（`print_2` 发火、`print_1` 被跳过）。
 
 - **deck 有了 lib 与三个画手**：`crates/score-deck` 只算位置与状态——布局是 trait（`railroad` 干线 + `force` 力场两个实现，`l` 键换）、几何借 vendored 的 `railroad`、纸色配色、两个游标（空间选中 / 时间 playhead）、命令序列（`/` 搜索 → `Tab` 切换 → 回车落定）、表视图、以及所有编辑过 `validate` 才落地（拒绝句原样返回）。画手三个：`Record`（测试数形状）、SVG（无显示环境也能看，`--svg`）、egui（`--features egui` 的窗口）。GUI 依赖是 optional，`cargo tree -p score-core -p score-cli | rg eframe` 为空。验收在 `crates/score-deck/tests/deck.rs` 十条。
-- **deck 有了两种编辑与两个宿主**（ADR-0002 §1、§5、§6）：`n` 打一行语言自身的形状（`t = add(b: 3)`，字面量走 `--in` 同一个读器，其余当节点引用），`e` 从选中节点的出口出发、过滤列表给的是端口而不是节点。编辑一律落地，检查器的原话进 `draft`、画在图上（`draft: line 8: input `t.a` has no source`）——图在搭到一半时必然不合法，把「检查通过」当落地的条件就建不出第二个节点。浏览器宿主是 `crates/score-deck-wasm`：`deck_in`/`deck_open`/`deck_render`/`deck_press` 几个导出，画面以一条扁平缓冲区过界（`host_canvas::picture`，原生可测），页面只画与转发按键；那个 crate 是工作区唯一不继承 lint 的，因为它必须写 `#[no_mangle]`。页面也能看一场正在写的运行：`?follow=1&poll=250` 重读那份日志，`Deck::reload` 只取已有条目之后的尾巴，`Deck::extend` 决定播放头跟不跟——与窗口的 `--follow` 同一条规则。表视图同样是两个宿主都有的开关（`t`）。
+- **deck 有了两种编辑与两个宿主**（ADR-0002 §1、§5、§6）：`n` 打一行语言自身的形状（`t = add(b: 3)`，字面量走 `--in` 同一个读器，其余当节点引用），`e` 从选中节点的出口出发、过滤列表给的是端口而不是节点。编辑一律落地，检查器的原话进 `draft`、画在图上（`draft: line 8: input `t.a` has no source`）——图在搭到一半时必然不合法，把「检查通过」当落地的条件就建不出第二个节点。浏览器宿主是 `crates/score-deck-wasm`：`deck_in`/`deck_open`/`deck_render`/`deck_press` 几个导出，画面以一条扁平缓冲区过界（`host_canvas::picture`，原生可测），页面只画与转发按键；那个 crate 是工作区唯一不继承 lint 的，因为它必须写 `#[no_mangle]`。页面也能看一场正在写的运行：`?follow=1&poll=250` 轮询那份日志，`journal::Tail` 只解析新到的字节（开页时已经把它定位到 `deck_open` 读完的地方，否则第一条记录会被加两遍），`Deck::extend` 决定播放头跟不跟、`Deck::replaced` 处理被压实换掉的文件——与窗口的 `--follow` 同一条规则。窗口自己也能跟一份**别的进程**写的日志：`deck <graph> --journal FILE --follow`。表视图同样是两个宿主都有的开关（`t`）。
 
 ## 已知缺口
 
@@ -201,6 +201,7 @@
 - [x] 提交搜索后镜头落到命中处（`fit_to_nodes`；提交会清空 `hits`，所以先取快照，`94b9560`）。
 - [x] 预算停在相位之间、日志是完整运行的前缀（`a772a18`）。
 - [x] 语料扫查：47 例中 43 例逐相拼回与直跑逐字节一致，四个差异记在 ADR-0006「语料扫查」。
+- [x] 增量读取：`journal::Tail` 记住读到的位置与名字表，一次轮询只解析新字节（半条记录是等待不是错误；文件变短 = 被压实换过，从头顶重读并报 `Replaced`）；页面 `&follow=1` 与窗口 `deck <graph> --journal FILE --follow` 都走它，开页时把 tail 定位到 `deck_open` 读完的地方。
 - [x] 记录级 checksum：格式进版本 5，每条记录末尾一个 32 位 FNV-1a；坏掉的记录报「record N …… checksum」，不是「读不动」。
 - [x] 文件后端自动压实：`save` 越过 `COMPACT_AT`（1 MiB）就按最新快照重写（临时文件 + rename），没有快照则只记账；记录器没有状态，所以它丢的只是快照之前那段，「换成一条状态」仍归 `score compact` 与分段。
 - [x] 读侧不必重放快照之前：`Recorder::load_from(seq)` + `Journal::from_seq`（快照替代前面的记录），`--resume` 走 `usize::MAX` 取最新快照；分段后端覆写它就能跳过整段。没有第二个后端。

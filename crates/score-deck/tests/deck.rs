@@ -581,22 +581,29 @@ fn a_reader_who_scrubbed_back_is_not_dragged_to_the_end() {
     assert_eq!(d.playhead, grew, "watching the end means following it");
 }
 
-/// A page re-reads the whole journal, so what it hands over is the file, not the
-/// delta: only the part past the entries already here is new.
+/// A journal that was rewritten under the reader — a compaction kept only what a snapshot
+/// did not already say — is a new log, not a shorter one to be ignored. The camera, the
+/// layout and the playhead are about where the reader is looking, so they stay.
 #[test]
-fn a_page_that_rereads_the_whole_journal_adds_only_the_tail() {
+fn a_journal_that_was_rewritten_under_the_reader_is_the_log_now() {
     let (g, r) = ready(RING);
     let mut d = Deck::with_run(g, &r);
     let n = d.entries.len();
+    let camera = d.view;
+    let picked = d.selection.clone();
 
-    assert!(!d.reload(r.entries.clone()), "the same file says nothing new");
-    assert_eq!(d.entries.len(), n);
+    assert!(
+        !d.replaced(r.entries.clone()),
+        "the same log says nothing new"
+    );
+    assert_eq!(d.view, camera);
 
-    let mut longer = r.entries.clone();
-    longer.push(r.entries[0].clone());
-    assert!(d.reload(longer), "one more firing");
-    assert_eq!(d.entries.len(), n + 1, "one, not the whole file again");
-
+    let shorter: Vec<_> = r.entries[1..].to_vec();
+    assert!(d.replaced(shorter.clone()), "a different log is news");
+    assert_eq!(d.entries.len(), n - 1);
+    assert_eq!(d.view, camera, "the camera did not move");
+    assert_eq!(d.selection, picked, "and neither did the selection");
+    assert!(d.playhead <= d.entries.len(), "the playhead stays inside the log");
 }
 
 /// A page is a page: nothing the layouts draw may fall outside the size they ask for.

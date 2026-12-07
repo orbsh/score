@@ -53,3 +53,44 @@ pub fn follow(graph: Graph) -> Receiver<Event> {
     });
     rx
 }
+
+/// Watch a journal another process is writing, and hand its firings over on the same
+/// channel a run in a thread uses — the window cannot tell the difference, which is the
+/// point of ADR-0002 §2.
+///
+/// A file that is not there yet is waited for: the writer creates it with the header
+/// before its first firing, and a window opened first should fill rather than refuse. A
+/// record that is still being written is a wait too, never a half-parsed firing.
+///
+/// A tailed file announces no end — nothing in it says the run is over — so this channel
+/// only closes when the window does.
+pub fn watch_journal(path: &str, every: std::time::Duration) -> Receiver<Event> {
+    let (tx, rx) = mpsc::channel();
+    let path = path.to_string();
+    std::thread::spawn(move || {
+        let mut tail = score_core::journal::Tail::new();
+        loop {
+            std::thread::sleep(every);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let arrived = match tail.feed(&bytes) {
+                Ok(score_core::journal::Step::Nothing) => continue,
+                Ok(score_core::journal::Step::More(new))
+                | Ok(score_core::journal::Step::Replaced(new)) => new,
+                Err(e) => {
+                    let _ = tx.send(Event::Done(Err(e)));
+                    return;
+                }
+            };
+            for record in arrived {
+                if let score_core::journal::Record::Fired(e) = record
+                    && tx.send(Event::Fired(e)).is_err()
+                {
+                    return;
+                }
+            }
+        }
+    });
+    rx
+}

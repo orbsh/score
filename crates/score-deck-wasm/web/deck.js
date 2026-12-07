@@ -5,9 +5,12 @@
 //     deck.html?graph=ring.scg&journal=run.jrn
 //     deck.html?graph=ring.scg&journal=run.jrn&follow=1&poll=250
 //
-// With `follow`, the journal is re-read on a timer and only the firings that are new
-// are appended (`Deck::extend`): the same rule the window uses when a run hands it
-// entries, so a reader who scrubbed back is not dragged to the end.
+// With `follow`, the journal is fetched on a timer and read from where the last poll
+// stopped (`journal::Tail`): only the bytes that arrived are parsed, and only the firings
+// that are new are appended (`Deck::extend`) — the same rule the window uses when a run
+// hands it entries, so a reader who scrubbed back is not dragged to the end. A file that
+// was compacted under the reader is shorter than what was read: that is `Deck::replaced`,
+// the log is swapped, and the camera stays where it was.
 //
 // The two files are the program and the log, in the same shapes `score compile` and
 // `score run --journal` write: nothing is parsed here, the wasm decode is the only
@@ -311,7 +314,9 @@ async function watch() {
       const bytes = new Uint8Array(await r.arrayBuffer());
       const at = ex.deck_in(bytes.byteLength);
       mem().set(bytes, at);
-      if (ex.deck_reload(bytes.byteLength)) {
+      // Only the bytes that arrived are parsed: the tail keeps its place in the file and
+      // its name table, so a long run costs a poll what it grew by.
+      if (ex.deck_tail(bytes.byteLength)) {
         draw();
         document.title = `deck ok: ${window.__commands}`;
       }

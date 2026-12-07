@@ -24,6 +24,10 @@ thread_local! {
     static PICTURE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static WHY: RefCell<String> = const { RefCell::new(String::new()) };
     static VIEW: RefCell<(usize, bool)> = const { RefCell::new((0, false)) };
+    /// Where the page's reader got to in a journal that is still being written, and the
+    /// names it has interned so far: a poll costs the bytes that arrived.
+    static TAIL: RefCell<score_core::journal::Tail> =
+        RefCell::new(score_core::journal::Tail::new());
 }
 
 /// The two layouts, cycled by `l`; the table is a switch of its own, `t` — the same
@@ -68,6 +72,16 @@ pub extern "C" fn deck_open(graph_len: usize, journal_len: usize) -> i32 {
     match opened {
         Ok(deck) => {
             DECK.with(|d| *d.borrow_mut() = Some(deck));
+            // Start the tail where the deck already is. The page polls the same file it
+            // just opened, and a tail that began at byte zero would parse every record a
+            // second time and append all of them again.
+            INPUT.with(|i| {
+                let i = i.borrow();
+                let raw = &i[graph_len..graph_len + journal_len];
+                TAIL.with(|t| {
+                    let _ = t.borrow_mut().feed(raw);
+                });
+            });
             0
         }
         Err(why) => {
@@ -174,35 +188,6 @@ pub extern "C" fn deck_table() -> i32 {
     let (now, table) = VIEW.with(|v| *v.borrow());
     VIEW.with(|v| *v.borrow_mut() = (now, !table));
     1
-}
-
-/// The log grew: the page re-read the journal and copies it in again. Only the
-/// entries matter — the graph is the one the deck was opened with — and the rule for
-/// where they land (and whether the playhead follows) is `Deck::extend`, the same
-/// one the window uses when a run hands it firings.
-#[unsafe(no_mangle)]
-pub extern "C" fn deck_reload(len: usize) -> i32 {
-    let fresh = INPUT.with(|i| {
-        let i = i.borrow();
-        let raw = &i[..len];
-        match score_core::journal::read(raw) {
-            Ok(j) => Some(j.fired()),
-            Err(e) => {
-                WHY.with(|w| *w.borrow_mut() = format!("the journal: {e}"));
-                None
-            }
-        }
-    });
-    let Some(fresh) = fresh else {
-        return 0;
-    };
-    DECK.with(|d| {
-        let mut d = d.borrow_mut();
-        let Some(deck) = d.as_mut() else {
-            return 0;
-        };
-        i32::from(deck.reload(fresh))
-    })
 }
 
 /// One key, as a page can send it: a character's code point, or one of the controls

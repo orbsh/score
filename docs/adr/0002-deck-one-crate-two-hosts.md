@@ -18,7 +18,7 @@
 
 lib 只认矩形、线、弧、文字。两个实现：浏览器的 `<canvas>`（`fillText` 与 2D context）与原生窗口（`egui` / `eframe`，它的 `Painter` 正好是这四样）。布局、transport、焦点与命令四处代码共用，测试也共用。
 
-浏览器那一半不用 `wasm-bindgen`：图和日志本来就是二进制的（`Graph::decode`、`journal::read`），页面只要能拿到一块字节、能按一个固定布局把它读成四种图元就够。所以画面以一条扁平缓冲区过界——两个 `f32` 是布局要的尺寸，之后每条命令一个字节的 kind，`score-deck` 的 `host_canvas` 负责编码，`crates/score-deck-wasm` 只负责导出（`deck_in` / `deck_open` / `deck_render` / `deck_len` / `deck_reload` / `deck_press` / `deck_cycle_layout` / `deck_table`），`web/deck.js` 只负责画与转发按键。编码是纯函数，所以原生 `cargo test` 就能断言「页面收到的图元与 `Record` 收到的一模一样」。
+浏览器那一半不用 `wasm-bindgen`：图和日志本来就是二进制的（`Graph::decode`、`journal::read`），页面只要能拿到一块字节、能按一个固定布局把它读成四种图元就够。所以画面以一条扁平缓冲区过界——两个 `f32` 是布局要的尺寸，之后每条命令一个字节的 kind，`score-deck` 的 `host_canvas` 负责编码，`crates/score-deck-wasm` 只负责导出（`deck_in` / `deck_open` / `deck_render` / `deck_len` / `deck_tail` / `deck_press` / `deck_cycle_layout` / `deck_table`），`web/deck.js` 只负责画与转发按键。编码是纯函数，所以原生 `cargo test` 就能断言「页面收到的图元与 `Record` 收到的一模一样」。
 
 导出必须写 `#[no_mangle]`，而工作区 `forbid(unsafe_code)`——所以 `score-deck-wasm` 是唯一不继承工作区 lint 的 crate，且它一行判断都没有：规则要在那儿出现，就该搬回 lib。
 
@@ -75,7 +75,7 @@ undo 靠值：图是值、有指纹，撤销就是留住上一个值；撤销之
 
 窗口拿的是通道（`--follow` 起一个线程，发火经 `std::sync::mpsc` 进来）；页面没有线程，也不需要——它按 `journal` 的规矩**重读那个文件**（`?follow=1&poll=250`），只把多出来的那几条交进去。
 
-两条路落在同一个规则上：`Deck::extend`（新的发火进末尾，播放头只在它本来就停在末尾时跟着走）与 `Deck::reload`（整份文件进来，只取已有条目之后的尾巴）。所以「谁在喂」不影响「读者看到什么」：被拨回去过的播放头在两条路上都不动。
+两条路落在同一个规则上：`Deck::extend`（新的发火进末尾，播放头只在它本来就停在末尾时跟着走）——窗口的线程与页面的计时器都调它，差别只在谁去读文件。读文件那一半是 `journal::Tail`：它记住自己读到哪、名字表到哪，一次轮询只解析新到的字节；文件被压实改写过就比之前短，那是 `Deck::replaced`，日志换掉、镜头与选择不动。所以「谁在喂」不影响「读者看到什么」：被拨回去过的播放头在两条路上都不动。
 
 ### 7.6 窗口是画框，镜头是相机，1:1 是上限
 
@@ -119,7 +119,7 @@ undo 靠值：图是值、有指纹，撤销就是留住上一个值；撤销之
 - 换布局：`a_layout_is_swappable_by_name`（两个布局画的是同一批节点、位置不同，`next()` 轮换回到起点）与 `the_field_is_the_same_every_time`（力布局无时钟无量随机数，两次一样）。
 - 画：`drawing_has_one_token_per_step_and_a_rail_that_returns`（圆角是弧、环有回轨、`x5` 在图上）、`the_svg_host_draws_the_same_picture_without_a_window`（同一份 `draw` 走进 SVG；无显示环境也能看）与 `the_canvas_gets_the_same_shapes_the_recorder_sees`（页面收到的图元与 `Record` 收到的逐条相同，尺寸是布局要的那个）。
 - 边界：GUI 依赖是 optional——`cargo tree -p score-core -e normal | rg eframe` 与 `-p score-cli` 都是空；`cargo test -p score-core -p score-cli` 不编译 eframe；`--workspace` 那层才带 `--features egui`。浏览器那一半是独立 crate，`cargo tree -p score-core` 与 `-p score-cli` 里没有它，`cargo test --workspace` 不编 wasm。
-- 页面看得到的三件（都在 `tests/deck.rs` 里，和浏览器探针一起）：`the_page_can_show_the_table_too`（`picture(deck, "table")` 与 `draw_table` 逐条相同、尺寸是 `table_size`、没有弧）、`a_reader_who_scrubbed_back_is_not_dragged_to_the_end`（`extend`：拨回去的播放头不动，停在末尾的跟着走）、`a_page_that_rereads_the_whole_journal_adds_only_the_tail`（`reload`：同一份文件不算新，长出来的只加尾巴）。
+- 页面看得到的三件（都在 `tests/deck.rs` 里，和浏览器探针一起）：`the_page_can_show_the_table_too`（`picture(deck, "table")` 与 `draw_table` 逐条相同、尺寸是 `table_size`、没有弧）、`a_reader_who_scrubbed_back_is_not_dragged_to_the_end`（`extend`：拨回去的播放头不动，停在末尾的跟着走）、`a_journal_that_was_rewritten_under_the_reader_is_the_log_now`（`replaced`：同一份日志不算新，被压实换过的则整份换掉，镜头与选择留下）。
 - 浏览器宿主看得到：`cargo build -p score-deck-wasm --target wasm32-unknown-unknown --release`，把 `score_deck_wasm.wasm`、`web/deck.html`、`web/deck.js` 与一份 `score compile` 出来的 `.scg`、一份 `score run --journal` 出来的日志放在一处，起静态服务，用 headless chromium 打开（探针在 scratch，不在仓里）：页面自称 `deck ok: N`、画布上非纸色像素上万、真 `keydown` 打开 `n`、回车后画面上出现 `draft: …`、外部再写几条发火后画面自己长（`?follow`）、`t` 出表（尺寸换成表的）、再按 `t` 回到原布局、`l` 换力场（画面指纹变了）、页面没有异常。
 
 这一条里写的四件——窗口、SVG、canvas、`n`/`e`——都在代码里，各自的验收在上面。实时跟随见「后果」。

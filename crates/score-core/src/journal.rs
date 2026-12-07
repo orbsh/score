@@ -10,6 +10,10 @@ use crate::value::{Value, json_string};
 pub const MAGIC: &[u8; 4] = b"SCRJ";
 pub const VERSION: u8 = 5;
 
+/// Magic, version, fingerprint, and one varint for "no inputs": the fewest bytes a
+/// header can be. Anything shorter is a file that is still being written.
+const MIN_HEADER: usize = 4 + 1 + 8 + 1;
+
 /// One thing a run leaves behind (ADR-0016). `Fired` is the ordinary case; the
 /// other three are why the item is not just an entry: a step can wait for an
 /// answer, and a value can leave the run without being delivered to a port.
@@ -577,6 +581,143 @@ pub fn read(bytes: &[u8]) -> Result<Journal, String> {
     })
 }
 
+/// What a poll of a journal that someone else is still writing turned up.
+#[derive(Debug)]
+pub enum Step {
+    /// Nothing new: no more bytes, or the last record is not finished yet.
+    Nothing,
+    /// The records that completed since the last poll.
+    More(Vec<Record>),
+    /// The file is not the one this tail was reading — a compaction replaced it with a
+    /// shorter one — so everything was read from the top again.
+    Replaced(Vec<Record>),
+}
+
+/// A reader for a journal that grows. It keeps its place, its interning table and what it
+/// has read so far, so a poll costs the bytes that arrived and not the whole file.
+///
+/// Two things are deliberately not errors here: a record that is still being written (the
+/// writer appends a whole record at a time, but the reader can look in the middle of that
+/// write) and a file that has been replaced. Both are what following a live run looks
+/// like, and both are answered by waiting or by starting again rather than by refusing.
+#[derive(Default)]
+pub struct Tail {
+    at: usize,
+    started: bool,
+    names: Vec<String>,
+    graph: Option<u64>,
+    inputs: BTreeMap<String, Value>,
+    records: Vec<Record>,
+}
+
+impl Tail {
+    pub fn new() -> Self {
+        Tail::default()
+    }
+
+    /// Bytes of the file already accounted for.
+    pub fn consumed(&self) -> usize {
+        self.at
+    }
+
+    /// Everything read so far, as the reader would have returned it.
+    pub fn journal(&self) -> Journal {
+        Journal {
+            graph: self.graph,
+            inputs: self.inputs.clone(),
+            records: self.records.clone(),
+        }
+    }
+
+    /// Read what arrived since the last call. The bytes can be the whole file each time —
+    /// that is what a poll of one file looks like — and only the new part is parsed.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<Step, String> {
+        // Shorter than what was read before: the file was rewritten under us. A
+        // compaction writes the newest snapshot and what follows it, so the only way back
+        // is to start at the top.
+        let replaced = bytes.len() < self.at;
+        if replaced {
+            *self = Tail::new();
+        }
+
+        if !self.started {
+            let mut r = In::new(bytes);
+            match r.header() {
+                Ok(()) => {}
+                Err(e) => {
+                    // A header that is not all there yet is not a bad journal.
+                    if bytes.len() < MIN_HEADER {
+                        return Ok(Step::Nothing);
+                    }
+                    return Err(e);
+                }
+            }
+            self.graph = r.graph;
+            self.inputs = r.inputs.clone();
+            self.names = r.names;
+            self.at = r.at;
+            self.started = true;
+        }
+
+        let mut fresh = Vec::new();
+        while self.at < bytes.len() {
+            let start = self.at;
+            let mut r = In::at(bytes, start);
+            r.names = std::mem::take(&mut self.names);
+            let len = match r.varint() {
+                Ok(n) => n as usize,
+                // The length itself is not all there yet.
+                Err(_) => {
+                    self.names = r.names;
+                    return Ok(Step::Nothing);
+                }
+            };
+            let end = r.at + len;
+            if end > bytes.len() || len < 4 {
+                self.names = r.names;
+                self.at = start;
+                if fresh.is_empty() {
+                    return Ok(Step::Nothing);
+                }
+                self.records.extend(fresh.iter().cloned());
+                return Ok(if replaced {
+                    Step::Replaced(fresh)
+                } else {
+                    Step::More(fresh)
+                });
+            }
+            let (body, sum) = bytes[r.at..end].split_at(len - 4);
+            let stored = u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]);
+            if digest(body) != stored {
+                self.names = r.names;
+                return Err(format!(
+                    "record at byte {start}: the record's bytes do not match the checksum written with them — something changed them after the run"
+                ));
+            }
+            let mut b = In::with_names(body, std::mem::take(&mut r.names));
+            let parsed = b.record();
+            self.names = b.names;
+            match parsed {
+                Ok(rec) => {
+                    fresh.push(rec);
+                    self.at = end;
+                }
+                Err(e) => return Err(format!("record at byte {start}: {e}")),
+            }
+        }
+        if fresh.is_empty() {
+            Ok(Step::Nothing)
+        } else {
+            self.records.extend(fresh.iter().cloned());
+            Ok(if replaced {
+                Step::Replaced(fresh)
+            } else {
+                Step::More(fresh)
+            })
+        }
+    }
+}
+
 struct In<'a> {
     buf: &'a [u8],
     at: usize,
@@ -590,6 +731,18 @@ impl<'a> In<'a> {
         In {
             buf,
             at: 0,
+            names: Vec::new(),
+            graph: None,
+            inputs: BTreeMap::new(),
+        }
+    }
+
+    /// A reader that starts `at` bytes in, with no names yet — what a tail needs when it
+    /// resumes in the middle of a file it has already read the header of.
+    fn at(buf: &'a [u8], at: usize) -> Self {
+        In {
+            buf,
+            at,
             names: Vec::new(),
             graph: None,
             inputs: BTreeMap::new(),

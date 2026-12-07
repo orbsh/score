@@ -183,16 +183,18 @@ impl Deck {
         self.entries.len() != before
     }
 
-    /// The log as it stands now: a page that re-read a journal being written hands
-    /// the whole file in, and only what is past the entries already here is new. A
-    /// journal only grows, so the prefix is the same log; a shorter file is one that
-    /// has not been written yet, and says nothing.
-    pub fn reload(&mut self, entries: Vec<Entry>) -> bool {
-        if entries.len() <= self.entries.len() {
+    /// The log was rewritten under the reader — a compaction kept only what a snapshot
+    /// did not already say — so this is the log now. The camera, the layout and the
+    /// selection stay: they are about where the reader is looking, not how long the log is.
+    pub fn replaced(&mut self, entries: Vec<Entry>) -> bool {
+        if entries.len() == self.entries.len() && entries == self.entries {
             return false;
         }
-        let have = self.entries.len();
-        self.extend(entries.into_iter().skip(have))
+        self.entries = entries;
+        if self.playhead > self.entries.len() {
+            self.playhead = self.entries.len();
+        }
+        true
     }
 
     /// The facts every layout reads: which steps ran, which arms did not, turns.

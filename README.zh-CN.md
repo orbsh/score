@@ -98,7 +98,7 @@ cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/su
 cargo build -p score-deck-wasm --target wasm32-unknown-unknown --release   # 浏览器宿主；wasm 与 web/ 放在一起就能打开
 ```
 
-`deck.html?graph=x.scg&journal=run.jrn` 打开一份日志；加 `&follow=1` 就按计时器重读它，别处正在跑的那一场会一边跑一边把画面填满。页面里同一套键都在（`t` 出表、`l` 换布局、`←` `→` 拨播放头），只是没有窗口那一层。
+`deck.html?graph=x.scg&journal=run.jrn` 打开一份日志；加 `&follow=1` 就从上次停下的地方接着读，别处正在跑的那一场会一边跑一边把画面填满，长日志的一次轮询只花它新长出的那点。桌面窗口也一样：`deck graph.scg --journal run.jrn --follow` 跟的是别的进程正在写的那份日志。页面里同一套键都在（`t` 出表、`l` 换布局、`←` `→` 拨播放头），只是没有窗口那一层。
 
 窗口里全键盘：`/` 找、`Tab` 落定、`r` 改名、`n` 建节点（打一行 `t = add(b: 3)`）、`e` 建边（过滤的是端口）、`l` 换布局、`←` `→` 拨播放头。编辑不拦检查：图在搭到一半时不合法是常态，检查器的话画在图上（`draft: …`），撤销是 `Ctrl+Z`。
 

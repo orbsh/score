@@ -98,7 +98,7 @@ cargo run -p score-deck --features egui --bin deck -- /tmp/sum.scg --svg /tmp/su
 cargo build -p score-deck-wasm --target wasm32-unknown-unknown --release   # the browser host; put the wasm beside web/ and open it
 ```
 
-`deck.html?graph=x.scg&journal=run.jrn` opens a log; `&follow=1` re-reads it on a timer, so a run being written elsewhere fills the picture as it goes. The page takes the same keys, minus the ones about a window: `t` for the table, `l` for the next layout, `←` `→` for the playhead.
+`deck.html?graph=x.scg&journal=run.jrn` opens a log; `&follow=1` reads it from where the last poll stopped, so a run being written elsewhere fills the picture as it goes and a long log costs a poll what it grew by. `deck graph.scg --journal run.jrn --follow` does the same in the desktop window, watching a journal another process writes. The page takes the same keys, minus the ones about a window: `t` for the table, `l` for the next layout, `←` `→` for the playhead.
 
 All keyboard, in the window: `/` find, `Tab` commit, `r` rename, `n` a new node (type one line: `t = add(b: 3)`), `e` a new edge (the filter offers ports), `l` the next layout, `←` `→` the playhead. An edit does not wait for the checker: a graph being built is invalid halfway through, so the checker's sentence is painted on the picture (`draft: …`), and `Ctrl+Z` is the undo.
 

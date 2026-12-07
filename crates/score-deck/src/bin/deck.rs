@@ -13,7 +13,7 @@ use score_deck::{Deck, host_egui::DeckApp};
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("usage: deck <graph.scg> [--journal FILE | --follow] [--svg FILE] [--layout NAME]");
+        eprintln!("usage: deck <graph.scg> [--journal FILE [--follow] | --follow] [--svg FILE] [--layout NAME]");
         std::process::exit(2);
     };
 
@@ -39,6 +39,14 @@ fn main() -> eframe::Result<()> {
 
     let mut following = None;
     let entries = match jpath {
+        // A journal another process is writing: the same window, filled as it arrives.
+        Some(p) if follow_it => {
+            following = Some(score_deck::follow::watch_journal(
+                &p,
+                std::time::Duration::from_millis(100),
+            ));
+            Vec::new()
+        }
         Some(p) => {
             let raw = std::fs::read(&p).expect("read the journal");
             let j = journal::read(&raw).expect("decode the journal");
