@@ -201,32 +201,24 @@ impl Deck {
     }
 
     /// A layout by name, built against this deck's log.
-    /// Put the camera on what the search found. A filter that leaves four nodes scattered
-    /// over a wide page has done half a job if you still have to hunt for them, and this
-    /// is the half the camera can do: fit their box, no larger than 1:1, with a margin so
-    /// they are not against the edge.
+    /// Put the camera on the nodes a search found. A filter that leaves four nodes
+    /// scattered over a wide page has done half a job if you still have to hunt for
+    /// them, and this is the half the camera can do: fit their box, no larger than 1:1,
+    /// with a margin so they are not against the edge.
     ///
-    /// Returns whether the view moved — `false` when there is no window, nothing found,
-    /// or the layout does not draw the node (a log with only unused nodes, say).
-    pub fn fit_to_selection(&mut self, name: &str) -> bool {
+    /// Returns whether the view moved — `false` when there is no window, nothing named,
+    /// or the layout does not draw those nodes.
+    pub fn fit_to_nodes(&mut self, name: &str, nodes: &[String]) -> bool {
         let Some((vw, vh)) = self.viewport else {
             return false;
         };
-        let wanted: Vec<&str> = self
-            .hits
-            .iter()
-            .filter_map(|h| match h {
-                Selection::Node(n) => Some(n.as_str()),
-                _ => None,
-            })
-            .collect();
-        if wanted.is_empty() {
+        if nodes.is_empty() {
             return false;
         }
         let l = self.layout(name);
         let mut box_: Option<crate::painter::Rect> = None;
         for place in l.places() {
-            if wanted.iter().any(|w| *w == place.node) {
+            if nodes.iter().any(|n| *n == place.node) {
                 box_ = Some(match box_ {
                     Some(b) => b.union(place.rect),
                     None => place.rect,
@@ -237,9 +229,30 @@ impl Deck {
             return false;
         };
         const AIR: f32 = 24.0;
-        let padded = crate::painter::Rect::new(b.x - AIR, b.y - AIR, b.w + AIR * 2.0, b.h + AIR * 2.0);
+        let padded =
+            crate::painter::Rect::new(b.x - AIR, b.y - AIR, b.w + AIR * 2.0, b.h + AIR * 2.0);
         self.view = crate::view::View::fit(padded, (vw, vh));
         true
+    }
+
+    /// The same for whatever the deck is currently pointing at. Committing a search
+    /// clears `hits` (the box closed), so the selection is the fallback: after a commit
+    /// the two mean the same thing, and the caller does not have to know which it caught.
+    pub fn fit_to_selection(&mut self, name: &str) -> bool {
+        let mut nodes: Vec<String> = self
+            .hits
+            .iter()
+            .filter_map(|h| match h {
+                Selection::Node(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        if nodes.is_empty() {
+            if let Some(Selection::Node(n)) = &self.selection {
+                nodes.push(n.clone());
+            }
+        }
+        self.fit_to_nodes(name, &nodes)
     }
 
     pub fn layout(&self, name: &str) -> Box<dyn crate::layouts::DeckLayout> {

@@ -226,8 +226,19 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
             // moves to the box the matches occupy, which is what makes a filter useful
             // on a page too big to read at once.
             let searching = deck.query.is_some();
+            // The hits go away with the box that held them, so they are taken first.
+            let found: Vec<String> = deck
+                .hits
+                .iter()
+                .filter_map(|h| match h {
+                    score_deck::deck::Selection::Node(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
             let changed = deck.handle(cmd);
-            let fitted = searching && deck.query.is_none() && deck.fit_to_selection(view_name());
+            let fitted = searching
+                && deck.query.is_none()
+                && deck.fit_to_nodes(view_name(), &found);
             return i32::from(changed || fitted);
         }
         let Ok(c) = char::try_from(code) else {

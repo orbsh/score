@@ -18,6 +18,10 @@ const graphURL = params.get("graph") || "ring.scg";
 const journalURL = params.get("journal") || "run.jrn";
 const follow = params.has("follow");
 const poll = Number(params.get("poll") || 250);
+/// `?try=wheel|search|fit`: a scripted interaction, for a probe with no hands. The page
+/// dispatches the same events a person would and then says what the picture did, so a
+/// headless run can read it from the title without a debugging socket.
+const attempt = params.get("try");
 
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
@@ -89,6 +93,26 @@ async function start() {
   draw();
   what.textContent = graphURL;
   document.title = "deck ok: " + window.__commands;
+
+  if (attempt) {
+    const ink = () => window.__ink ?? -1;
+    const before = ink();
+    if (attempt === "wheel") {
+      // The same event the wheel listener takes; a synthetic one has no pointer, so it
+      // zooms about the top-left, which is still the camera's path.
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, clientX: 0, clientY: 0 }));
+    } else if (attempt === "out") {
+      // Zooming out is the direction this tool offers: 1:1 is the ceiling, and a large
+      // picture is read as an outline first.
+      window.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, clientX: 0, clientY: 0 }));
+    } else if (attempt === "search") {
+      for (const ch of "/total") window.__press(ch.codePointAt(0));
+      window.__press(13);
+    } else if (attempt === "fit") {
+      window.__fit();
+    }
+    document.title = `try ${attempt}: ink ${before} -> ${ink()}, commands ${window.__commands}`;
+  }
 }
 
 // One command, in the layout `score_deck::host_canvas` writes:

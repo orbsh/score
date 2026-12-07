@@ -781,3 +781,29 @@ fn finishing_a_search_puts_the_camera_on_what_it_found() {
     assert!(!d.fit_to_selection("railroad"));
     assert_eq!(d.view, settled, "no hits, no move");
 }
+
+/// Committing a search CLEARS `hits` — the box that held them is gone — so a camera that
+/// only read `hits` never moved. This is the state the page is in when it asks: nothing
+/// in `hits`, the match in `selection`.
+#[test]
+fn the_camera_fits_what_a_closed_search_selected() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    d.viewport = Some((900.0, 600.0));
+    let before = d.view;
+    d.hits.clear();
+    d.selection = Some(score_deck::deck::Selection::Node("print_1".into()));
+
+    assert!(d.fit_to_selection("railroad"), "the selection is enough to fit");
+    assert_ne!(d.view, before);
+    let place = d
+        .layout("railroad")
+        .places()
+        .iter()
+        .find(|p| p.node == "print_1")
+        .expect("the token is drawn")
+        .rect
+        .center();
+    let at = d.view.to_screen(place);
+    assert!((0.0..=900.0).contains(&at.x), "{at:?}");
+}
