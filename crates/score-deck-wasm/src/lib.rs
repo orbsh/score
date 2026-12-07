@@ -125,10 +125,7 @@ pub extern "C" fn deck_fit(width: f32, height: f32) -> i32 {
             return 0;
         };
         deck.viewport = Some((width, height));
-        let (w, h) = deck.layout(name).size();
-        let inside = score_deck::painter::Rect::new(0.0, 0.0, w, h);
-        deck.view = score_deck::view::View::fit(inside, (width, height));
-        1
+        i32::from(deck.fit_page(name))
     })
 }
 
@@ -151,12 +148,23 @@ pub extern "C" fn deck_zoom_at(factor: f32, x: f32, y: f32) -> i32 {
 /// The canvas the page should be: the window it was told about, or the page itself when
 /// nobody said. Read after `deck_fit`; the same two numbers the picture buffer starts with.
 #[unsafe(no_mangle)]
-pub extern "C" fn deck_cycle_layout() -> i32 {
-    // Two statements, not one: `*v.borrow_mut() = (*v.borrow() + 1)` holds the
-    // mutable borrow while it reads, and a `RefCell` says so by panicking.
+/// The layout switch itself, on a deck the caller already holds: two statements, not one,
+/// because `*v.borrow_mut() = (*v.borrow() + 1)` holds the mutable borrow while it reads.
+/// The other diagram is a different size, so the camera it had was framed for a page that
+/// is no longer there — re-frame, or half the new one sits off screen.
+fn cycle_layout_in(deck: &mut Deck) -> i32 {
     let (now, table) = VIEW.with(|v| *v.borrow());
     VIEW.with(|v| *v.borrow_mut() = ((now + 1) % VIEWS.len(), table));
+    deck.fit_page(view_name());
     1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_cycle_layout() -> i32 {
+    DECK.with(|d| match d.borrow_mut().as_mut() {
+        Some(deck) => cycle_layout_in(deck),
+        None => 0,
+    })
 }
 
 /// `t`: the table is the other question about the same log, so it is a switch, not a
@@ -260,7 +268,7 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
             // The two switches a host owns: `l` the layout, `t` the table
             // (ADR-0002 §3.1, §8). Both are the wasm host's state, not the deck's.
             if c == 'l' {
-                return deck_cycle_layout();
+                return cycle_layout_in(deck);
             }
             if c == 't' {
                 return deck_table();
@@ -273,6 +281,18 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
 /// Why the last `deck_open` failed, if it did.
 /// The camera's scale, for a probe: the page has no other way to see whether a wheel or
 /// a search moved the view.
+/// Which layout the page is showing — `railroad` or `force`, or `table` — for a probe that
+/// has to name what it just switched to.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_layout() -> *const u8 {
+    let name = view_name();
+    let mut out = name.as_bytes().to_vec();
+    out.push(0);
+    let ptr = out.as_ptr();
+    std::mem::forget(out);
+    ptr
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn deck_scale() -> f32 {
     DECK.with(|d| d.borrow().as_ref().map(|d| d.view.scale).unwrap_or(-1.0))

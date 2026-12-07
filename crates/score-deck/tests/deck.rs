@@ -924,3 +924,27 @@ fn the_window_tells_the_deck_its_room_and_a_change_refits() {
         d.view.scale
     );
 }
+
+/// Panning away and then asking for the whole page gets the whole page back — and that is
+/// not the same thing as the window telling the deck its size, because the size did not
+/// change. A layout switch is the case that needs it: the other diagram is a different
+/// size, so the camera from the first one frames a page that is no longer there.
+#[test]
+fn fitting_the_page_is_not_the_same_as_a_resize() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    assert!(d.sized("railroad", (900.0, 600.0)));
+    let framed = d.view;
+
+    d.view.zoom_about(score_deck::painter::Point::new(10.0, 10.0), 0.5);
+    assert_ne!(d.view, framed, "the camera moved");
+    assert!(!d.sized("railroad", (900.0, 600.0)), "the size did not change");
+
+    assert!(d.fit_page("railroad"), "asking for the page works anyway");
+    assert_eq!(d.view, framed, "and it is the same frame as before");
+
+    // Without a window there is nothing to fit into, and it says so.
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    assert!(!d.fit_page("railroad"));
+}

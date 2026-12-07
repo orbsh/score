@@ -213,6 +213,16 @@ impl Deck {
             return false;
         }
         self.viewport = Some(viewport);
+        self.fit_page(name)
+    }
+
+    /// Frame the whole page in whatever room the window gave. This is what "show me all of
+    /// it" means — after a search, after a pan, and after a layout change, where the new
+    /// diagram is a different size and the old camera would leave half of it off screen.
+    pub fn fit_page(&mut self, name: &str) -> bool {
+        let Some(viewport) = self.viewport else {
+            return false;
+        };
         let (w, h) = self.layout(name).size();
         self.view = crate::view::View::fit(crate::painter::Rect::new(0.0, 0.0, w, h), viewport);
         true

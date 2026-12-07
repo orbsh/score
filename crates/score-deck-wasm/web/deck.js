@@ -134,6 +134,15 @@ async function start() {
     } else if (attempt === "search") {
       for (const ch of "/total") window.__press(ch.codePointAt(0));
       window.__press(13);
+    } else if (attempt === "layout") {
+      // `l` is the layout key: the other diagram is a different size, so the camera has to
+      // move with it or half of it is off screen.
+      window.__press("l".codePointAt(0));
+      const p = ex.deck_layout();
+      const m = mem();
+      let end = p;
+      while (m[end] !== 0) end++;
+      note = `layout ${new TextDecoder().decode(m.slice(p, end))}`;
     } else if (attempt === "fit") {
       window.__fit();
     }
