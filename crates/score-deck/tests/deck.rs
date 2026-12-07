@@ -807,3 +807,39 @@ fn the_camera_fits_what_a_closed_search_selected() {
     let at = d.view.to_screen(place);
     assert!((0.0..=900.0).contains(&at.x), "{at:?}");
 }
+
+/// A wheel is a zoom about the pointer: the page point under it must not move, or the
+/// picture slides out from under the hand. The limits live in `View`, so a host cannot
+/// offer a zoom the camera does not have.
+#[test]
+fn a_zoom_holds_the_point_under_the_pointer_still() {
+    use score_deck::painter::{Point, Rect};
+    use score_deck::view::View;
+
+    let mut v = View::fit(Rect::new(0.0, 0.0, 494.0, 56.0), (900.0, 600.0));
+    assert_eq!(v.scale, 1.0, "the page fits, so 1:1");
+    let anchor = Point::new(300.0, 200.0);
+    let was = v.to_page(anchor);
+
+    v.zoom_about(anchor, 0.5);
+    assert!((v.scale - 0.5).abs() < 1e-6, "{}", v.scale);
+    let now = v.to_page(anchor);
+    assert!(
+        (now.x - was.x).abs() < 0.01 && (now.y - was.y).abs() < 0.01,
+        "the page point under the pointer moved: {was:?} -> {now:?}"
+    );
+
+    // 1:1 is a ceiling: from 0.5, asking for eight times lands on 1.0 and stops there.
+    v.zoom_about(anchor, 8.0);
+    assert_eq!(v.scale, 1.0, "no zoom in past 1:1");
+    let back = v.to_page(anchor);
+    assert!(
+        (back.x - was.x).abs() < 0.01 && (back.y - was.y).abs() < 0.01,
+        "the anchor holds on the way back too: {was:?} -> {back:?}"
+    );
+
+    // At 1:1 a zoom in is exactly nothing.
+    let held = v;
+    v.zoom_about(anchor, 4.0);
+    assert_eq!(v, held, "asking for more than 1:1 changes nothing when already there");
+}

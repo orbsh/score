@@ -143,10 +143,7 @@ pub extern "C" fn deck_zoom_at(factor: f32, x: f32, y: f32) -> i32 {
         let Some(deck) = d.as_mut() else {
             return 0;
         };
-        let under = deck.view.to_page(Point::new(x, y));
-        let scale = (deck.view.scale * factor).clamp(0.02, 1.0);
-        deck.view.scale = scale;
-        deck.view.origin = Point::new(under.x - x / scale, under.y - y / scale);
+        deck.view.zoom_about(Point::new(x, y), factor);
         1
     })
 }

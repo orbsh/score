@@ -43,6 +43,19 @@ impl View {
         )
     }
 
+    /// Zoom about a screen point: the page point under it stays where it is. The
+    /// limits live here, not in a host — a host that multiplies the scale itself can
+    /// offer a zoom this camera does not have, and then its pointer maths drifts from
+    /// the picture.
+    pub fn zoom_about(&mut self, anchor: Point, factor: f32) {
+        let under = self.to_page(anchor);
+        self.scale = (self.scale * factor).clamp(0.02, 1.0);
+        self.origin = Point::new(
+            under.x - anchor.x / self.scale,
+            under.y - anchor.y / self.scale,
+        );
+    }
+
     /// The camera that shows `inside` in a `viewport`, centred, no larger than 1:1.
     /// This is what a window does on open, and what a filter result will ask for.
     pub fn fit(inside: Rect, viewport: (f32, f32)) -> Self {

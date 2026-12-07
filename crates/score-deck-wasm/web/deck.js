@@ -98,8 +98,17 @@ async function start() {
     const ink = () => window.__ink ?? -1;
     const cam = () =>
       `${ex.deck_scale().toFixed(3)}@${ex.deck_origin(0).toFixed(0)},${ex.deck_origin(1).toFixed(0)}`;
+    // The page point under a screen point: what a zoom about that point must hold still.
+    // `View` keeps the origin in PAGE units (the page point at screen 0,0), so the page
+    // point under a screen point is `screen / scale + origin` — not the inverse.
+    const under = (x, y) => [
+      x / ex.deck_scale() + ex.deck_origin(0),
+      y / ex.deck_scale() + ex.deck_origin(1),
+    ];
+    const pair = (p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
     const before = ink();
     const camBefore = cam();
+    let note = "";
     if (attempt === "wheel") {
       // The same event the wheel listener takes; a synthetic one has no pointer, so it
       // zooms about the top-left, which is still the camera's path.
@@ -108,14 +117,29 @@ async function start() {
       // Zooming out is the direction this tool offers: 1:1 is the ceiling, and a large
       // picture is read as an outline first.
       window.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, clientX: 0, clientY: 0 }));
+    } else if (attempt === "anchor") {
+      // Zoom about a point that is not the origin: the picture under it must not move.
+      const a = [300, 200];
+      const was = under(a[0], a[1]);
+      window.__zoom(0.6, a[0], a[1]);
+      const now = under(a[0], a[1]);
+      note = `under(${a}) ${pair(was)} -> ${pair(now)}`;
+    } else if (attempt === "listener") {
+      // A wheel sent at the canvas, to prove the listener is wired to the pointer at all.
+      const s0 = ex.deck_scale();
+      canvas.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 240, clientX: 120, clientY: 90, bubbles: true }),
+      );
+      note = `listener ${s0.toFixed(3)} -> ${ex.deck_scale().toFixed(3)}`;
     } else if (attempt === "search") {
       for (const ch of "/total") window.__press(ch.codePointAt(0));
       window.__press(13);
     } else if (attempt === "fit") {
       window.__fit();
     }
-    document.title = `try ${attempt}: ink ${before} -> ${ink()}, camera ${camBefore} -> ${cam()}, commands ${window.__commands}`;
+    document.title = `try ${attempt}: ink ${before} -> ${ink()}, camera ${camBefore} -> ${cam()}${note ? ", " + note : ""}`;
   }
+
 }
 
 // One command, in the layout `score_deck::host_canvas` writes:
