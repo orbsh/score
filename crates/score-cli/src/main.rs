@@ -470,9 +470,11 @@ fn main() -> ExitCode {
             let mut seq_base = 0usize;
             if let Some(path) = &resume {
                 // Read through the recorder, not around it: a journal is whatever
-                // a backend hands back, and the file is today's only backend.
+                // a backend hands back, and the file is today's only backend. From the
+                // newest snapshot on — a snapshot supersedes what is before it, so
+                // replaying a rotated run does not mean reading every segment.
                 let mut from = journal::File::read(path);
-                let loaded = match from.load() {
+                let loaded = match from.load_from(usize::MAX) {
                     Ok(Some(v)) => v,
                     Ok(None) => {
                         eprintln!("bad journal {path}: it is empty");

@@ -477,6 +477,31 @@ pub struct Journal {
     pub records: Vec<Record>,
 }
 
+impl Journal {
+    /// The shortest form of this journal that still says the same thing: the newest
+    /// `From` at or before `seq`, and everything after it. A snapshot supersedes every
+    /// record before it — `rebuild` replaces the state when it meets one — so dropping
+    /// that prefix changes nothing a reader can observe. This is what a backend with
+    /// segments skips instead of reading, and why `--resume` need not replay a long run
+    /// from its first firing.
+    ///
+    /// `usize::MAX` means "the newest snapshot there is".
+    pub fn from_seq(&self, seq: usize) -> Journal {
+        let start = self
+            .records
+            .iter()
+            .rposition(|r| matches!(r, Record::From(_)) && r.seq() <= seq);
+        Journal {
+            graph: self.graph,
+            inputs: self.inputs.clone(),
+            records: match start {
+                Some(i) => self.records[i..].to_vec(),
+                None => self.records.clone(),
+            },
+        }
+    }
+}
+
 /// The reader. A journal is `MAGIC, version, fingerprint, inputs`, then one
 /// record per firing. A record says its own length, so a cut inside one is a cut
 /// firing — refused by name — rather than a run that is quietly shorter. A file
@@ -1419,6 +1444,16 @@ pub trait Recorder {
 
     /// Everything saved so far, or `None` when this recorder keeps nothing.
     fn load(&mut self) -> Result<Option<Journal>, String>;
+
+    /// Everything from the newest snapshot at or before `seq`, to the end.
+    ///
+    /// The point of this method is to NOT read what a snapshot already covers: a backend
+    /// that keeps segments should override it and skip the files before that one. The
+    /// default reads everything and trims, which is right for one file and gives every
+    /// implementation the same answer.
+    fn load_from(&mut self, seq: usize) -> Result<Option<Journal>, String> {
+        Ok(self.load()?.map(|j| j.from_seq(seq)))
+    }
 }
 
 /// The file backend: the binary record this tool reads and writes.

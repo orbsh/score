@@ -616,3 +616,70 @@ fn a_snapshot_keeps_a_step_that_is_waiting() {
     );
     assert!(run.suspended.is_empty());
 }
+
+/// A snapshot supersedes every record before it, so a reader that starts from it sees the
+/// same run without the prefix — that is what makes a rotated journal cheap to resume and
+/// what a segment backend is allowed to skip.
+#[test]
+fn a_snapshot_supersedes_the_records_before_it() {
+    // A program that fires a few times, so there are records to cut between.
+    let g = sum();
+    let methods = score_core::Methods::std();
+    let mut all: Vec<journal::Record> = Vec::new();
+    let whole = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(methods.clone()),
+        0,
+    )
+    .expect("an instance");
+    whole
+        .run(false, Some(&mut |r: &journal::Record| all.push(r.clone())))
+        .expect("the run");
+    assert!(all.len() >= 3, "enough records to cut: {}", all.len());
+
+    // The same program stopped after two firings, and its state as a `From` record.
+    let mut part = exec::Instance::new(
+        std::sync::Arc::new(g.clone()),
+        &BTreeMap::new(),
+        std::sync::Arc::new(methods.clone()),
+        0,
+    )
+    .expect("an instance");
+    part.run_at_most(Some(2), false, &mut |_| {}).expect("two firings");
+    let snap = part.snapshot().expect("the frame is the whole state");
+    let cut_at = snap.seq;
+
+    let mut rotated = all[..2].to_vec();
+    rotated.push(journal::Record::From(snap));
+    rotated.extend_from_slice(&all[2..]);
+    let j = journal::Journal {
+        graph: None,
+        inputs: BTreeMap::new(),
+        records: rotated.clone(),
+    };
+
+    // From the newest snapshot: it comes first, and nothing before it survives.
+    let trimmed = j.from_seq(usize::MAX);
+    assert!(matches!(trimmed.records[0], journal::Record::From(_)));
+    assert_eq!(trimmed.records, rotated[2..].to_vec(), "the two before it are gone");
+    assert_eq!(trimmed.records[0].seq(), cut_at);
+
+    // Asked for a point before that snapshot, nothing is dropped: those records are what
+    // gets a reader there.
+    assert_eq!(j.from_seq(0).records.len(), rotated.len());
+
+    // And the recorder's default (one file, read then trim) says the same thing.
+    let dir = std::env::temp_dir().join(format!("snapseq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a dir");
+    let path = dir.join("cut.scj");
+    let bytes = journal::write_with(0, &BTreeMap::new(), &rotated);
+    std::fs::write(&path, &bytes).expect("write");
+    let mut from = journal::File::read(path.to_str().expect("path"));
+    let loaded = from
+        .load_from(usize::MAX)
+        .expect("a read")
+        .expect("a journal");
+    assert_eq!(loaded.records, trimmed.records, "load_from trims the same way");
+    std::fs::remove_dir_all(&dir).ok();
+}

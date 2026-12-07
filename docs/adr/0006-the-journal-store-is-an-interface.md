@@ -20,6 +20,9 @@ pub trait Recorder {
     fn save(&mut self, records: &[Record]) -> Result<(), String>;
     /// 存到此刻的全部；`None` 表示这个记录器什么都没留。
     fn load(&mut self) -> Result<Option<Journal>, String>;
+    // `load_from(seq)`: 从 seq 之前最近的那个快照起，到末尾。默认实现读整份再裁剪，
+    // 分段后端可以覆写它、跳过前面几段。
+    fn load_from(&mut self, seq: usize) -> Result<Option<Journal>, String> { … }
 }
 ```
 
@@ -53,7 +56,8 @@ pub trait Recorder {
 - 「逐条落盘」与「崩溃可救」是同一个改动，已落地：`claim`/`submit` 把每条 entry 直接交给 sink，记录器当场追加。读侧同样走接口——命令行的 `--resume` 用 `journal::File::read`（只读，不建不截断）调 `Recorder::load`，不再绕过它直接读字节。
 - `fsync` 按时间窗而不是按批发：`sync_all` 在这块盘上约 375µs，对「一个阶段只发一次 `lit`」的运行等于把 run 的成本翻倍（21 条的 `sundry`：2.8ms → 11.3ms）。取 50ms 的窗口——写过的批先进页缓存（进程被杀一条不丢），最多每 50ms 强制落盘一次（`SYNC_EVERY`），实测回到 3.2ms。整机掉电最多丢最后 50ms 的发火，这是明写的取舍。
 - 分段与快照把「日志能有多长」从一次 run 里拿掉了：`--rotate <bytes>` 每段独立可续，续跑读最后一段就够。代价是每个段界多写一份状态，而状态里最贵的是队列——一个 `collect` 压着半批值时，那半批会跟着快照走。
-- 后端的差异只体现在追加与整份读回的成本上；语义（顺序、指纹、版本）由接口与测试钉住。判据里原有一条「按 seq 读回任一前缀」删了：`resume` 必须重放全部条目，没有任何消费方要前缀读，留着是空承诺（`load` 交回整份，`File` 也是整份 `fs::read`）。
+- 后端的差异只体现在追加与读回的成本上；语义（顺序、指纹、版本）由接口与测试钉住。判据里原有一条「按 seq 读回任一前缀」删了：没有任何消费方要「历史某一刻的状态」，留着是空承诺。
+- **2026-12-04 补一条**：删掉的是「任意前缀」，补上的是「不必重放快照之前的」。`Recorder::load_from(seq)` 交回从 seq 之前最近那个 `From` 起、到末尾的部分——快照替代它之前的一切（`rebuild` 见到它就替换状态），所以裁掉的是读者观察不到的。`Journal::from_seq` 是这条语义本身，默认实现「读整份再裁剪」对单文件成立；分段后端覆写它、跳过前面的段，才是这个方法的用处。命令行的 `--resume` 已经走它（`usize::MAX` = 最新的那个快照）。守它的是 `a_snapshot_supersedes_the_records_before_it`（裁剪后的记录就是快照之后那一段；问的 seq 在快照之前则一条不丢；`File::read` 的 `load_from` 与 `Journal::from_seq` 同一答案）。
 
 ## 不做
 
