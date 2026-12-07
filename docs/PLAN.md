@@ -204,7 +204,7 @@
 - [ ] 桌面应用的窗口自适应：`host_egui` 已交出自己的画布尺寸、尺寸变了重新 fit，但 eframe 驱动不了测试，等一次人工开窗确认。
 - [x] 滚轮以指针为锚：`View::zoom_about` 收进相机并单测（锚点不动、1:1 封顶），浏览器 `?try=anchor` 在 900×600 与 200×150 下指针下的页面点都不动（97.0,-28.5 保持不变）；`?try=listener` 证实时事件通路（0.606→0.332）。
 - [x] 回轨不切干线、不穿 token：坐标实测回轨在 x 217 离开该行、y 64 从下方绕回 x 173，该行上的每段横线都落在 token 之间的空档；`no_wire_is_drawn_through_a_token` 钉住它（并用一条假线反证会红）。原「交叠」是读截图读错的，`rr` 的 junction 不用动。
-- [ ] 语料里的两处差异要不要修：`bound` 在 CLI 下以 `no method \`recall\`` 失败（CLI 只带 `std` 与 `rand`，是真实行为），`roll` 用 `rand` 不可复现（22 vs 14）——是行为还是缺陷，待裁决。
+- [x] 语料两处不是缺陷：`bound` 记成 `expected-failure`（CLI 只有 `std`+`rand`+`ask`，它演示的被拒调用本来就该被拒）；`roll` 记成 `host-state`——已掷的值在日志里不会被重掷，只有恢复**之后**的掷从新生成器开始。`score run --seed <n>` 让直跑可复现（ADR-0006 §语料扫查）。
 
 ## 未实施
 

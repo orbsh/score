@@ -18,6 +18,23 @@ INPUTS = {
     "purchase": ['purchase={"sku":"a","qty":3,"buyer":{"name":"ann","vip":true}}'],
 }
 
+# A run that uses `rand` is only comparable when the sequence starts in the same place;
+# the CLI takes the seed from the driver, so every run here gets the same one. It changes
+# nothing for programs that never touch `rand`.
+SEED = ["--seed", "7"]
+
+# `bound` is a method-table example: it names `recall`, which only a host layer provides.
+# The CLI's stack is `std` + `rand` + `ask`, so this one refusing is the CLI being honest —
+# asserted below as an expected failure rather than counted as a defect.
+EXPECTED_FAIL = {"bound": "no method `recall`"}
+
+# `roll` shows the other half of the same fact. What the example promises holds: a value
+# that already fired is in the journal and is not re-rolled on replay. What cannot hold is
+# a draw that happens AFTER a resume matching the uninterrupted run — the generator lives
+# in the host's `rand` collection, is not journaled, and starts again from the seed. `--seed`
+# makes a straight run repeatable; it cannot make a stepped run equal to it.
+HOST_STATE = {"roll": "the rand generator is the host's: a draw after a resume starts from the seed again"}
+
 CLI_LINES = re.compile(r"^(journal:|resume:|ok \(|stopped \(|paused \(|suspended:|yield:|trace:)")
 
 
@@ -34,10 +51,13 @@ def sweep_one(path, tmp):
         if os.path.exists(stale):
             os.remove(stale)
 
-    ins = [x for pair in INPUTS.get(name, []) for x in ("--in", pair)]
+    ins = [x for pair in INPUTS.get(name, []) for x in ("--in", pair)] + SEED
     rc, straight, _, err = run(["run", str(path), "--journal", j] + ins)
     if rc != 0:
-        return {"name": name, "status": "run-failed", "detail": (err or "").strip()[:200]}
+        detail = (err or "").strip()
+        if name in EXPECTED_FAIL and EXPECTED_FAIL[name] in detail:
+            return {"name": name, "status": "expected-failure", "detail": EXPECTED_FAIL[name]}
+        return {"name": name, "status": "run-failed", "detail": detail[:200]}
 
     # a journal that was never asked to stop is a complete run: resuming it must do nothing
     rc2, resumed, raw, err2 = run(["run", str(path), "--resume", j] + ins)
@@ -65,9 +85,17 @@ def sweep_one(path, tmp):
 
     stepped = "\n".join(p for p in pieces if p)
     same = stepped == straight
+    if not same and name in HOST_STATE:
+        status = "host-state"
+    elif same and complete_ok:
+        status = "ok"
+    elif same:
+        status = "complete-journal-left-work"
+    else:
+        status = "differs"
     return {
         "name": name,
-        "status": "ok" if same and complete_ok else ("differs" if not same else "complete-journal-left-work"),
+        "status": status,
         "rounds": rounds,
         "straight": straight,
         "stepped": stepped,
@@ -82,7 +110,12 @@ def main():
     for p in paths:
         r = sweep_one(p, tmp)
         rows.append(r)
-        mark = {"ok": ".", "differs": "D", "complete-journal-left-work": "L"}.get(r["status"], "!")
+        mark = {
+            "ok": ".",
+            "differs": "D",
+            "host-state": "H",
+            "complete-journal-left-work": "L",
+        }.get(r["status"], "!")
         print(mark, r["name"], r.get("rounds", ""), flush=True)
     shutil.rmtree(tmp, ignore_errors=True)
 
