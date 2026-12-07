@@ -1,6 +1,6 @@
 # PLAN：这张图现在是什么，还差什么
 
-设计与动机在 [ideas/](ideas/README.md)，裁决在 [adr/](adr/README.md)；这个文件记实施终态——已经是什么、还没有什么。写法上的规矩：记当前事实，过时的删掉而不是在后面补一句修正；两遍检查能拦下的错误，不该留到运行期。
+设计与动机在 [ideas/](ideas/README.md)，裁决在 [adr/](adr/README.md)；这个文件记实施终态——已经是什么、还没有什么。写法上的规矩：记当前事实，过时的删掉而不是在后面补一句修正；两遍检查能拦下的错误，不该留到运行期。「推进队列」那一节是唯一的例外：它是索引与勾选，随推进更新。
 
 ## 原则
 
@@ -190,6 +190,21 @@
 
 - **`fold` 的体对不上累加器、`group_by` 的元素类型，两处「声明了却没兑现」**：`ops::body_type("fold")` 说的是 `T`（累加器的那个类型），但 `validate` 那条检查跳过了含变量的要求——变量要先有 env 才能变具体，而 env 只有实参给得出。现在 `types::body_want` 先把节点自己的实参按表绑一遍（`bind_vars`）、再 `subst`：`fold(acc: 0, f: 把 Int 累成 Text 的体)` 在读程序时报 `` `t` (fold) needs a body that leaves Int, and `joins` leaves Text ``，与 `filter` 那条同一个句子、同一处检查。绑不出来的仍是 `Dyn`，`Dyn` 不向体提任何要求——这是「只有值才能揭穿」那一类留下的口子，不是遗漏。`group_by` 同批改表：`List<T> → List<Record>`（每条带 key 与 items，元素类型来自接到的列表），原先 `List<Dyn>` 让它后面接的 def 一律绑不上 `T`。守它的是 `what_a_container_s_body_leaves_is_read_before_the_run` 里 fold 那一段与 `group_by` 两段（`groups` 的类型等于 `List<Record>`、`map(f: 读组的 def)` 照旧得到 `List<Int>`）。
 - **台账改到终态**：`docs/PLAN.md` 的现状段（`Ty` 的清单、`get` 读 record、空表、`map`/`group_by` 的类型、和类型的消费方式、前向引用那一条）原先还写着 `Any`、`match`、以及「`map` 的类型写进 `node_tys`」，与代码不符；这批一句句改成终态（`Dyn`、`Var(name)`、`|=` 分派、表里 `T`/`U`）。台账段里的 `Any` 是当时修了什么，不动。
+
+## 推进队列
+
+推进时在这里记账：一行一件事，`[x]` 是做完的（行内留着它是怎么验的），`[ ]` 是还没做的。细节不写在这一节——写进 ADR、ideas 或下面「未实施」的正文。推进即提交：一个主题做完就提交推送，这里的勾选与新增是推进的一部分，不必请示。
+
+- [x] 相机与 1:1 上限：`view::View`、`view::Scaled` 包在 painter 出口、`hit_in` 走同一变换（ADR-0002 §7.6）。
+- [x] 窄窗口不再压缩而是折行：`build_in` 收视口，`railroad::wrap` 按 token 切行（`d14b7e2`）。
+- [x] `force` 把窗口当房间、页面不再给自己塞留白（`c5d6044`）。
+- [x] 提交搜索后镜头落到命中处（`fit_to_nodes`；提交会清空 `hits`，所以先取快照，`94b9560`）。
+- [x] 预算停在相位之间、日志是完整运行的前缀（`a772a18`）。
+- [x] 语料扫查：47 例中 43 例逐相拼回与直跑逐字节一致，四个差异记在 ADR-0006「语料扫查」。
+- [ ] 桌面应用的窗口自适应：`host_egui` 已交出自己的画布尺寸、尺寸变了重新 fit，但 eframe 驱动不了测试，等一次人工开窗确认。
+- [ ] 滚轮以指针为锚：`deck_zoom_at` 只有单测，浏览器实测只验过「缩小」（`?try=out`，1.000→0.549），锚点没验。
+- [ ] 回轨与脊柱不相交：先把「哪两条线的哪个交点」写成坐标断言，再决定改 `rr` 的 junction 还是本层画法（`rr` 是 vendored）。
+- [ ] 语料里的两处差异要不要修：`bound` 在 CLI 下以 `no method \`recall\`` 失败（CLI 只带 `std` 与 `rand`，是真实行为），`roll` 用 `rand` 不可复现（22 vs 14）——是行为还是缺陷，待裁决。
 
 ## 未实施
 
