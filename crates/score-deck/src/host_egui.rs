@@ -153,6 +153,17 @@ impl eframe::App for DeckApp {
         // that window had when they picked it.
         self.deck
             .sized(self.layout, (response.rect.width(), response.rect.height()));
+        // A click picks the token under the pointer. The deck is keyboard-first — `l`, `/`,
+        // `t` are how you move — but a diagram you can point at is a diagram you can click,
+        // and this is the one place the mouse has something to say.
+        if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            self.deck.click_at(
+                self.layout,
+                Point::new(at.x - origin.x, at.y - origin.y),
+            );
+        }
         let mut p = EguiPainter { p: painter, origin };
         if self.table_view {
             draw::draw_table(&mut p, &self.deck.table());

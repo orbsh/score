@@ -73,6 +73,11 @@ async function start() {
   // A wheel is a zoom about the pointer, and the camera keeps the picture under the
   // pointer still; `0` puts it back. Both go straight to wasm: the page does not own
   // the camera any more than it owns the layout.
+  // A click picks the token under the pointer — the camera that drew it is the one that
+  // decides what is under it, so this cannot disagree with the picture.
+  canvas.addEventListener("click", (e) => {
+    if (ex.deck_click(e.offsetX, e.offsetY)) draw();
+  });
   window.addEventListener(
     "wheel",
     (e) => {
@@ -106,6 +111,12 @@ async function start() {
       y / ex.deck_scale() + ex.deck_origin(1),
     ];
     const pair = (p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+    const cstr = (ptr) => {
+      const m = mem();
+      let end = ptr;
+      while (m[end] !== 0) end++;
+      return new TextDecoder().decode(m.slice(ptr, end));
+    };
     const before = ink();
     const camBefore = cam();
     let note = "";
@@ -143,6 +154,18 @@ async function start() {
       let end = p;
       while (m[end] !== 0) end++;
       note = `layout ${new TextDecoder().decode(m.slice(p, end))}`;
+    } else if (attempt === "click") {
+      // The middle of the canvas: at 1:1 a page that fits is centred, so this is a token
+      // rather than a margin.
+      const at = [canvas.width / 2, canvas.height / 2];
+      canvas.dispatchEvent(
+        new MouseEvent("click", {
+          clientX: at[0],
+          clientY: at[1],
+          bubbles: true,
+        }),
+      );
+      note = `picked \`${cstr(ex.deck_selected())}\``;
     } else if (attempt === "fit") {
       window.__fit();
     }

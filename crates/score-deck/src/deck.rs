@@ -228,6 +228,23 @@ impl Deck {
         true
     }
 
+    /// A click at a screen point selects the token drawn there — the same camera the
+    /// painter used, so what you click is what you see, at any scale. Returns whether
+    /// the selection changed, so a host knows whether to redraw.
+    pub fn click_at(&mut self, name: &str, at: crate::painter::Point) -> bool {
+        let layout = self.layout(name);
+        let places = layout.places();
+        let Some(place) = crate::layouts::hit_in(places, self.view, at) else {
+            return false;
+        };
+        let picked = Selection::Node(place.node.clone());
+        if self.selection.as_ref() == Some(&picked) {
+            return false;
+        }
+        self.selection = Some(picked);
+        true
+    }
+
     /// Put the camera on the nodes a search found. A filter that leaves four nodes
     /// scattered over a wide page has done half a job if you still have to hunt for
     /// them, and this is the half the camera can do: fit their box, no larger than 1:1,

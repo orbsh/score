@@ -948,3 +948,37 @@ fn fitting_the_page_is_not_the_same_as_a_resize() {
     let mut d = Deck::with_run(g, &r);
     assert!(!d.fit_page("railroad"));
 }
+
+/// A click picks what is drawn under it, and the camera decides what that is: the same
+/// screen point means a different token at another scale or offset, and a click in the
+/// margin is not a selection.
+#[test]
+fn a_click_picks_the_token_under_the_pointer() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    assert!(d.sized("railroad", (900.0, 600.0)));
+    assert_eq!(d.selection, None, "nothing is picked before anything is clicked");
+
+    let total = d
+        .layout("railroad")
+        .places()
+        .iter()
+        .find(|p| p.node == "total")
+        .expect("the token is drawn")
+        .rect
+        .center();
+    let on_screen = d.view.to_screen(total);
+    assert!(
+        d.click_at("railroad", on_screen),
+        "the click landed on `total`"
+    );
+    assert_eq!(d.selection, Some(score_deck::deck::Selection::Node("total".into())));
+
+    // The same click again changes nothing, and a click in the margin is not a selection.
+    assert!(!d.click_at("railroad", on_screen), "already picked");
+    assert!(
+        !d.click_at("railroad", score_deck::painter::Point::new(2.0, 2.0)),
+        "the margin picks nothing"
+    );
+    assert_eq!(d.selection, Some(score_deck::deck::Selection::Node("total".into())), "and keeps what was");
+}

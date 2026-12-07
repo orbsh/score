@@ -281,6 +281,38 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
 /// Why the last `deck_open` failed, if it did.
 /// The camera's scale, for a probe: the page has no other way to see whether a wheel or
 /// a search moved the view.
+/// What is picked right now, as a node name (empty when nothing is), so a probe can see
+/// whether a click landed.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_selected() -> *const u8 {
+    let name = DECK.with(|d| {
+        d.borrow().as_ref().and_then(|deck| match &deck.selection {
+            Some(score_deck::deck::Selection::Node(n)) => Some(n.clone()),
+            _ => None,
+        })
+    });
+    let mut out = name.unwrap_or_default().into_bytes();
+    out.push(0);
+    let ptr = out.as_ptr();
+    std::mem::forget(out);
+    ptr
+}
+
+/// A click at a page point selects the token drawn there — the same camera the painter
+/// used, so what a reader points at is what gets picked.
+#[unsafe(no_mangle)]
+pub extern "C" fn deck_click(x: f32, y: f32) -> i32 {
+    use score_deck::painter::Point;
+    let name = view_name();
+    DECK.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(deck) = d.as_mut() else {
+            return 0;
+        };
+        i32::from(deck.click_at(name, Point::new(x, y)))
+    })
+}
+
 /// Which layout the page is showing — `railroad` or `force`, or `table` — for a probe that
 /// has to name what it just switched to.
 #[unsafe(no_mangle)]
