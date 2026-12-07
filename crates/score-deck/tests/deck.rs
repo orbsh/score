@@ -712,3 +712,35 @@ fn a_narrow_window_wraps_the_spine_instead_of_squeezing_it() {
     d.viewport = Some((4000.0, 700.0));
     assert_eq!(d.layout("railroad").size(), natural, "a wide window wraps nothing");
 }
+
+/// A field in a window bigger than itself is centred in it at its own size — room is
+/// not a reason to stretch. A window smaller than the field is left alone: the camera
+/// shrinks that, which is what the wheel is for.
+#[test]
+fn the_field_is_centred_in_a_big_window_and_left_alone_in_a_small_one() {
+    let (g, r) = ready(FORK);
+    let mut d = Deck::with_run(g, &r);
+    let natural = d.layout("force").size();
+
+    d.viewport = Some((900.0, 600.0));
+    let big = d.layout("force").size();
+    assert!(
+        big.0 >= 900.0 && big.1 >= 600.0,
+        "a big window is the page: {big:?}"
+    );
+    for p in d.layout("force").places() {
+        assert!(
+            p.rect.x >= 0.0 && p.rect.y >= 0.0 && p.rect.x + p.rect.w <= big.0,
+            "`{}` is off the page at {:?}",
+            p.node,
+            p.rect
+        );
+    }
+
+    d.viewport = Some((120.0, 90.0));
+    assert_eq!(
+        d.layout("force").size(),
+        natural,
+        "a window too small to hold the field does not change it"
+    );
+}

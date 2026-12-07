@@ -30,7 +30,7 @@ pub struct Force {
 }
 
 impl Force {
-    pub fn new(t: &Tracks) -> Self {
+    pub fn new(t: &Tracks, viewport: Option<(f32, f32)>) -> Self {
         // One place per step, then one per skipped arm, then the unused nodes.
         let mut places: Vec<Place> = Vec::new();
         for s in &t.steps {
@@ -80,6 +80,20 @@ impl Force {
         };
         f.relax();
         f.fit();
+        // A window bigger than the field is room, not a reason to stretch: the field is
+        // centred in it at its own size, so the page IS the window and the camera has
+        // nothing to scale. A window smaller than the field is left alone — the camera
+        // shrinks that, which is what a wheel is for.
+        if let Some((vw, vh)) = viewport {
+            let dx = ((vw - f.w) / 2.0).max(0.0);
+            let dy = ((vh - f.h) / 2.0).max(0.0);
+            for p in &mut f.places {
+                p.rect.x += dx;
+                p.rect.y += dy;
+            }
+            f.w = f.w.max(vw);
+            f.h = f.h.max(vh);
+        }
         f
     }
 
@@ -142,8 +156,13 @@ impl Force {
             p.rect.x += MARGIN - x0;
             p.rect.y += MARGIN - y0;
         }
-        self.w = (x1 - x0) + MARGIN * 2.0 + 40.0;
-        self.h = (y1 - y0) + MARGIN * 2.0 + 30.0;
+        // The page is the field plus its margin, and nothing else: the 40 and 30 that
+        // used to be added here were slack with no reason written down. What the margin
+        // has to cover is the two lines of type outside the tokens — the value under a
+        // node (`rect.y + rect.h + 11`, so ~14 tall) and the `xN` above it (`- 7`) — and
+        // 40 does that twice over.
+        self.w = (x1 - x0) + MARGIN * 2.0;
+        self.h = (y1 - y0) + MARGIN * 2.0;
     }
 }
 

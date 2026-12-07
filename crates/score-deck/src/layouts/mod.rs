@@ -55,7 +55,7 @@ pub fn build(name: &str, t: &Tracks) -> Box<dyn DeckLayout> {
 /// type this tool draws, so shrinking a tall wide page is not a way out).
 pub fn build_in(name: &str, t: &Tracks, viewport: Option<(f32, f32)>) -> Box<dyn DeckLayout> {
     match name {
-        "force" => Box::new(force::Force::new(t)),
+        "force" => Box::new(force::Force::new(t, viewport)),
         _ => Box::new(railroad::Railroad::new(t, viewport)),
     }
 }
