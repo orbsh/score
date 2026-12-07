@@ -744,3 +744,40 @@ fn the_field_is_centred_in_a_big_window_and_left_alone_in_a_small_one() {
         "a window too small to hold the field does not change it"
     );
 }
+
+/// A filter that leaves two nodes on a wide page is only half useful if you still have
+/// to find them: committing the search moves the camera onto their box.
+#[test]
+fn finishing_a_search_puts_the_camera_on_what_it_found() {
+    let (g, r) = ready(MERGE);
+    let mut d = Deck::with_run(g, &r);
+    d.viewport = Some((900.0, 600.0));
+    d.view = score_deck::view::View::fit(
+        score_deck::painter::Rect::new(0.0, 0.0, 494.0, 56.0),
+        (900.0, 600.0),
+    );
+    let before = d.view;
+
+    d.hits = vec![score_deck::deck::Selection::Node("total".into()), score_deck::deck::Selection::Node("print_1".into())];
+    assert!(d.fit_to_selection("railroad"), "the camera moved");
+    assert_ne!(d.view, before, "and not to where it was");
+
+    // Everything it found is on screen, and nothing is outside the window.
+    for place in d.layout("railroad").places() {
+        if place.node != "total" && place.node != "print_1" {
+            continue;
+        }
+        let at = d.view.to_screen(place.rect.center());
+        assert!(
+            (0.0..=900.0).contains(&at.x) && (0.0..=600.0).contains(&at.y),
+            "`{}` is off screen at {at:?}",
+            place.node
+        );
+    }
+
+    // A search that found nothing leaves the camera alone.
+    d.hits.clear();
+    let settled = d.view;
+    assert!(!d.fit_to_selection("railroad"));
+    assert_eq!(d.view, settled, "no hits, no move");
+}

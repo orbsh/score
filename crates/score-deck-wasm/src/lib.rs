@@ -222,7 +222,13 @@ pub extern "C" fn deck_press(code: u32) -> i32 {
             return 0;
         };
         if let Some(cmd) = cmd {
-            return i32::from(deck.handle(cmd));
+            // Committing a search is also a request to SEE what it found: the camera
+            // moves to the box the matches occupy, which is what makes a filter useful
+            // on a page too big to read at once.
+            let searching = deck.query.is_some();
+            let changed = deck.handle(cmd);
+            let fitted = searching && deck.query.is_none() && deck.fit_to_selection(view_name());
+            return i32::from(changed || fitted);
         }
         let Ok(c) = char::try_from(code) else {
             return 0;

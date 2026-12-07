@@ -201,6 +201,47 @@ impl Deck {
     }
 
     /// A layout by name, built against this deck's log.
+    /// Put the camera on what the search found. A filter that leaves four nodes scattered
+    /// over a wide page has done half a job if you still have to hunt for them, and this
+    /// is the half the camera can do: fit their box, no larger than 1:1, with a margin so
+    /// they are not against the edge.
+    ///
+    /// Returns whether the view moved — `false` when there is no window, nothing found,
+    /// or the layout does not draw the node (a log with only unused nodes, say).
+    pub fn fit_to_selection(&mut self, name: &str) -> bool {
+        let Some((vw, vh)) = self.viewport else {
+            return false;
+        };
+        let wanted: Vec<&str> = self
+            .hits
+            .iter()
+            .filter_map(|h| match h {
+                Selection::Node(n) => Some(n.as_str()),
+                _ => None,
+            })
+            .collect();
+        if wanted.is_empty() {
+            return false;
+        }
+        let l = self.layout(name);
+        let mut box_: Option<crate::painter::Rect> = None;
+        for place in l.places() {
+            if wanted.iter().any(|w| *w == place.node) {
+                box_ = Some(match box_ {
+                    Some(b) => b.union(place.rect),
+                    None => place.rect,
+                });
+            }
+        }
+        let Some(b) = box_ else {
+            return false;
+        };
+        const AIR: f32 = 24.0;
+        let padded = crate::painter::Rect::new(b.x - AIR, b.y - AIR, b.w + AIR * 2.0, b.h + AIR * 2.0);
+        self.view = crate::view::View::fit(padded, (vw, vh));
+        true
+    }
+
     pub fn layout(&self, name: &str) -> Box<dyn crate::layouts::DeckLayout> {
         crate::layouts::build_in(name, &self.tracks(), self.viewport)
     }
