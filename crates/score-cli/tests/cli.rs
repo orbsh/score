@@ -732,7 +732,7 @@ fn the_help_is_the_help() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]\n\
+        "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--seed <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]\n\
          \n\
          \x20 validate  read the file and check it, then say how many nodes and edges it has\n\
          \x20 graph     the listing: nodes, edges, guards, def bodies, values as the reader writes them\n\
@@ -749,10 +749,11 @@ fn the_help_is_the_help() {
          \x20 --resume <path>    replay a journal and carry on from where it stopped\n\
          \x20 --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)\n\
          \x20 --budget <n>       stop after `n` firings and keep the journal; no number, no stop\n\
+         \x20 --seed <n>         seed the `rand` collection, so a run can be repeated\n\
          \x20 --rotate <bytes>   keep the journal in segments of about `bytes`, each resumable alone\n\
          \x20 --trace            print each firing as it happens\n\
          \n\
-         those seven belong to `run`: a command that does not run the program refuses them.\n\
+         those eight belong to `run`: a command that does not run the program refuses them.\n\
          \n\
          a file that begins with `SCRG` is already a graph; anything else is text to be read.\n\
          \n\
@@ -1255,4 +1256,43 @@ fn a_run_can_stop_to_wait_and_the_answer_finishes_it() {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("print: 42"), "{out}");
     assert!(out.contains("ok ("), "answered: {out}");
+}
+
+/// A run that uses `rand` can be repeated when the driver says where the sequence starts.
+/// Without a seed two runs differ — that is the collection's business, not a defect — so
+/// the promise worth pinning is the one `--seed` makes: same seed, same numbers.
+#[test]
+fn a_seeded_run_gives_the_same_numbers_twice() {
+    let path = tmp("seeded_cli.score");
+    std::fs::write(
+        &path,
+        "a = rand.int(lo: 1, hi: 1000)\nb = rand.int(lo: 1, hi: 1000)\nprint(value: a)\nprint(value: b)\n",
+    )
+    .expect("write");
+    let twice: Vec<String> = (0..2)
+        .map(|_| {
+            let (code, out, err) = run(&["run", path.to_str().expect("path"), "--seed", "7"]);
+            assert_eq!(code, 0, "{err}");
+            out
+        })
+        .collect();
+    assert_eq!(twice[0], twice[1], "the same seed, the same run");
+    assert!(twice[0].contains("ok (4 steps"), "{}", twice[0]);
+
+    // And a different seed is allowed to differ; what must not happen is `--seed`
+    // being ignored, which would make the two calls above equal by accident.
+    let (code, other, err) = run(&["run", path.to_str().expect("path"), "--seed", "8"]);
+    assert_eq!(code, 0, "{err}");
+    let numbers = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter(|l| l.starts_with("print: "))
+            .map(|l| l.to_string())
+            .collect()
+    };
+    assert_ne!(
+        numbers(&twice[0]),
+        numbers(&other),
+        "a different seed gives a different sequence (this is the only check that the \
+         flag reaches the collection at all)"
+    );
 }

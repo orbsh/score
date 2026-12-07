@@ -10,13 +10,13 @@ use score_lang::{parser, render};
 
 mod wait;
 
-const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]";
+const USAGE: &str = "usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--seed <n>] [--rotate <bytes>]\n       score compact <file> <journal> [--out <path>]";
 
 // `--help` is the one place the tool explains itself. It goes to stdout and
 // exits 0, because asking is not a mistake; every other use of the command
 // line that cannot be honoured goes to stderr and exits 2.
 const HELP: &str = "\
-usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--rotate <bytes>]
+usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name=value] [--trace] [--journal <path>] [--resume <journal>] [--answer <token>=<value>] [--budget <n>] [--seed <n>] [--rotate <bytes>]
        score compact <file> <journal> [--out <path>]
 
   validate  read the file and check it, then say how many nodes and edges it has
@@ -34,10 +34,11 @@ usage: score <validate|graph|needs|source|run|compile|journal> <file> [--in name
   --resume <path>    replay a journal and carry on from where it stopped
   --answer <t>=<v>   answer the wait `t` (a run that stopped says which token)
   --budget <n>       stop after `n` firings and keep the journal; no number, no stop
+  --seed <n>         seed the `rand` collection, so a run can be repeated
   --rotate <bytes>   keep the journal in segments of about `bytes`, each resumable alone
   --trace            print each firing as it happens
 
-those seven belong to `run`: a command that does not run the program refuses them.
+those eight belong to `run`: a command that does not run the program refuses them.
 
 a file that begins with `SCRG` is already a graph; anything else is text to be read.
 
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
     let mut resume: Option<String> = None;
     let mut answer: Option<String> = None;
     let mut budget: Option<usize> = None;
+    let mut seed: Option<u64> = None;
     let mut rotate: Option<usize> = None;
     let mut inputs: BTreeMap<String, Value> = BTreeMap::new();
     let mut positional: Vec<String> = Vec::new();
@@ -113,6 +115,22 @@ fn main() -> ExitCode {
             // (ADR-0012 §5): a number stops the run where the caller asked, and
             // the journal keeps what happened, so a program that never settles
             // is something you can ask for and then stop.
+            // A run that uses `rand` is only repeatable if the driver says where the
+            // sequence starts: the seed is the caller's, like every other limit here.
+            "--seed" => match take_path(&args, &mut i, "--seed", inline) {
+                Some(_) if seed.is_some() => {
+                    eprintln!("--seed is given twice");
+                    return ExitCode::from(2);
+                }
+                Some(p) => match p.parse::<u64>() {
+                    Ok(n) => seed = Some(n),
+                    Err(_) => {
+                        eprintln!("--seed wants a number, not `{p}`");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => return ExitCode::from(2),
+            },
             "--budget" => match take_path(&args, &mut i, "--budget", inline) {
                 Some(_) if budget.is_some() => {
                     eprintln!("--budget is given twice");
@@ -278,7 +296,10 @@ fn main() -> ExitCode {
     // the same way, which is why nothing here is special — the flags and the
     // commands are the same whatever the stack holds.
     let methods = score_core::Methods::std()
-        .layer(collections::Rand::new())
+        .layer(match seed {
+            Some(n) => collections::Rand::seeded(n),
+            None => collections::Rand::new(),
+        })
         .layer(wait::Ask);
 
     // One reader for both faces: the engine's input is the graph, so a file that
