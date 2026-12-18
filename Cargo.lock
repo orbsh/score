@@ -2767,7 +2767,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "score-cli"
-version = "0.0.0"
+version = "0.1.5"
 dependencies = [
  "score-core",
  "score-lang",
@@ -2775,11 +2775,11 @@ dependencies = [
 
 [[package]]
 name = "score-core"
-version = "0.0.0"
+version = "0.1.5"
 
 [[package]]
 name = "score-deck"
-version = "0.0.0"
+version = "0.1.5"
 dependencies = [
  "eframe",
  "score-core",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "score-deck-wasm"
-version = "0.0.0"
+version = "0.1.5"
 dependencies = [
  "score-core",
  "score-deck",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "score-lang"
-version = "0.0.0"
+version = "0.1.5"
 dependencies = [
  "score-core",
 ]
